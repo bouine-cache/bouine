@@ -330,11 +330,14 @@ const (
 	// one series instead of a histogram's bucket series.
 	metricStatusClassSlots = 6 // 2xx=0,3xx=1,4xx=2,5xx=3,1xx=4,other=5
 	metricResultSlots      = 5 // HIT=0,MISS=1,STALE=2,REVALIDATED=3,BYPASS=4
-	// metricSourceSlots bounds the source axis: HOT=0,WARM=1,PEER=2,ORIGIN=3,
-	// BOUINE=4. The closed set is pinned by TestSourceLabelSetClosed, which
-	// fails when any encoding of it drifts; the value enters via the
-	// XBouineSource UserValue, not a wire header.
-	metricSourceSlots = 5
+	// metricSourceSlots bounds the source axis: HOT=0,WARM=1,PEER=2,
+	// NEAR=3,ORIGIN=4,BOUINE=5. The set is declared once, as data, in
+	// TestSourceLabelSetClosed, which fails when any encoding of it
+	// (this bound, sourceIndex, sourceIndexBytes, normaliseSource,
+	// sourceSlotNames — the middleware's slot-to-label lookup) drifts
+	// out of sync. The value enters via the XBouineSource UserValue,
+	// not a wire header.
+	metricSourceSlots = 6
 	// metricClassSlots bounds the traffic_class axis: "unclassified" (index 0)
 	// + the config cap of 8 classes; a static array bound keeps the per-pool
 	// tables one allocation, and unused slots cost nothing (lazy fill).
@@ -438,8 +441,23 @@ func cacheResultIndexBytes(s []byte) int {
 	}
 }
 
+// sourceSlotNames maps a source slot index to its label string, in
+// closed-set order (hot, warm, peer, near, origin, bouine). One more
+// encoding of the closed source-label set — pinned in lockstep by
+// TestSourceLabelSetClosed, like sourceIndex and normaliseSource —
+// so the middleware resolves a slot to its label with an array read
+// instead of a switch.
+var sourceSlotNames = [metricSourceSlots]string{
+	string(api.SourceHot),
+	string(api.SourceWarm),
+	string(api.SourcePeer),
+	string(api.SourceNear),
+	string(api.SourceOrigin),
+	string(api.SourceBouine),
+}
+
 // sourceIndex maps source strings to array indices; both the empty string
-// (bouine-synthesized responses) and "bouine" resolve to slot 4, so a
+// (bouine-synthesized responses) and "bouine" resolve to slot 5, so a
 // normalised label always finds its pre-resolved slot.
 func sourceIndex(s string) int {
 	switch s {
@@ -449,12 +467,14 @@ func sourceIndex(s string) int {
 		return 1
 	case string(api.SourcePeer):
 		return 2
-	case string(api.SourceOrigin):
+	case string(api.SourceNear):
 		return 3
+	case string(api.SourceOrigin):
+		return 4
 	case string(api.SourceBouine):
-		return 4
+		return 5
 	case "":
-		return 4
+		return 5
 	default:
 		return -1
 	}
@@ -471,12 +491,14 @@ func sourceIndexBytes(s []byte) int {
 		return 1
 	case string(api.SourcePeer):
 		return 2
-	case string(api.SourceOrigin):
+	case string(api.SourceNear):
 		return 3
+	case string(api.SourceOrigin):
+		return 4
 	case string(api.SourceBouine):
-		return 4
+		return 5
 	case "":
-		return 4
+		return 5
 	default:
 		return -1
 	}
@@ -877,17 +899,17 @@ func (m *DataPlaneMetrics) FastHTTPMiddleware(next fasthttp.RequestHandler) fast
 		// a response header, so clients/origins cannot spoof the label; empty
 		// (bouine-synthesized) and unknown values collapse into "bouine".
 		srcIdx := sourceIndexBytes(sourceUserValueBytes(ctx.UserValue(header.XBouineSource)))
+		// Indexed lookup, not a switch: every branch the switch added
+		// landed on this middleware's complexity budget, and the array
+		// is one more encoding of the closed set — pinned by
+		// TestSourceLabelSetClosed like the rest. Empty
+		// (bouine-synthesized: only-if-cached 504, shed 503) and unknown
+		// or unknown values both stay at the -1 index and collapse
+		// into the closed set's default "bouine" slot.
 		var source string
-		switch srcIdx {
-		case 0:
-			source = string(api.SourceHot)
-		case 1:
-			source = string(api.SourceWarm)
-		case 2:
-			source = string(api.SourcePeer)
-		case 3:
-			source = string(api.SourceOrigin)
-		default:
+		if srcIdx >= 0 {
+			source = sourceSlotNames[srcIdx]
+		} else {
 			source = string(api.SourceBouine)
 		}
 
@@ -1174,7 +1196,8 @@ func normaliseCacheResult(xCache string) string {
 // XBouineSource UserValue, not a wire header.
 func normaliseSource(xCacheSource string) string {
 	switch xCacheSource {
-	case string(api.SourceHot), string(api.SourceWarm), string(api.SourcePeer), string(api.SourceOrigin), string(api.SourceBouine):
+	case string(api.SourceHot), string(api.SourceWarm), string(api.SourcePeer),
+		string(api.SourceNear), string(api.SourceOrigin), string(api.SourceBouine):
 		return xCacheSource
 	default:
 		return string(api.SourceBouine)

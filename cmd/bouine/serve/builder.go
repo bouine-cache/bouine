@@ -381,6 +381,10 @@ func (e *engine) buildRouter(rs *runState) *server.Router {
 		// Data-plane invalidation fan-out (issue #753).
 		cfg.PurgeBroadcast = rs.dataPlanePurgeBroadcast()
 		cfg.OnInvalidated = rs.cfProp.PropagateForWrite
+		// Experimental peer near-cache (ADR-0071): the engine shares one
+		// instance across route Handlers so every invalidation surface
+		// reaches the same near entries. Nil when disabled.
+		cfg.NearCache = rs.nearCache
 		cached := cache.NewHandler(cfg)
 		rs.handlers = append(rs.handlers, cached)
 		e.addRoute(router, rc, cached.ServeRequest, buildRouteFP(cached))
@@ -553,6 +557,9 @@ func (e *engine) staticRouteHandlerConfig(rs *runState, rc config.Route, upstrea
 	// Data-plane invalidation fan-out, same as proxied routes (issue #753).
 	cfg.PurgeBroadcast = rs.dataPlanePurgeBroadcast()
 	cfg.OnInvalidated = rs.cfProp.PropagateForWrite
+	// Experimental peer near-cache (ADR-0071), shared as on proxied
+	// routes.
+	cfg.NearCache = rs.nearCache
 	return cfg
 }
 

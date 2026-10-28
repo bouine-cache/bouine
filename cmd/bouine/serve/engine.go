@@ -69,6 +69,13 @@ type runState struct {
 	rings     *observability.Rings
 	handlers  []*cache.Handler // all cache.Handler instances; per-route knobs filtered via accessor methods
 
+	// nearCache is the experimental peer near-cache (ADR-0071): one
+	// shared instance per engine, injected into every route Handler
+	// and fast path so invalidation applied through any surface
+	// reaches the same near entries. Nil when the feature is off
+	// (the default) — every *cache.NearCache method is nil-safe.
+	nearCache *cache.NearCache
+
 	// one fast-path handler per cache-enabled route, built from that route's Handler (issue #696).
 	fastPathHandlers []*cache.FastPathHandler
 

@@ -125,6 +125,11 @@ func (e *engine) wireFastPathPeerFetch(rs *runState) {
 	}
 	for _, fp := range rs.fastPathHandlers {
 		fp.WithPeerFetch(fpOwnerFn, fpPeerFetch)
+		// Store-constructed fast paths carry no route Handler to
+		// inherit the near cache from; route-constructed ones already
+		// did at construction (ADR-0071). WithNearCache with a nil
+		// instance is the disabled default.
+		fp.WithNearCache(rs.nearCache)
 	}
 	e.logger.Info("H1 fast path peer fetch enabled")
 }

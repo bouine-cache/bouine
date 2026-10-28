@@ -29,6 +29,10 @@ func (rs *runState) wireGossipInvalidator() {
 			return rs.purgeKey(ctx, evt.Key)
 		},
 		BanFn: func(ctx context.Context, evt api.BanEvent) error {
+			// The near cache evaluates the same ban state as the main
+			// store (ADR-0071): apply to both so a near copy of a banned
+			// object dies with the owner's copy.
+			rs.nearCache.Ban(ctx, evt.Predicate)
 			_, err := rs.store.Ban(ctx, evt.Predicate)
 			return err
 		},
@@ -59,6 +63,7 @@ func (e *engine) adminPurgeFn(rs *runState, ctx context.Context) func(key api.Ke
 // adminBanFn builds the admin ban closure: local ban plus cluster broadcast.
 func (e *engine) adminBanFn(rs *runState, ctx context.Context) func(expr api.BanExpr) (int, error) {
 	return func(expr api.BanExpr) (int, error) {
+		rs.nearCache.Ban(ctx, expr)
 		n, err := rs.store.Ban(ctx, expr)
 		if err != nil {
 			return n, err
@@ -154,6 +159,10 @@ func (e *engine) buildInvalidationOps(ctx context.Context, rs *runState) invalid
 		},
 		BanFn: func(dCtx context.Context, hostRegex, pathRegex string) (int, error) {
 			expr := api.BanExpr{HostRegex: hostRegex, PathRegex: pathRegex}
+			// Near cache ban parity (ADR-0071): the local apply precedes
+			// the broadcast, so this node's near entries die immediately
+			// and the peers' on delivery.
+			rs.nearCache.Ban(dCtx, expr)
 			n, err := rs.store.Ban(dCtx, expr)
 			if err != nil {
 				return n, err
@@ -211,6 +220,7 @@ func (e *engine) peerBanApply(rs *runState, ctx context.Context) fasthttp.Reques
 		if rs.clusterNode.SeenFromPeer(evt.Issuer, evt.Seq) {
 			return nil
 		}
+		rs.nearCache.Ban(ctx, evt.Predicate)
 		_, err := rs.store.Ban(ctx, evt.Predicate)
 		return err
 	})

@@ -9,6 +9,7 @@ import (
 	"os"
 	"strings"
 
+	"github.com/bouine-cache/bouine/internal/cache"
 	"github.com/bouine-cache/bouine/internal/cloudflare"
 	"github.com/bouine-cache/bouine/internal/cluster"
 	"github.com/bouine-cache/bouine/internal/config"
@@ -78,6 +79,28 @@ func (e *engine) initSubsystems(ctx context.Context, seq *shutdown.Sequencer) (*
 
 	rings.HeaderRing = observability.NewOriginHeaderRing()
 
+	// Experimental peer near-cache (ADR-0071): one shared instance
+	// per engine — every route Handler, fast path and invalidation
+	// surface serves from and reaches the same near entries. Nil
+	// unless experimental.near_cache.enabled, so the disabled path
+	// costs nothing.
+	var nearCache *cache.NearCache
+	if nc := e.cfg.Experimental.NearCache; nc != nil && nc.Enabled {
+		nearMetrics := observability.NewNearCacheMetrics()
+		e.metrics.Registry.MustRegister(nearMetrics.Hits, nearMetrics.Admissions, nearMetrics.Invalidations)
+		nearCache = cache.NewNearCache(cache.NearCacheConfig{
+			MaxBytes: int64(nc.MaxBytes),
+			MaxTTL:   nc.MaxTTL,
+			Counters: cache.NearCacheCounters{
+				Hits:          nearMetrics.Hits,
+				Admissions:    nearMetrics.Admissions,
+				Invalidations: nearMetrics.Invalidations,
+			},
+		})
+		e.logger.Info("experimental near-cache enabled",
+			"max_bytes", int64(nc.MaxBytes), "max_ttl", nc.MaxTTL.String())
+	}
+
 	rs := &runState{
 		store:          store,
 		pools:          pools,
@@ -99,6 +122,7 @@ func (e *engine) initSubsystems(ctx context.Context, seq *shutdown.Sequencer) (*
 		cfProp:         cfProp,
 		cfCancel:       cfCancel,
 		seq:            seq,
+		nearCache:      nearCache,
 	}
 	return rs, shutdownTracer, nil
 }

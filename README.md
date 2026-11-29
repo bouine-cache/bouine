@@ -297,7 +297,7 @@ with `adminProxy.rbac.create: true`, operators listed in
 API server's `services/proxy` subresource — no tunnel to manage:
 
 ```yaml
-# ~/.config/bouine/remotes.yaml
+# ~/.config/bouine/config.yaml
 remotes:
   - name: prod
     server: kube://cache/bouine-admin:9000

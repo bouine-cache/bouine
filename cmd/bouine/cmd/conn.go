@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"strings"
 
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
@@ -39,7 +40,8 @@ func addGlobalFlags(root *cobra.Command) {
 	p.String(flagServer, defaultServer, "admin server address")
 	p.String(flagToken, "", "admin bearer token (prefer "+envToken+")")
 	p.String(flagFormat, formatText, "output format: "+formatText+" or "+formatJSON)
-	p.String(flagRemotesFile, "", "path to the remotes file (default $BOUINE_REMOTES_FILE or ~/.config/bouine/remotes.yaml)")
+	p.String(flagRemotesFile, "", "path to the config file (legacy alias of --config-file)")
+	p.String(flagConfigFile, "", "path to the config file (default $BOUINE_CONFIG_FILE or ~/.config/bouine/config.yaml)")
 	p.String(flagRemote, "", "named remote from the remotes file")
 	p.StringP(flagSelector, "l", "", "select remotes by labels (k=v, comma-separated, ANDed)")
 	p.Bool(flagDryRun, false, "print the resolved plan without sending anything")
@@ -78,8 +80,29 @@ func flagOrEnv(cmd *cobra.Command, name, env, def string) string {
 }
 
 // adminClient builds the admin API client from the resolved connection
-// settings. The token is attached as the bearer credential only.
+// settings: an explicit --server/$BOUINE_SERVER wins; otherwise the
+// config file's current-remote is used; with no config file it falls
+// back to the local default 127.0.0.1:9000. The token is attached as
+// the bearer credential only.
 func adminClient(cmd *cobra.Command) *bouineapi.Client {
+	serverSet := lookupFlag(cmd, flagServer) != nil && lookupFlag(cmd, flagServer).Changed || os.Getenv(envServer) != ""
+	if !serverSet {
+		if rf, err := loadRemotesFile(configFilePath(cmd)); err == nil && rf.CurrentRemote != "" {
+			if r := findRemoteEntry(rf.CurrentRemote, rf); r != nil {
+				remote, err := r.toRemote()
+				if err == nil {
+					c := bouineapi.New(remote.Server).WithToken(remote.Token)
+					if strings.HasPrefix(remote.Server, "kube://") {
+						if tr, terr := newKubeTransport(remote.Server); terr == nil {
+							c.Transport = tr
+							c.BaseURL = remote.Server
+						}
+					}
+					return c
+				}
+			}
+		}
+	}
 	client := bouineapi.New("http://" + flagOrEnv(cmd, flagServer, envServer, defaultServer))
 	if token := flagOrEnv(cmd, flagToken, envToken, ""); token != "" {
 		client = client.WithToken(token)

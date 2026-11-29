@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -227,4 +228,80 @@ func TestVersionAtLeast(t *testing.T) {
 	assert.True(t, versionAtLeast("0.8.0"))
 	assert.False(t, versionAtLeast("0.6.7"))
 	assert.False(t, versionAtLeast("v0.6.7"))
+}
+
+func TestConfigFilePath_PrefersConfigYaml(t *testing.T) {
+	dir := t.TempDir()
+	bouineDir := filepath.Join(dir, "bouine")
+	require.NoError(t, os.MkdirAll(bouineDir, 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(bouineDir, "config.yaml"), []byte("remotes: []"), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(bouineDir, "remotes.yaml"), []byte("remotes: []"), 0o600))
+	t.Setenv("XDG_CONFIG_HOME", dir)
+
+	cmd := &cobra.Command{}
+	addGlobalFlags(cmd)
+	assert.Equal(t, filepath.Join(bouineDir, "config.yaml"), configFilePath(cmd))
+}
+
+func TestConfigFilePath_FallsBackToLegacyRemotesYaml(t *testing.T) {
+	dir := t.TempDir()
+	bouineDir := filepath.Join(dir, "bouine")
+	require.NoError(t, os.MkdirAll(bouineDir, 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(bouineDir, "remotes.yaml"), []byte("remotes: []"), 0o600))
+	t.Setenv("XDG_CONFIG_HOME", dir)
+
+	cmd := &cobra.Command{}
+	addGlobalFlags(cmd)
+	assert.Equal(t, filepath.Join(bouineDir, "remotes.yaml"), configFilePath(cmd))
+}
+
+func TestConfigFilePath_NoFilesReturnsConfigYaml(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", dir)
+
+	cmd := &cobra.Command{}
+	addGlobalFlags(cmd)
+	assert.Equal(t, filepath.Join(dir, "bouine", "config.yaml"), configFilePath(cmd))
+}
+
+func TestAdminClient_UsesCurrentRemoteWhenNoServerFlag(t *testing.T) {
+	dir := t.TempDir()
+	kc := writeTestKubeconfig(t, dir)
+	cfgDir := t.TempDir()
+	bouineDir := filepath.Join(cfgDir, "bouine")
+	require.NoError(t, os.MkdirAll(bouineDir, 0o755))
+	token := "test-token-123"
+	cfg := `current-remote: prod
+remotes:
+  - name: prod
+    server: 10.0.0.5:9000
+    token-env: BOUINE_TEST_TOKEN
+`
+	_ = token
+	require.NoError(t, os.WriteFile(filepath.Join(bouineDir, "config.yaml"), []byte(cfg), 0o600))
+	t.Setenv("XDG_CONFIG_HOME", cfgDir)
+	t.Setenv("BOUINE_TEST_TOKEN", token)
+	t.Setenv("KUBECONFIG", kc)
+	t.Setenv("BOUINE_SERVER", "")
+
+	cmd := &cobra.Command{}
+	addGlobalFlags(cmd)
+	require.NoError(t, cmd.ParseFlags([]string{}))
+
+	c := adminClient(cmd)
+	assert.Equal(t, "http://10.0.0.5:9000", c.BaseURL)
+	assert.Equal(t, token, c.Token)
+}
+
+func TestAdminClient_FallsBackToDefaultWithoutConfig(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", dir)
+	t.Setenv("BOUINE_SERVER", "")
+
+	cmd := &cobra.Command{}
+	addGlobalFlags(cmd)
+	require.NoError(t, cmd.ParseFlags([]string{}))
+
+	c := adminClient(cmd)
+	assert.Equal(t, "http://"+defaultServer, c.BaseURL)
 }

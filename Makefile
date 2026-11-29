@@ -245,6 +245,17 @@ ci: lint test-short build hooks-run ## Run the CI gate locally (lint, test, buil
 test-k8s-setup: build ensure-buildx ## Build images and deploy bouine + test origin on Kubernetes.
 	DOCKER_BUILDKIT=1 docker build -t bouine:dev .
 	DOCKER_BUILDKIT=1 docker build -t bouine-test-origin:dev test/integration/origin/
+	@# When running inside the load-test-k8s ARC pod, the pod mounts the
+	@# node's containerd socket at /run/containerd/containerd.sock. Export
+	@# freshly built images into the k3s containerd so pullPolicy=Never pods
+	@# can start. No-op when the socket is absent (bare-metal/kind setups).
+	@if [ -S /run/containerd/containerd.sock ]; then \
+		echo "importing images into node containerd via mounted socket"; \
+		docker save bouine:dev bouine-test-origin:dev \
+			| ctr -a /run/containerd/containerd.sock -n k8s.io images import -; \
+	else \
+		echo "no containerd socket mounted; assuming images are node-local"; \
+	fi
 	-kubectl create namespace bouine-test 2>/dev/null
 	-kubectl -n bouine-test delete pod origin --force 2>/dev/null
 	-kubectl -n bouine-test delete svc origin 2>/dev/null

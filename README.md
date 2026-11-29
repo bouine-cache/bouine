@@ -418,3 +418,5 @@ start at [`CONTRIBUTING.md`](CONTRIBUTING.md); AI agents start at
   bug reports and feature requests (use the issue templates).
 - **[Security advisories](https://github.com/bouine-cache/bouine/security/advisories/new)** —
   private vulnerability reporting.
+# ci verify
+x

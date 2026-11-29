@@ -16,10 +16,12 @@ import (
 
 const (
 	flagRemotesFile = "remotes-file"
+	flagConfigFile  = "config-file"
 	flagRemote      = "remote"
 	flagSelector    = "selector"
 
 	envRemotesFile = "BOUINE_REMOTES_FILE" //nolint:gosec // env var name, not a credential value
+	envConfigFile  = "BOUINE_CONFIG_FILE"  //nolint:gosec // env var name, not a credential value
 )
 
 type remotesFile struct {
@@ -37,20 +39,42 @@ type remoteEntry struct {
 	AllowInsecure bool              `yaml:"allow-insecure"`
 }
 
-// remotesFilePath resolves --remotes-file > $BOUINE_REMOTES_FILE >
-// $XDG_CONFIG_HOME/bouine/remotes.yaml (~/.config/bouine/remotes.yaml).
-func remotesFilePath(cmd *cobra.Command) string {
+// configFilePath resolves --config-file > $BOUINE_CONFIG_FILE >
+// $XDG_CONFIG_HOME/bouine/config.yaml (~/.config/bouine/config.yaml).
+// For backward compatibility, if config.yaml does not exist but the old
+// remotes.yaml does, the old path is used instead. --remotes-file and
+// $BOUINE_REMOTES_FILE are honored as aliases.
+func configFilePath(cmd *cobra.Command) string {
 	if f := flagOrEnv(cmd, flagRemotesFile, envRemotesFile, ""); f != "" {
 		return f
 	}
-	if xdg := os.Getenv("XDG_CONFIG_HOME"); xdg != "" {
-		return filepath.Join(xdg, "bouine", "remotes.yaml")
+	if f := flagOrEnv(cmd, flagConfigFile, envConfigFile, ""); f != "" {
+		return f
 	}
-	home, err := os.UserHomeDir()
-	if err != nil {
+	base := ""
+	if xdg := os.Getenv("XDG_CONFIG_HOME"); xdg != "" {
+		base = filepath.Join(xdg, "bouine")
+	} else if home, err := os.UserHomeDir(); err == nil {
+		base = filepath.Join(home, ".config", "bouine")
+	}
+	if base == "" {
 		return ""
 	}
-	return filepath.Join(home, ".config", "bouine", "remotes.yaml")
+	cfg := filepath.Join(base, "config.yaml")
+	if _, err := os.Stat(cfg); err == nil { //nolint:gosec // path built from XDG/home, not user input
+		return cfg
+	}
+	legacy := filepath.Join(base, "remotes.yaml")
+	if _, err := os.Stat(legacy); err == nil { //nolint:gosec // path built from XDG/home, not user input
+		return legacy
+	}
+	return cfg
+}
+
+// remotesFilePath resolves to the main config file (config.yaml, falling
+// back to the legacy remotes.yaml).
+func remotesFilePath(cmd *cobra.Command) string {
+	return configFilePath(cmd)
 }
 
 // loadRemotesFile reads and validates the remotes file. A missing or
@@ -188,16 +212,24 @@ func selectByLabels(selector string, rf *remotesFile) ([]bouineapi.Remote, error
 }
 
 func findRemote(name string, rf *remotesFile) ([]bouineapi.Remote, error) {
-	for _, e := range rf.Remotes {
-		if e.Name == name {
-			return []bouineapi.Remote{mustRemote(e)}, nil
-		}
+	if e := findRemoteEntry(name, rf); e != nil {
+		return []bouineapi.Remote{mustRemote(*e)}, nil
 	}
 	kind := "unknown remote"
 	if name == rf.CurrentRemote {
 		kind = "current-remote"
 	}
 	return nil, fmt.Errorf("%s %q not found in %s", kind, name, rf.path)
+}
+
+// findRemoteEntry returns the raw entry for name, or nil.
+func findRemoteEntry(name string, rf *remotesFile) *remoteEntry {
+	for i := range rf.Remotes {
+		if rf.Remotes[i].Name == name {
+			return &rf.Remotes[i]
+		}
+	}
+	return nil
 }
 
 // mustRemote converts an entry, returning a zero Remote on error; the

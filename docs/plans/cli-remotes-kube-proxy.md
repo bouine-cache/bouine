@@ -87,7 +87,7 @@ byte-for-byte identical.
 
 ### PR 4 — CLI: remotes file, resolution, `bouine remote`, transport selection
 
-- `--remotes-file` > `$BOUINE_REMOTES_FILE` > `$XDG_CONFIG_HOME/bouine/remotes.yaml`.
+- `--remotes-file` > `$BOUINE_REMOTES_FILE` > `$XDG_CONFIG_HOME/bouine/config.yaml`.
   YAML via existing `gopkg.in/yaml.v3`. `name`+`server` required, unique
   names; `token-env`/`token-file` at most one; 0600-or-refused; literal
   `token:` unsupported; duplicate resolved token values warn.

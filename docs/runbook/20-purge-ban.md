@@ -229,7 +229,7 @@ blue/green, edge in front of a shield) name them once in a user-scoped file
 and address them by name or label (issue #953, ADR-0076):
 
 ```yaml
-# ~/.config/bouine/remotes.yaml
+# ~/.config/bouine/config.yaml
 current-remote: edge
 remotes:
   - name: edge

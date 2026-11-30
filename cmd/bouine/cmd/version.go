@@ -1,7 +1,6 @@
 package cmd
 
 import (
-	"context"
 	"fmt"
 
 	"github.com/spf13/cobra"
@@ -34,7 +33,7 @@ func newVersionCmd() *cobra.Command {
 					return err
 				}
 				for _, r := range remotes {
-					client, err := clientForRemote(context.Background(), r)
+					client, err := clientForRemote(cmd.Context(), r)
 					if err != nil {
 						return err
 					}

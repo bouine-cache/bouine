@@ -226,8 +226,12 @@ func TestVersionAtLeast(t *testing.T) {
 	assert.True(t, versionAtLeast("0.7.0"))
 	assert.True(t, versionAtLeast("v0.7.1"))
 	assert.True(t, versionAtLeast("0.8.0"))
+	assert.True(t, versionAtLeast("0.8.0-rc1"))
+	assert.True(t, versionAtLeast("0.8.0+build"))
 	assert.False(t, versionAtLeast("0.6.7"))
 	assert.False(t, versionAtLeast("v0.6.7"))
+	assert.False(t, versionAtLeast("pre-0.8.0"))
+	assert.False(t, versionAtLeast("pre-pr-968-e5d97255c3a1"))
 }
 
 func TestConfigFilePath_PrefersConfigYaml(t *testing.T) {

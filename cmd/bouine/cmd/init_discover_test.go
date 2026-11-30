@@ -62,7 +62,13 @@ func TestServiceCandidates(t *testing.T) {
 			Spec:       corev1.ServiceSpec{Ports: []corev1.ServicePort{{Name: "metrics", Port: 9090}}},
 		},
 	}
-	cands := serviceCandidates("prod-eu", svcs)
+	var admin []initSvc
+	for _, svc := range svcs {
+		if port := adminServicePort(svc); port > 0 {
+			admin = append(admin, initSvc{namespace: svc.Namespace, name: svc.Name, port: port})
+		}
+	}
+	cands := serviceCandidates("prod-eu", admin)
 	require.Len(t, cands, 2)
 	assert.Equal(t, "kube://cache/bouine-admin:9000", cands[0].Server)
 	assert.Equal(t, "kube://other/bouine:9000", cands[1].Server)

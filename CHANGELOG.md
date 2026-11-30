@@ -12,6 +12,25 @@ the curated, human-readable summary.
 
 ### Added
 
+- `kube://` remotes now authenticate end-to-end: the CLI sends the admin
+  bearer token in `X-Forwarded-Authorization` (the API server owns and
+  strips `Authorization` on the services/proxy subresource), and the
+  daemon accepts that header only from peers listed in the new
+  `admin.proxy_peer_cidrs` config field (empty by default, so the header
+  is never trusted unless configured; validated as IP/CIDR list). The
+  Helm chart defaults it to `networkPolicy.adminApiServerCIDRs` when set.
+- `bouine version` now prints the CLI version and, when a remote is
+  selected (`--remote`/`-l`/current-remote), also queries the daemon's
+  `/version` so CLI-vs-daemon skew is visible.
+- `bouine init` names discovered remotes after the kubeconfig file stem
+  (`kubeconfig-innerspace.yaml` -> `innerspace`) instead of the bare
+  context name, and `--name` without `--server` now renames scanned
+  candidates instead of being ignored.
+- `--server` can now be combined with `--remote`/`-l` as an extra
+  ad-hoc target in the fan-out (previously rejected as a conflict).
+
+### Added
+
 - `bouine init` (alias `onboard`, issue #967): guided, agent-safe
   onboarding of the remotes file. Interactive mode (huh forms,
   ADR-0078) asks whether to read a kubeconfig — a picker whose third

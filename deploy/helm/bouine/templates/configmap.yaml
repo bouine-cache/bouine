@@ -18,4 +18,12 @@ data:
     {{- end }}
     {{- $cfg := deepCopy .Values.config }}
     {{- $_ := set $cfg.cluster "join" $joinList }}
+    {{- /* When the admin port is reachable through the API-server services/proxy
+         subresource, default admin.proxy_peer_cidrs to the API-server egress
+         CIDRs from networkPolicy.adminApiServerCIDRs so kube:// remotes
+         authenticate via X-Forwarded-Authorization out of the box. An explicit
+         config.admin.proxy_peer_cidrs always wins. */ -}}
+    {{- if and .Values.networkPolicy.adminApiServerCIDRs (not (hasKey (dig "admin" (dict) $cfg) "proxy_peer_cidrs")) }}
+    {{- if not (hasKey $cfg "admin") }}{{ $_ := set $cfg "admin" (dict "proxy_peer_cidrs" .Values.networkPolicy.adminApiServerCIDRs) }}{{ else }}{{ $_ := set $cfg.admin "proxy_peer_cidrs" .Values.networkPolicy.adminApiServerCIDRs }}{{ end }}
+    {{- end }}
     {{- toYaml $cfg | nindent 4 }}

@@ -191,7 +191,9 @@ func resolveRemotes(cmd *cobra.Command) ([]bouineapi.Remote, error) {
 
 	rf, err := loadRemotesFile(remotesFilePath(cmd))
 	if err != nil {
-		if serverSet {
+		// A malformed remotes file must not be silently ignored when the
+		// user explicitly asked for a named remote or selector from it.
+		if serverSet && remoteFlag == "" && selector == "" {
 			return out, nil
 		}
 		return nil, err

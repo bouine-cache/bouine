@@ -713,6 +713,7 @@ bouine keys recent [--limit N]     # latest-active URL prefixes
 bouine remote                     # list named remotes (issue #953)
 bouine remote use <name>          # set current-remote
 bouine remote delete <name>
+bouine init                       # onboard the remotes file (issue #967): interactive discovery from kubeconfig contexts, or flags/env for agents; atomic writes, verification before write
 bouine version
 ```
 

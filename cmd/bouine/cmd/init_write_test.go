@@ -1,0 +1,170 @@
+package cmd
+
+import (
+	"os"
+	"path/filepath"
+	"sync"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+func TestUpsertRemoteEntryNewFile(t *testing.T) {
+	out, err := upsertRemoteEntry(nil, remoteEntry{
+		Name: "prod", Server: "kube://cache/bouine-admin:9000", TokenEnv: "BOUINE_TOKEN_PROD",
+		Labels: map[string]string{"tier": "edge"},
+	}, "prod")
+	require.NoError(t, err)
+
+	rf, err := loadRemotesFile(writeTemp(t, out))
+	require.NoError(t, err)
+	require.Equal(t, "prod", rf.CurrentRemote)
+	require.Len(t, rf.Remotes, 1)
+	assert.Equal(t, "kube://cache/bouine-admin:9000", rf.Remotes[0].Server)
+	assert.Equal(t, "BOUINE_TOKEN_PROD", rf.Remotes[0].TokenEnv)
+	assert.Equal(t, map[string]string{"tier": "edge"}, rf.Remotes[0].Labels)
+}
+
+func TestUpsertRemoteEntryReplacesAndPreservesComments(t *testing.T) {
+	original := `# operator notes
+current-remote: old
+remotes:
+  # keep me
+  - name: old
+    server: 127.0.0.1:9000
+  - name: keep
+    server: 10.0.0.1:9000
+`
+	data, err := upsertRemoteEntry([]byte(original), remoteEntry{
+		Name: "old", Server: "https://edge.example.net:9000", TokenFile: "/tmp/x.token",
+	}, "")
+	require.NoError(t, err)
+	s := string(data)
+	assert.Contains(t, s, "# operator notes")
+	assert.Contains(t, s, "# keep me")
+	assert.Contains(t, s, "name: keep")
+	assert.Contains(t, s, "https://edge.example.net:9000")
+	assert.NotContains(t, s, "127.0.0.1:9000")
+
+	rf, err := loadRemotesFile(writeTemp(t, data))
+	require.NoError(t, err)
+	require.Len(t, rf.Remotes, 2)
+	assert.Equal(t, "old", rf.CurrentRemote)
+}
+
+func TestUpsertRemoteEntryIdempotent(t *testing.T) {
+	entry := remoteEntry{Name: "a", Server: "127.0.0.1:9000"}
+	data, err := upsertRemoteEntry(nil, entry, "a")
+	require.NoError(t, err)
+	data, err = upsertRemoteEntry(data, remoteEntry{Name: "a", Server: "10.0.0.1:9000", Labels: map[string]string{"x": "y"}}, "a")
+	require.NoError(t, err)
+	rf, err := loadRemotesFile(writeTemp(t, data))
+	require.NoError(t, err)
+	require.Len(t, rf.Remotes, 1)
+	assert.Equal(t, "10.0.0.1:9000", rf.Remotes[0].Server)
+	assert.Equal(t, map[string]string{"x": "y"}, rf.Remotes[0].Labels)
+}
+
+func TestUpsertRemoteEntryRejectsNonMappingRoot(t *testing.T) {
+	_, err := upsertRemoteEntry([]byte("- just\n- a\n- list\n"), remoteEntry{Name: "a", Server: "s"}, "")
+	require.Error(t, err)
+}
+
+func TestWriteRemotesAtomic(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "remotes.yaml")
+
+	payload, err := upsertRemoteEntry(nil, remoteEntry{Name: "a", Server: "127.0.0.1:9000"}, "a")
+	require.NoError(t, err)
+	require.NoError(t, writeRemotesAtomic(path, payload, true))
+
+	fi, err := os.Stat(path)
+	require.NoError(t, err)
+	assert.Equal(t, os.FileMode(0o600), fi.Mode().Perm())
+
+	// second write keeps a backup of the first generation
+	payload2, err := upsertRemoteEntry(payload, remoteEntry{Name: "b", Server: "10.0.0.1:9000"}, "b")
+	require.NoError(t, err)
+	require.NoError(t, writeRemotesAtomic(path, payload2, true))
+	bak, err := os.ReadFile(path + ".bak")
+	require.NoError(t, err)
+	assert.Contains(t, string(bak), "name: a")
+
+	rf, err := loadRemotesFile(path)
+	require.NoError(t, err)
+	assert.Len(t, rf.Remotes, 2)
+	assert.Equal(t, "b", rf.CurrentRemote)
+}
+
+func TestWriteRemotesAtomicRejectsInvalidPayloadAndKeepsOriginal(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "remotes.yaml")
+	good, err := upsertRemoteEntry(nil, remoteEntry{Name: "a", Server: "127.0.0.1:9000"}, "a")
+	require.NoError(t, err)
+	require.NoError(t, writeRemotesAtomic(path, good, true))
+
+	bad := []byte("remotes:\n  - name: dup\n    server: x:1\n  - name: dup\n    server: y:2\n")
+	err = writeRemotesAtomic(path, bad, true)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "duplicate remote name")
+
+	still, readErr := os.ReadFile(path)
+	require.NoError(t, readErr)
+	assert.Equal(t, good, still, "invalid payload must not touch the existing file")
+}
+
+func TestWriteRemotesAtomicConcurrent(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "remotes.yaml")
+	payload, err := upsertRemoteEntry(nil, remoteEntry{Name: "a", Server: "127.0.0.1:9000"}, "a")
+	require.NoError(t, err)
+	var wg sync.WaitGroup
+	for i := 0; i < 8; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if err := writeRemotesAtomic(path, payload, false); err != nil {
+				t.Error(err)
+			}
+		}()
+	}
+	wg.Wait()
+	rf, err := loadRemotesFile(path)
+	require.NoError(t, err)
+	assert.Len(t, rf.Remotes, 1)
+}
+
+func TestWriteTokenFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "sub", "prod.token")
+	require.NoError(t, writeTokenFile(path, "s3cret"))
+	fi, err := os.Stat(path)
+	require.NoError(t, err)
+	assert.Equal(t, os.FileMode(0o600), fi.Mode().Perm())
+	data, err := os.ReadFile(path)
+	require.NoError(t, err)
+	assert.Equal(t, "s3cret\n", string(data))
+
+	// rewriting keeps 0600
+	require.NoError(t, writeTokenFile(path, "rotated"))
+	fi, err = os.Stat(path)
+	require.NoError(t, err)
+	assert.Equal(t, os.FileMode(0o600), fi.Mode().Perm())
+}
+
+func TestValidateRemotes(t *testing.T) {
+	rf := &remotesFile{Remotes: []remoteEntry{{Name: "a", Server: "s", TokenEnv: "X", TokenFile: "f"}}}
+	err := validateRemotes(rf, "test")
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "both token-env and token-file")
+
+	rf = &remotesFile{Remotes: []remoteEntry{{Name: "", Server: "s"}}}
+	require.Error(t, validateRemotes(rf, "test"))
+}
+
+func writeTemp(t *testing.T, data []byte) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "remotes.yaml")
+	require.NoError(t, os.WriteFile(path, data, 0o600))
+	return path
+}

@@ -25,6 +25,6 @@ func main() {
 			"error": err.Error(),
 		}
 		_ = json.NewEncoder(os.Stderr).Encode(entry)
-		os.Exit(1)
+		os.Exit(cmd.ExitCode(err))
 	}
 }

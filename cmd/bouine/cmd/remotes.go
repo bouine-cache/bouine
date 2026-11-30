@@ -97,23 +97,33 @@ func loadRemotesFile(path string) (*remotesFile, error) {
 	if err := yaml.Unmarshal(data, rf); err != nil {
 		return nil, fmt.Errorf("parse remotes file %s: %w", path, err)
 	}
+	if err := validateRemotes(rf, path); err != nil {
+		return nil, err
+	}
+	return rf, nil
+}
+
+// validateRemotes enforces the remotes-file invariants. It runs on load
+// and again before any atomic write so a corrupted file is never
+// persisted (issue #967).
+func validateRemotes(rf *remotesFile, path string) error {
 	seen := map[string]bool{}
 	for _, r := range rf.Remotes {
 		if r.Name == "" {
-			return nil, fmt.Errorf("remotes file %s: entry without a name", path)
+			return fmt.Errorf("remotes file %s: entry without a name", path)
 		}
 		if seen[r.Name] {
-			return nil, fmt.Errorf("remotes file %s: duplicate remote name %q", path, r.Name)
+			return fmt.Errorf("remotes file %s: duplicate remote name %q", path, r.Name)
 		}
 		seen[r.Name] = true
 		if r.Server == "" {
-			return nil, fmt.Errorf("remotes file %s: remote %q has no server", path, r.Name)
+			return fmt.Errorf("remotes file %s: remote %q has no server", path, r.Name)
 		}
 		if r.TokenEnv != "" && r.TokenFile != "" {
-			return nil, fmt.Errorf("remotes file %s: remote %q sets both token-env and token-file", path, r.Name)
+			return fmt.Errorf("remotes file %s: remote %q sets both token-env and token-file", path, r.Name)
 		}
 	}
-	return rf, nil
+	return nil
 }
 
 // resolveToken returns the credential for a remote entry. A token-file

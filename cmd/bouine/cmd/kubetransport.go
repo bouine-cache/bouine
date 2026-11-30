@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"net/url"
 	"strings"
 
 	"k8s.io/apimachinery/pkg/runtime"
@@ -99,7 +100,21 @@ func (t *kubeTransport) Do(ctx context.Context, method, path string, body []byte
 	default:
 		return 0, nil, fmt.Errorf("unsupported method %q over kube proxy", method)
 	}
-	req = req.AbsPath(t.basePath + path)
+	// Split path and query: AbsPath runs path.Join over its arguments,
+	// which would mangle an embedded query string. Query values are
+	// percent-decoded before Param() re-encodes them, so the wire gets
+	// exactly one level of encoding.
+	base, rawQuery, _ := strings.Cut(path, "?")
+	req = req.AbsPath(t.basePath + base)
+	if rawQuery != "" {
+		for pair := range strings.SplitSeq(rawQuery, "&") {
+			k, v, _ := strings.Cut(pair, "=")
+			if dec, err := url.QueryUnescape(v); err == nil {
+				v = dec
+			}
+			req = req.Param(k, v)
+		}
+	}
 	req.SetHeader("Accept", "application/json")
 	if method == "POST" {
 		req.SetHeader("Content-Type", "application/json")
@@ -111,7 +126,7 @@ func (t *kubeTransport) Do(ctx context.Context, method, path string, body []byte
 		// The API server owns the Authorization header for its own
 		// authentication and strips it before proxying, so the bouine
 		// bearer token travels in X-Forwarded-Authorization; the daemon
-		// accepts it only on proxied requests (viaProxyKey).
+		// accepts it only from peers in admin.proxy_peer_cidrs.
 		req.SetHeader("X-Forwarded-Authorization", "Bearer "+bearerToken)
 	}
 	res := req.Do(ctx)

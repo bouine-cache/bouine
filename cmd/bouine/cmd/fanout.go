@@ -37,12 +37,24 @@ func clientForRemote(ctx context.Context, r bouineapi.Remote) (*bouineapi.Client
 }
 
 // versionAtLeast reports whether v >= min by semver-ish comparison of
-// dot-separated numeric components; "dev" always passes.
+// dot-separated numeric components; "dev" always passes, and any
+// pre-release/build suffix on the version itself ("0.8.0-rc1",
+// "0.8.0+build") is stripped before comparing, so prerelease versions
+// of an upcoming release pass the gate. A leading "pre-" with no
+// numeric component is rejected outright (an unknown prerelease build
+// must not be trusted for the kube-proxy path).
 func versionAtLeast(v string) bool {
 	if v == "dev" {
 		return true
 	}
-	vp := strings.Split(strings.TrimPrefix(v, "v"), ".")
+	v = strings.TrimPrefix(v, "v")
+	if i := strings.IndexAny(v, "-+"); i >= 0 {
+		v = v[:i]
+	}
+	vp := strings.Split(v, ".")
+	if len(vp) == 0 || vp[0] == "" || vp[0][0] < '0' || vp[0][0] > '9' {
+		return false
+	}
 	mp := strings.Split(kubeProxyMinVersion, ".")
 	for i := 0; i < len(mp) && i < len(vp); i++ {
 		var a, b int

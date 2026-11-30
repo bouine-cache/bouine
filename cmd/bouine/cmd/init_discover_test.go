@@ -1,10 +1,8 @@
 package cmd
 
 import (
-	"bufio"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -111,55 +109,4 @@ users: []
 	_, err = kubeconfigContexts(empty)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "no contexts")
-}
-
-func TestSelectModel(t *testing.T) {
-	m := newSelectModel([]string{"a", "b", "c"})
-	assert.Equal(t, []int{0, 1, 2}, m.selectedIndexes(), "all preselected")
-
-	// toggle first off with space (cursor starts at 0)
-	done, abort := m.handleKey(' ')
-	assert.False(t, done)
-	assert.False(t, abort)
-	assert.Equal(t, []int{1, 2}, m.selectedIndexes())
-
-	// n = none, a = all, i = invert
-	m.handleKey('n')
-	assert.Empty(t, m.selectedIndexes())
-	m.handleKey('a')
-	assert.Equal(t, []int{0, 1, 2}, m.selectedIndexes())
-	m.handleKey('i')
-	assert.Empty(t, m.selectedIndexes())
-
-	// filter: / "b" enter leaves only b visible and selected
-	m2 := newSelectModel([]string{"alpha", "beta", "gamma"})
-	m2.handleKey('/')
-	m2.handleKey('b')
-	m2.handleKey('e')
-	m2.handleKey('t')
-	m2.handleKey('a')
-	assert.Equal(t, []int{1}, m2.visible())
-	m2.handleKey('\r') // leaves filter mode
-	done, _ = m2.handleKey('\r')
-	assert.True(t, done)
-	assert.Equal(t, []int{0, 1, 2}, m2.selectedIndexes(), "filter does not change selection")
-
-	// q aborts
-	_, abort = m2.handleKey('q')
-	assert.True(t, abort)
-
-	// enter confirms
-	done, _ = m2.handleKey('\r')
-	assert.True(t, done)
-}
-
-func TestPromptLine(t *testing.T) {
-	r := bufio.NewReader(strings.NewReader("\ncustom\n"))
-	out := &strings.Builder{}
-	got, err := promptLine(r, out, "path", "default")
-	require.NoError(t, err)
-	assert.Equal(t, "default", got)
-	got, err = promptLine(r, out, "path", "default")
-	require.NoError(t, err)
-	assert.Equal(t, "custom", got)
 }

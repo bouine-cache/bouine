@@ -13,15 +13,18 @@ the curated, human-readable summary.
 ### Added
 
 - `bouine init` (alias `onboard`, issue #967): guided, agent-safe
-  onboarding of the remotes file. Interactive mode asks permission to
-  read a kubeconfig (suggested path editable), multi-selects which
-  contexts to scan (all preselected, quick keys a/n/i, `/` filter),
+  onboarding of the remotes file. Interactive mode (huh forms,
+  ADR-0078) asks whether to read a kubeconfig — a picker whose third
+  row is the kubeconfig path, directly editable inline with a blinking
+  cursor — then multi-selects which contexts to scan (all preselected),
   discovers bouine Services and proposes `kube://<ns>/<svc>:<port>`
-  remotes, verifies each remote (`/version` + authenticated
-  `/v1/status`) before writing, then smoke-tests with `cluster peers`.
-  Non-interactive mode (`--non-interactive`, any init flag, or no TTY)
-  is flags/`BOUINE_INIT_*` env only, never prompts, emits `--format
-  json` without secrets, and uses semantic exit codes (0/2/4/5/64).
+  remotes, asks per-remote details, verifies each remote (`/version` +
+  authenticated `/v1/status`) before a confirm-before-write, then
+  smoke-tests with `cluster peers`. SIGINT/SIGTERM/esc cancel at any
+  point with nothing written. Non-interactive mode
+  (`--non-interactive`, any init flag, or no TTY) is
+  flags/`BOUINE_INIT_*` env only, never prompts, emits `--format json`
+  without secrets, and uses semantic exit codes (0/2/4/5/64/130).
   Writes are atomic (flock, validation, 0600 temp + fsync + rename,
   `.bak` backup); re-runs upsert by name.
 

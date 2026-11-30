@@ -1031,6 +1031,7 @@ func (e *engine) swapAdminHandler(ctx context.Context, rs *runState, minimalAdmi
 		MaxBatchSize:       e.cfg.Admin.MaxBatchSize,
 		MaxBodyBytes:       e.cfg.Admin.MaxBodyBytes,
 		RateLimitPerSecond: e.cfg.Admin.RateLimitPerSecond,
+		ProxyPeerCIDRs:     e.cfg.Admin.ProxyPeerCIDRs,
 		PprofEnabled:       e.cfg.Admin.PprofEnabled,
 		IdleTimeout:        e.cfg.Admin.IdleTimeout,
 		OpsLogFn:           rs.rings.OpsLog.Record,

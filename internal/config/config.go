@@ -1620,6 +1620,12 @@ type AdminConfig struct {
 	// If empty, a random token is generated at startup and logged as
 	// a WARN so operators are forced to notice it.
 	Token string `yaml:"token,omitempty" json:"token,omitempty"`
+	// ProxyPeerCIDRs lists peer IPs/CIDRs allowed to authenticate with
+	// the X-Forwarded-Authorization header (requests arriving through
+	// the Kubernetes API-server services/proxy subresource, whose
+	// Authorization header the API server owns and strips). Empty
+	// (default) disables forwarded-credential auth entirely.
+	ProxyPeerCIDRs []string `yaml:"proxy_peer_cidrs,omitempty" json:"proxy_peer_cidrs,omitempty"`
 	// MaxBatchSize caps the number of URLs accepted in a single
 	// POST /v1/purge/batch request. Zero (default) applies a safe
 	// built-in limit (1000).

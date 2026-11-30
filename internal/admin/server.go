@@ -132,10 +132,12 @@ type Config struct {
 	OpsLogFn func(op, arg, result string)
 	Addr     string
 	Token    string
-	// IdleTimeout is the keep-alive idle timeout for admin connections.
-	// Zero applies DefaultAdminIdleTimeout (300s). Cluster peer RPCs ride
-	// this server, so peer clients must keep their idle timeout strictly
-	// below it (config validation enforces the ordering).
+	// ProxyPeerCIDRs lists the peer IPs/CIDRs allowed to use the
+	// X-Forwarded-Authorization credential (Kubernetes API-server
+	// egress ranges when reachable via services/proxy). Empty means
+	// the header is never trusted: the API server owns Authorization
+	// and strips it, so kube:// remotes need these ranges configured.
+	ProxyPeerCIDRs    []string
 	IdleTimeout        time.Duration
 	RateLimitPerSecond int
 	MaxBodyBytes       int
@@ -1071,12 +1073,14 @@ func (s *Server) authMiddleware(next fasthttp.RequestHandler) fasthttp.RequestHa
 		want := "Bearer " + s.cfg.Token
 		got := string(ctx.Request.Header.Peek(header.Authorization))
 		if subtle.ConstantTimeCompare([]byte(got), []byte(want)) != 1 {
-			// Requests via the API-server services/proxy subresource
-			// cannot carry Authorization (the API server owns it), so
-			// the CLI forwards the token in X-Forwarded-Authorization.
-			// Only trusted when the request is tagged as proxied: a
-			// direct client sending this header must not authenticate.
-			if ctx.UserValue(viaProxyKey) == true {
+			// SECURITY: the tag must come from a connection-level
+			// marker, never from the request path. stripProxyPrefix
+			// tags based on the path, which a direct client can spoof
+			// by requesting /proxy/... — so the tag is re-derived here
+			// from the peer address instead: the API-server
+			// services/proxy subresource always connects from the
+			// apiserver egress CIDRs listed in cfg.ProxyPeerCIDRs.
+			if isProxyPeer(ctx, s.cfg.ProxyPeerCIDRs) {
 				fw := string(ctx.Request.Header.Peek(header.XForwardedAuthorization))
 				if subtle.ConstantTimeCompare([]byte(fw), []byte(want)) == 1 {
 					next(ctx)
@@ -1089,6 +1093,33 @@ func (s *Server) authMiddleware(next fasthttp.RequestHandler) fasthttp.RequestHa
 		}
 		next(ctx)
 	}
+}
+
+// isProxyPeer reports whether the connection peer is in the configured
+// proxy CIDR list. The forwarded-credential header is trusted only for
+// these peers (the Kubernetes API-server egress ranges); the request
+// path is NOT consulted, because a direct client can spoof /proxy/...
+func isProxyPeer(ctx *fasthttp.RequestCtx, cidrs []string) bool {
+	if len(cidrs) == 0 {
+		return false
+	}
+	host, _, err := net.SplitHostPort(string(ctx.RemoteAddr().String()))
+	if err != nil {
+		host = string(ctx.RemoteAddr().String())
+	}
+	ip := net.ParseIP(host)
+	if ip == nil {
+		return false
+	}
+	for _, c := range cidrs {
+		if _, n, err := net.ParseCIDR(c); err == nil && n.Contains(ip) {
+			return true
+		}
+		if pip := net.ParseIP(c); pip != nil && pip.Equal(ip) {
+			return true
+		}
+	}
+	return false
 }
 
 func writeJSON(ctx *fasthttp.RequestCtx, code int, v any) {

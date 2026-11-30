@@ -80,6 +80,7 @@ type initRunner struct {
 	cmd    *cobra.Command
 	out    io.Writer
 	errOut io.Writer
+	stdin  *bufio.Reader // shared by every interactive prompt so no input is lost between buffered and raw reads
 }
 
 func newInitCmd() *cobra.Command {
@@ -209,16 +210,6 @@ func (r *initRunner) verifyAll(ctx context.Context, entries []remoteEntry, noVer
 // write and returns the current-remote that was set ("" when
 // --no-current).
 func (r *initRunner) persist(path string, entries []remoteEntry, results []initRemoteResult, opts initOptions) (string, error) {
-	data, err := readRemotesRawOrEmpty(path)
-	if err != nil {
-		return "", exitWith(ExitLocal, err)
-	}
-	for _, entry := range entries {
-		data, err = upsertRemoteEntry(data, entry, "")
-		if err != nil {
-			return "", exitWith(ExitLocal, err)
-		}
-	}
 	current := ""
 	if !opts.noCurrent {
 		current = results[0].Name
@@ -228,11 +219,24 @@ func (r *initRunner) persist(path string, entries []remoteEntry, results []initR
 				break
 			}
 		}
-		if data, err = withCurrentRemote(data, current); err != nil {
-			return "", exitWith(ExitLocal, err)
-		}
 	}
-	if err := writeRemotesAtomic(path, data, true); err != nil {
+	mutate := func(data []byte) ([]byte, error) {
+		var err error
+		for _, entry := range entries {
+			if data, err = upsertRemoteEntry(data, entry, ""); err != nil {
+				return nil, err
+			}
+		}
+		if current != "" {
+			if data, err = withCurrentRemote(data, current); err != nil {
+				return nil, err
+			}
+		}
+		return data, nil
+	}
+	// Read, mutate and write all happen under the flock inside
+	// updateRemotesFile, so concurrent init runs serialize.
+	if err := updateRemotesFile(path, mutate, true); err != nil {
 		return "", exitWith(ExitLocal, err)
 	}
 	return current, nil
@@ -390,21 +394,21 @@ func (r *initRunner) scanKubeCandidates(opts initOptions) ([]initCandidate, erro
 // editable path, context multi-select, service discovery, local daemon
 // probe, candidate multi-select (all preselected).
 func (r *initRunner) candidatesInteractive(opts initOptions) ([]initCandidate, error) {
-	reader := bufio.NewReader(os.Stdin)
+	r.stdin = bufio.NewReader(os.Stdin)
 
 	var cands []initCandidate
-	contexts, err := r.askKubeconfigScan(reader)
+	kcPath, contexts, err := r.askKubeconfigScan()
 	if err != nil {
 		return nil, err
 	}
 	if len(contexts) > 0 {
-		cands = r.scanSelectedContexts(contexts)
+		cands = r.scanSelectedContexts(kcPath, contexts)
 	}
 	if local := probeLocalDaemon(r.cmd.Context()); local != nil {
 		cands = append(cands, *local)
 	}
 	if len(cands) == 0 {
-		cand, err := r.promptManualCandidate(reader)
+		cand, err := r.promptManualCandidate()
 		if err != nil {
 			return nil, err
 		}
@@ -421,35 +425,36 @@ func (r *initRunner) candidatesInteractive(opts initOptions) ([]initCandidate, e
 }
 
 // askKubeconfigScan asks permission to read a kubeconfig (suggested
-// path editable) and returns the selected contexts, or nil when the
-// user declines or the file cannot be loaded.
-func (r *initRunner) askKubeconfigScan(reader *bufio.Reader) ([]string, error) {
-	kcPath, scan, err := promptKubeconfigPath(reader, r.out, defaultKubeconfigPath())
+// path editable) and returns the kubeconfig path plus the selected
+// contexts; contexts is nil when the user declines or the file cannot
+// be loaded.
+func (r *initRunner) askKubeconfigScan() (string, []string, error) {
+	kcPath, scan, err := promptKubeconfigPath(r.stdin, r.out, defaultKubeconfigPath())
 	if err != nil || !scan {
-		return nil, err
+		return "", nil, err
 	}
 	contexts, err := kubeconfigContexts(kcPath)
 	if err != nil {
 		_, _ = fmt.Fprintf(r.errOut, "cannot load kubeconfig %s: %v (skipping scan)\n", kcPath, err)
-		return nil, nil
+		return kcPath, nil, nil
 	}
-	sel, err := multiSelect(os.Stdin, r.out, "Select kubeconfig contexts to scan", contexts)
+	sel, err := multiSelect(os.Stdin, r.stdin, r.out, "Select kubeconfig contexts to scan", contexts)
 	if err != nil {
-		return nil, err
+		return "", nil, err
 	}
 	chosen := make([]string, 0, len(sel))
 	for _, i := range sel {
 		chosen = append(chosen, contexts[i])
 	}
-	return chosen, nil
+	return kcPath, chosen, nil
 }
 
-// scanSelectedContexts discovers bouine Services in each context;
-// per-context failures are warnings, not fatal.
-func (r *initRunner) scanSelectedContexts(contexts []string) []initCandidate {
+// scanSelectedContexts discovers bouine Services in each context of
+// the given kubeconfig; per-context failures are warnings, not fatal.
+func (r *initRunner) scanSelectedContexts(kcPath string, contexts []string) []initCandidate {
 	var cands []initCandidate
 	for _, ctxName := range contexts {
-		svcs, err := listBouineServices(r.cmd.Context(), "", ctxName)
+		svcs, err := listBouineServices(r.cmd.Context(), kcPath, ctxName)
 		if err != nil {
 			_, _ = fmt.Fprintf(r.errOut, "context %q: %v\n", ctxName, err)
 			continue
@@ -461,12 +466,12 @@ func (r *initRunner) scanSelectedContexts(contexts []string) []initCandidate {
 
 // promptManualCandidate asks name and server when nothing was
 // discovered.
-func (r *initRunner) promptManualCandidate(reader *bufio.Reader) (initCandidate, error) {
-	name, err := promptLine(reader, r.out, "remote name", "local")
+func (r *initRunner) promptManualCandidate() (initCandidate, error) {
+	name, err := promptLine(r.stdin, r.out, "remote name", "local")
 	if err != nil {
 		return initCandidate{}, err
 	}
-	server, err := promptLine(reader, r.out, "server (host:port, https://..., kube://<ns>/<svc>:<port>)", defaultServer)
+	server, err := promptLine(r.stdin, r.out, "server (host:port, https://..., kube://<ns>/<svc>:<port>)", defaultServer)
 	if err != nil {
 		return initCandidate{}, err
 	}
@@ -481,7 +486,7 @@ func (r *initRunner) chooseCandidates(cands []initCandidate) ([]initCandidate, e
 	for i, c := range cands {
 		items[i] = fmt.Sprintf("%s  (%s, via %s)", c.Name, c.Server, c.Source)
 	}
-	sel, err := multiSelect(os.Stdin, r.out, "Select remotes to configure", items)
+	sel, err := multiSelect(os.Stdin, r.stdin, r.out, "Select remotes to configure", items)
 	if err != nil {
 		return nil, err
 	}
@@ -494,8 +499,7 @@ func (r *initRunner) chooseCandidates(cands []initCandidate) ([]initCandidate, e
 
 // promptEntry asks name, labels and credential for one candidate.
 func (r *initRunner) promptEntry(cand initCandidate) (remoteEntry, error) {
-	reader := bufio.NewReader(os.Stdin)
-	name, err := promptLine(reader, r.out, "remote name", cand.Name)
+	name, err := promptLine(r.stdin, r.out, "remote name", cand.Name)
 	if err != nil {
 		return remoteEntry{}, err
 	}
@@ -503,7 +507,7 @@ func (r *initRunner) promptEntry(cand initCandidate) (remoteEntry, error) {
 	if defLabels == "{}" {
 		defLabels = ""
 	}
-	labelsStr, err := promptLine(reader, r.out, "labels (k=v, comma-separated)", defLabels)
+	labelsStr, err := promptLine(r.stdin, r.out, "labels (k=v, comma-separated)", defLabels)
 	if err != nil {
 		return remoteEntry{}, err
 	}
@@ -512,13 +516,13 @@ func (r *initRunner) promptEntry(cand initCandidate) (remoteEntry, error) {
 		return remoteEntry{}, exitWith(ExitUsage, err)
 	}
 	entry := remoteEntry{Name: name, Server: cand.Server, Labels: labels}
-	cred, err := promptLine(reader, r.out, "credential source [env/file/none]", "env")
+	cred, err := promptLine(r.stdin, r.out, "credential source [env/file/none]", "env")
 	if err != nil {
 		return remoteEntry{}, err
 	}
 	switch strings.ToLower(cred) {
 	case "env", "":
-		envName, err := promptLine(reader, r.out, "env var holding the token", defaultTokenEnv(name))
+		envName, err := promptLine(r.stdin, r.out, "env var holding the token", defaultTokenEnv(name))
 		if err != nil {
 			return remoteEntry{}, err
 		}
@@ -542,8 +546,7 @@ func (r *initRunner) promptEntry(cand initCandidate) (remoteEntry, error) {
 // promptTokenFile asks the token file path (defaulted) and the token
 // itself (hidden input).
 func (r *initRunner) promptTokenFile(name string) (string, string, error) {
-	reader := bufio.NewReader(os.Stdin)
-	path, err := promptLine(reader, r.out, "token file path", defaultTokenFilePath(name))
+	path, err := promptLine(r.stdin, r.out, "token file path", defaultTokenFilePath(name))
 	if err != nil {
 		return "", "", err
 	}

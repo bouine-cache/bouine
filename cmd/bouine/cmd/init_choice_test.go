@@ -87,3 +87,16 @@ func TestRunKubeconfigChoiceCancelledContext(t *testing.T) {
 	_, _, err := runKubeconfigChoice(ctx, nil, nil, "/s")
 	require.ErrorIs(t, err, context.Canceled)
 }
+
+func TestChoiceKeysReturnQuit(t *testing.T) {
+	// esc/ctrl+c/enter must return tea.Quit, otherwise the program hangs
+	m := newKubeconfigChoiceModel("/s")
+	_, cmd := m.Update(keyMsg(tea.KeyEsc))
+	require.NotNil(t, cmd, "esc must quit the program")
+	m = newKubeconfigChoiceModel("/s")
+	_, cmd = m.Update(keyMsg(tea.KeyCtrlC))
+	require.NotNil(t, cmd, "ctrl+c must quit the program")
+	m = newKubeconfigChoiceModel("/s")
+	_, cmd = m.Update(keyMsg(tea.KeyEnter))
+	require.NotNil(t, cmd, "enter must quit the program")
+}

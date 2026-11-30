@@ -62,8 +62,7 @@ func (m *kubeconfigChoiceModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 	if m.mode == choiceEdit {
-		m.updateEdit(key)
-		return m, nil
+		return m, m.updateEdit(key)
 	}
 	switch key.Type {
 	case tea.KeyCtrlC, tea.KeyEsc:
@@ -81,6 +80,9 @@ func (m *kubeconfigChoiceModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		case "j":
 			m.move(+1)
 		}
+	}
+	if m.done {
+		return m, tea.Quit
 	}
 	return m, nil
 }
@@ -104,17 +106,31 @@ func (m *kubeconfigChoiceModel) choose() {
 	}
 }
 
-// updateEdit handles the editable path buffer.
-func (m *kubeconfigChoiceModel) updateEdit(key tea.KeyMsg) {
+// updateEdit handles the editable path buffer; it returns tea.Quit when
+// the picker is finished (without it the program would never exit on
+// esc/ctrl+c/enter).
+func (m *kubeconfigChoiceModel) updateEdit(key tea.KeyMsg) tea.Cmd {
 	switch key.Type {
 	case tea.KeyCtrlC, tea.KeyEsc:
 		m.done, m.abort = true, true
 	case tea.KeyEnter:
 		path := strings.TrimSpace(string(m.buf))
 		if path == "" {
-			return // empty path: stay in edit mode
+			return nil // empty path: stay in edit mode
 		}
 		m.done, m.scan, m.path = true, true, path
+	default:
+		m.editBuffer(key)
+	}
+	if m.done {
+		return tea.Quit
+	}
+	return nil
+}
+
+// editBuffer applies cursor movement and text editing to the path buffer.
+func (m *kubeconfigChoiceModel) editBuffer(key tea.KeyMsg) {
+	switch key.Type {
 	case tea.KeyBackspace:
 		if m.bufCursor > 0 {
 			m.buf = append(m.buf[:m.bufCursor-1], m.buf[m.bufCursor:]...)

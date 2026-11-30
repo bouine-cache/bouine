@@ -11,12 +11,13 @@ import (
 // other scriptable commands use distinct codes so agents can branch
 // without parsing stderr.
 const (
-	ExitOK        = 0  // success
-	ExitError     = 1  // generic failure
-	ExitPartial   = 2  // config written but verification failed (--force)
-	ExitTransient = 4  // remote unreachable / probe failed; retryable
-	ExitLocal     = 5  // local error: cannot write config dir, bad kubeconfig
-	ExitUsage     = 64 // command-line usage error (EX_USAGE)
+	ExitOK        = 0   // success
+	ExitError     = 1   // generic failure
+	ExitPartial   = 2   // config written but verification failed (--force)
+	ExitTransient = 4   // remote unreachable / probe failed; retryable
+	ExitLocal     = 5   // local error: cannot write config dir, bad kubeconfig
+	ExitUsage     = 64  // command-line usage error (EX_USAGE)
+	ExitCancelled = 130 // interrupted by SIGINT/SIGTERM (128 + SIGINT)
 )
 
 // exitError carries a process exit code through Cobra's error return.

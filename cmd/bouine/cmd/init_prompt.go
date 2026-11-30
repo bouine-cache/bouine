@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"bufio"
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -37,31 +38,6 @@ func promptLine(r *bufio.Reader, out io.Writer, prompt, def string) (string, err
 		return def, nil
 	}
 	return line, nil
-}
-
-// promptKubeconfigPath asks permission to read a kubeconfig, offering
-// the suggested path editable: empty accepts suggested, "n"/"no"
-// declines the scan, anything else is a custom path (issue #967).
-func promptKubeconfigPath(r *bufio.Reader, out io.Writer, suggested string) (path string, scan bool, err error) {
-	_, _ = fmt.Fprintf(out, "Read a kubeconfig to discover clusters? suggested path: %s\n", suggested)
-	for {
-		answer, err := promptLine(r, out, "kubeconfig path (empty = suggested, n = skip)", "")
-		if err != nil {
-			return "", false, err
-		}
-		switch strings.ToLower(answer) {
-		case "n", "no":
-			return "", false, nil
-		case "":
-			return suggested, true, nil
-		default:
-			if _, statErr := os.Stat(answer); statErr != nil {
-				_, _ = fmt.Fprintf(out, "cannot use %q: %v\n", answer, statErr)
-				continue
-			}
-			return answer, true, nil
-		}
-	}
 }
 
 // selectModel is the pure state of a multi-select: items, selection,
@@ -231,20 +207,41 @@ func renderSelect(out io.Writer, title string, m *selectModel, linesDrawn *int) 
 // buffered reader created for earlier line prompts. It returns the
 // selected item indexes, or errAbortInit on cancel. All items are
 // preselected (issue #967).
-func multiSelect(in *os.File, r *bufio.Reader, out io.Writer, title string, items []string) ([]int, error) {
-	old, err := term.MakeRaw(int(in.Fd()))
+func multiSelect(ctx context.Context, in *os.File, r *bufio.Reader, out io.Writer, title string, items []string) ([]int, error) {
+	oldState, err := term.MakeRaw(int(in.Fd()))
 	if err != nil {
 		return nil, fmt.Errorf("raw mode: %w", err)
 	}
-	defer func() { _ = term.Restore(int(in.Fd()), old) }()
+	defer func() { _ = term.Restore(int(in.Fd()), oldState) }()
 
 	m := newSelectModel(items)
 	lines := 0
 	renderSelect(out, title, m, &lines)
+
+	// Keys are read in a goroutine so ctx cancellation (SIGINT/SIGTERM)
+	// interrupts the loop and the deferred term.Restore always runs.
+	keyCh := make(chan []rune, 1)
+	errCh := make(chan error, 1)
+	go func() {
+		for {
+			keys, err := readKeys(r)
+			if err != nil {
+				errCh <- err
+				return
+			}
+			keyCh <- keys
+		}
+	}()
+
 	for {
-		keys, err := readKeys(r)
-		if err != nil {
+		var keys []rune
+		select {
+		case <-ctx.Done():
+			_, _ = fmt.Fprintln(out)
+			return nil, ctx.Err()
+		case err := <-errCh:
 			return nil, err
+		case keys = <-keyCh:
 		}
 		for _, k := range keys {
 			done, abort := m.handleKey(k)

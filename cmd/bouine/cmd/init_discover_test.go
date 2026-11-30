@@ -163,28 +163,3 @@ func TestPromptLine(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "custom", got)
 }
-
-func TestPromptKubeconfigPath(t *testing.T) {
-	dir := t.TempDir()
-	kc := filepath.Join(dir, "my-kubeconfig")
-	require.NoError(t, os.WriteFile(kc, []byte("apiVersion: v1\nkind: Config\n"), 0o600))
-
-	// empty accepts the suggested default
-	out := &strings.Builder{}
-	path, scan, err := promptKubeconfigPath(bufio.NewReader(strings.NewReader("\n")), out, "/suggested/config")
-	require.NoError(t, err)
-	assert.True(t, scan)
-	assert.Equal(t, "/suggested/config", path)
-
-	// n declines
-	path, scan, err = promptKubeconfigPath(bufio.NewReader(strings.NewReader("n\n")), out, "/suggested/config")
-	require.NoError(t, err)
-	assert.False(t, scan)
-	assert.Empty(t, path)
-
-	// custom path is validated: missing file re-prompts, existing accepted
-	path, scan, err = promptKubeconfigPath(bufio.NewReader(strings.NewReader("/nope\n"+kc+"\n")), out, "/suggested/config")
-	require.NoError(t, err)
-	assert.True(t, scan)
-	assert.Equal(t, kc, path)
-}

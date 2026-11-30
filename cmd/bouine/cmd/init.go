@@ -7,8 +7,10 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"strings"
+	"syscall"
 
 	"github.com/spf13/cobra"
 	"gopkg.in/yaml.v3"
@@ -78,6 +80,7 @@ type initReport struct {
 // it without a terminal.
 type initRunner struct {
 	cmd    *cobra.Command
+	ctx    context.Context // signal-aware: cancelled on SIGINT/SIGTERM
 	out    io.Writer
 	errOut io.Writer
 	stdin  *bufio.Reader // shared by every interactive prompt so no input is lost between buffered and raw reads
@@ -124,7 +127,13 @@ remote by name. See issue #967.`,
 }
 
 func runInit(cmd *cobra.Command) error {
-	r := &initRunner{cmd: cmd, out: cmd.OutOrStdout(), errOut: cmd.ErrOrStderr()}
+	// SIGINT/SIGTERM cancel ctx at any phase; the atomic write either
+	// completes fully or not at all, and cancellation between phases
+	// leaves the remotes file untouched.
+	ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	r := &initRunner{ctx: ctx, cmd: cmd, out: cmd.OutOrStdout(), errOut: cmd.ErrOrStderr()}
 	opts, err := r.resolveOptions()
 	if err != nil {
 		return err
@@ -136,27 +145,40 @@ func runInit(cmd *cobra.Command) error {
 	nonInteractive := opts.nonInteractive || opts.anyFlag || !initIsTTY(os.Stdin.Fd())
 
 	cands, err := r.gatherCandidates(opts, nonInteractive)
-	if errors.Is(err, errAbortInit) {
-		_, _ = fmt.Fprintln(r.out, "aborted, nothing written")
-		return nil
-	}
 	if err != nil {
-		return err
+		return r.wrapCancel(err)
 	}
 	entries, err := r.buildEntries(cands, opts, nonInteractive)
 	if err != nil {
-		return err
+		return r.wrapCancel(err)
 	}
-	results, failed := r.verifyAll(cmd.Context(), entries, opts.noVerify)
+	results, failed := r.verifyAll(entries, opts.noVerify)
+	if err := r.ctx.Err(); err != nil {
+		return r.wrapCancel(err)
+	}
 	if failed > 0 && !opts.force {
 		return exitWith(ExitTransient, fmt.Errorf("%d of %d remotes failed verification; nothing written (use --force to write anyway)", failed, len(entries)))
 	}
 	current, err := r.persist(path, entries, results, opts)
 	if err != nil {
-		return err
+		return r.wrapCancel(err)
 	}
-	r.smokeTest(cmd.Context(), entries, results)
+	r.smokeTest(entries, results)
 	return r.report(cmd, path, current, results, failed)
+}
+
+// wrapCancel maps user aborts to a clean exit 0 and signal cancellation
+// to exit 130, both with nothing written.
+func (r *initRunner) wrapCancel(err error) error {
+	if errors.Is(err, errAbortInit) {
+		_, _ = fmt.Fprintln(r.out, "aborted, nothing written")
+		return nil
+	}
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		_, _ = fmt.Fprintln(r.out, "cancelled, nothing written")
+		return exitWith(ExitCancelled, err)
+	}
+	return err
 }
 
 // gatherCandidates collects remote proposals, interactively or not.
@@ -188,13 +210,13 @@ func (r *initRunner) buildEntries(cands []initCandidate, opts initOptions, nonIn
 
 // verifyAll probes every entry (GET /version + authenticated
 // /v1/status) and returns per-remote results plus the failure count.
-func (r *initRunner) verifyAll(ctx context.Context, entries []remoteEntry, noVerify bool) ([]initRemoteResult, int) {
+func (r *initRunner) verifyAll(entries []remoteEntry, noVerify bool) ([]initRemoteResult, int) {
 	results := make([]initRemoteResult, 0, len(entries))
 	failed := 0
 	for _, entry := range entries {
 		res := initRemoteResult{Name: entry.Name, Server: entry.Server, Labels: entry.Labels, Cred: credSource(entry), Verified: noVerify}
 		if !noVerify {
-			if err := verifyRemote(ctx, entry); err != nil {
+			if err := verifyRemote(r.ctx, entry); err != nil {
 				res.Error = err.Error()
 				failed++
 			} else {
@@ -244,12 +266,12 @@ func (r *initRunner) persist(path string, entries []remoteEntry, results []initR
 
 // smokeTest runs the post-write smoke test (cluster peers) per verified
 // remote and records the peer count in the results.
-func (r *initRunner) smokeTest(ctx context.Context, entries []remoteEntry, results []initRemoteResult) {
+func (r *initRunner) smokeTest(entries []remoteEntry, results []initRemoteResult) {
 	for i := range results {
 		if !results[i].Verified {
 			continue
 		}
-		peers, err := smokeTestPeers(ctx, entries[i])
+		peers, err := smokeTestPeers(r.ctx, entries[i])
 		if err != nil {
 			results[i].Error = err.Error()
 		} else {
@@ -381,7 +403,7 @@ func (r *initRunner) scanKubeCandidates(opts initOptions) ([]initCandidate, erro
 	}
 	var cands []initCandidate
 	for _, ctxName := range contexts {
-		svcs, err := listBouineServices(r.cmd.Context(), kcPath, ctxName)
+		svcs, err := listBouineServices(r.ctx, kcPath, ctxName)
 		if err != nil {
 			return nil, exitWith(ExitTransient, err)
 		}
@@ -404,7 +426,7 @@ func (r *initRunner) candidatesInteractive(opts initOptions) ([]initCandidate, e
 	if len(contexts) > 0 {
 		cands = r.scanSelectedContexts(kcPath, contexts)
 	}
-	if local := probeLocalDaemon(r.cmd.Context()); local != nil {
+	if local := probeLocalDaemon(r.ctx); local != nil {
 		cands = append(cands, *local)
 	}
 	if len(cands) == 0 {
@@ -429,7 +451,7 @@ func (r *initRunner) candidatesInteractive(opts initOptions) ([]initCandidate, e
 // contexts; contexts is nil when the user declines or the file cannot
 // be loaded.
 func (r *initRunner) askKubeconfigScan() (string, []string, error) {
-	kcPath, scan, err := promptKubeconfigPath(r.stdin, r.out, defaultKubeconfigPath())
+	kcPath, scan, err := runKubeconfigChoice(r.ctx, os.Stdin, r.out, defaultKubeconfigPath())
 	if err != nil || !scan {
 		return "", nil, err
 	}
@@ -438,7 +460,7 @@ func (r *initRunner) askKubeconfigScan() (string, []string, error) {
 		_, _ = fmt.Fprintf(r.errOut, "cannot load kubeconfig %s: %v (skipping scan)\n", kcPath, err)
 		return kcPath, nil, nil
 	}
-	sel, err := multiSelect(os.Stdin, r.stdin, r.out, "Select kubeconfig contexts to scan", contexts)
+	sel, err := multiSelect(r.ctx, os.Stdin, r.stdin, r.out, "Select kubeconfig contexts to scan", contexts)
 	if err != nil {
 		return "", nil, err
 	}
@@ -454,7 +476,7 @@ func (r *initRunner) askKubeconfigScan() (string, []string, error) {
 func (r *initRunner) scanSelectedContexts(kcPath string, contexts []string) []initCandidate {
 	var cands []initCandidate
 	for _, ctxName := range contexts {
-		svcs, err := listBouineServices(r.cmd.Context(), kcPath, ctxName)
+		svcs, err := listBouineServices(r.ctx, kcPath, ctxName)
 		if err != nil {
 			_, _ = fmt.Fprintf(r.errOut, "context %q: %v\n", ctxName, err)
 			continue
@@ -486,7 +508,7 @@ func (r *initRunner) chooseCandidates(cands []initCandidate) ([]initCandidate, e
 	for i, c := range cands {
 		items[i] = fmt.Sprintf("%s  (%s, via %s)", c.Name, c.Server, c.Source)
 	}
-	sel, err := multiSelect(os.Stdin, r.stdin, r.out, "Select remotes to configure", items)
+	sel, err := multiSelect(r.ctx, os.Stdin, r.stdin, r.out, "Select remotes to configure", items)
 	if err != nil {
 		return nil, err
 	}

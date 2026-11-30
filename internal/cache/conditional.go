@@ -101,6 +101,17 @@ func MergeHeaders304(stored *api.Object, resp304Header header.Map) {
 		case header.ContentLength, header.ContentEncoding,
 			header.TransferEncoding, header.SetCookie, header.SetLogin, header.Vary:
 			return true
+		case header.ContentType:
+			// RFC 9111 §3.2: a 304 updates stored headers, but
+			// Content-Type is representation metadata. A 304 carries no
+			// Content-Type (it has no body), so merging it would erase
+			// the stored value and subsequent HITs would be served with
+			// fasthttp's default text/plain — clients render raw HTML.
+			// Only replace when the 304 actually carries the field.
+			if v != "" {
+				stored.Header.Set(k, v)
+			}
+			return true
 		}
 		stored.Header.Set(k, v)
 		return true

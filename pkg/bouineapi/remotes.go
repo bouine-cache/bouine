@@ -16,6 +16,10 @@ type Remote struct {
 	Name   string
 	Server string
 	Token  string
+	// Context pins a kube:// server to a named kubeconfig context,
+	// overriding the kubeconfig's current-context at request time.
+	// Empty means "use the current context" (previous behavior).
+	Context string
 	// AllowInsecure permits plaintext http:// writes to non-loopback
 	// servers. Off by default; loopback remotes are always allowed.
 	AllowInsecure bool

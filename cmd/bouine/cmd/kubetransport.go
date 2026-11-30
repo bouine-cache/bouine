@@ -51,14 +51,27 @@ func parseKubeServer(server string) (ns, svc string, port int, err error) {
 }
 
 // newKubeTransport builds the transport for kube://<ns>/<svc>:<port>
-// using the default kubeconfig loading rules.
-func newKubeTransport(server string) (*kubeTransport, error) {
+// using the default kubeconfig loading rules. When contextName is
+// non-empty it pins the API client to that kubeconfig context instead
+// of the current one, and fails early if the context does not exist.
+func newKubeTransport(server, contextName string) (*kubeTransport, error) {
 	ns, svc, port, err := parseKubeServer(server)
 	if err != nil {
 		return nil, err
 	}
 	loading := clientcmd.NewDefaultClientConfigLoadingRules()
-	cfg, err := clientcmd.NewNonInteractiveDeferredLoadingClientConfig(loading, nil).ClientConfig()
+	overrides := &clientcmd.ConfigOverrides{}
+	if contextName != "" {
+		raw, err := clientcmd.NewNonInteractiveDeferredLoadingClientConfig(loading, nil).RawConfig()
+		if err != nil {
+			return nil, fmt.Errorf("load kubeconfig: %w", err)
+		}
+		if _, ok := raw.Contexts[contextName]; !ok {
+			return nil, fmt.Errorf("kubeconfig context %q not found", contextName)
+		}
+		overrides.CurrentContext = contextName
+	}
+	cfg, err := clientcmd.NewNonInteractiveDeferredLoadingClientConfig(loading, overrides).ClientConfig()
 	if err != nil {
 		return nil, fmt.Errorf("load kubeconfig: %w", err)
 	}

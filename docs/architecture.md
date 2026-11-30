@@ -722,7 +722,8 @@ Global flags beyond `--server`/`--token`/`--format` (issue #953, ADR-0076):
 Invalidations (`purge`/`ban`/`refresh`) fan out over matching remotes,
 sequentially in file order, printing one `name<TAB>result` line per remote
 (bare JSON array with `--format json`) and exiting 1 if any remote failed.
-A remote's `server` may be `kube://<namespace>/<admin-svc>:<port>`, reached
+A remote's `server` may be `kube://<namespace>/<admin-svc>:<port>` (optionally
+pinned to a kubeconfig context via `context: <name>` on the entry), reached
 through the Kubernetes API-server `services/proxy` subresource (ADR-0077);
 the admin server strips one leading `/proxy` path segment so proxied
 requests route identically to direct ones.

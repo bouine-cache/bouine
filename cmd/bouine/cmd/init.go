@@ -555,7 +555,7 @@ func (r *initRunner) promptEntry(cand initCandidate) (remoteEntry, error) {
 	if err != nil {
 		return remoteEntry{}, exitWith(ExitUsage, err)
 	}
-	entry := remoteEntry{Name: name, Server: cand.Server, Labels: labels}
+	entry := remoteEntry{Name: name, Server: cand.Server, Labels: labels, Context: cand.Context}
 	switch cred {
 	case "file":
 		path, token, err := r.promptTokenFile(name)
@@ -623,7 +623,7 @@ func (r *initRunner) confirmWrite(path string, partial bool) error {
 // $BOUINE_TOKEN_<NAME> and written to the file at 0600; the value never
 // lands in the remotes file or in output.
 func buildEntryNonInteractive(cand initCandidate, opts initOptions) (remoteEntry, error) {
-	entry := remoteEntry{Name: cand.Name, Server: cand.Server, Labels: cand.Labels}
+	entry := remoteEntry{Name: cand.Name, Server: cand.Server, Labels: cand.Labels, Context: cand.Context}
 	if opts.tokenFile != "" {
 		token := os.Getenv(envToken)
 		if token == "" {

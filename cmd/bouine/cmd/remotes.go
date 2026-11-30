@@ -34,6 +34,7 @@ type remoteEntry struct {
 	Labels        map[string]string `yaml:"labels"`
 	Name          string            `yaml:"name"`
 	Server        string            `yaml:"server"`
+	Context       string            `yaml:"context,omitempty"` // kubeconfig context pin for kube:// servers
 	TokenEnv      string            `yaml:"token-env"`
 	TokenFile     string            `yaml:"token-file"`
 	AllowInsecure bool              `yaml:"allow-insecure"`
@@ -122,6 +123,9 @@ func validateRemotes(rf *remotesFile, path string) error {
 		if r.TokenEnv != "" && r.TokenFile != "" {
 			return fmt.Errorf("remotes file %s: remote %q sets both token-env and token-file", path, r.Name)
 		}
+		if r.Context != "" && !strings.HasPrefix(r.Server, "kube://") {
+			return fmt.Errorf("remotes file %s: remote %q sets context but its server is not kube://", path, r.Name)
+		}
 	}
 	return nil
 }
@@ -160,7 +164,7 @@ func (r remoteEntry) toRemote() (bouineapi.Remote, error) {
 	if err != nil {
 		return bouineapi.Remote{}, err
 	}
-	return bouineapi.Remote{Name: r.Name, Server: r.Server, Token: token, Labels: r.Labels}, nil
+	return bouineapi.Remote{Name: r.Name, Server: r.Server, Token: token, Labels: r.Labels, Context: r.Context}, nil
 }
 
 // resolveRemotes applies the resolution matrix from issue #953:
@@ -210,7 +214,7 @@ func selectByLabels(selector string, rf *remotesFile) ([]bouineapi.Remote, error
 	pairs := strings.Split(selector, ",")
 	var matched []bouineapi.Remote
 	for _, e := range rf.Remotes {
-		r := bouineapi.Remote{Name: e.Name, Server: e.Server, Labels: e.Labels}
+		r := bouineapi.Remote{Name: e.Name, Server: e.Server, Labels: e.Labels, Context: e.Context}
 		if r.MatchesSelector(pairs) {
 			matched = append(matched, mustRemote(e))
 		}
@@ -247,7 +251,7 @@ func findRemoteEntry(name string, rf *remotesFile) *remoteEntry {
 func mustRemote(e remoteEntry) bouineapi.Remote {
 	r, err := e.toRemote()
 	if err != nil {
-		r = bouineapi.Remote{Name: e.Name, Server: e.Server, Labels: e.Labels}
+		r = bouineapi.Remote{Name: e.Name, Server: e.Server, Labels: e.Labels, Context: e.Context}
 	}
 	return r
 }

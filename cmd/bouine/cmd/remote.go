@@ -82,12 +82,19 @@ func listRemotes(cmd *cobra.Command) error {
 		_, _ = fmt.Fprintln(cmd.OutOrStdout(), "no remotes defined")
 		return nil
 	}
-	_, _ = fmt.Fprintf(cmd.OutOrStdout(), "%-4s %-12s %-30s %s\n", "CUR", "NAME", "SERVER", "LABELS")
+	_, _ = fmt.Fprintf(cmd.OutOrStdout(), "%-4s %-12s %-30s %-12s %s\n", "CUR", "NAME", "SERVER", "CONTEXT", "LABELS")
 	for _, r := range rf.Remotes {
-		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "%-4s %-12s %-30s %s [%s]\n",
-			currentMark(r.Name == rf.CurrentRemote), r.Name, r.Server, labelsString(r.Labels), credSource(r))
+		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "%-4s %-12s %-30s %-12s %s [%s]\n",
+			currentMark(r.Name == rf.CurrentRemote), r.Name, r.Server, orDash(r.Context), labelsString(r.Labels), credSource(r))
 	}
 	return nil
+}
+
+func orDash(s string) string {
+	if s == "" {
+		return "-"
+	}
+	return s
 }
 
 func currentMark(cur bool) string {

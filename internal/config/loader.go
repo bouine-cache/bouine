@@ -3,6 +3,7 @@ package config
 import (
 	"encoding/json"
 	"fmt"
+	"net"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -2113,6 +2114,11 @@ func (c *Config) validatePeerFetchConfig(ec *errCollector) {
 	if c.Admin.IdleTimeout < 0 {
 		ec.addf("admin.idle_timeout", "must be >= 0 (0 = default 300s), got %v",
 			c.Admin.IdleTimeout)
+	}
+	for _, cidr := range c.Admin.ProxyPeerCIDRs {
+		if _, _, err := net.ParseCIDR(cidr); err != nil && net.ParseIP(cidr) == nil {
+			ec.addf("admin.proxy_peer_cidrs", "invalid CIDR or IP %q", cidr)
+		}
 	}
 	// The peer client must close idle connections before the admin
 	// server reaps them; otherwise the first peer RPC on a

@@ -78,8 +78,10 @@ func kubeconfigContexts(path string) ([]string, error) {
 }
 
 // listBouineServices returns the bouine-labeled Services of one
-// kubeconfig context, across all namespaces.
-func listBouineServices(ctx context.Context, kubeconfigPath, contextName string) ([]corev1.Service, error) {
+// listBouineServices returns the bouine-labeled Services of one
+// kubeconfig context that expose an admin port (data-plane and headless
+// services are not CLI targets).
+func listBouineServices(ctx context.Context, kubeconfigPath, contextName string) ([]initSvc, error) {
 	rules := clientcmd.NewDefaultClientConfigLoadingRules()
 	if kubeconfigPath != "" {
 		rules.ExplicitPath = kubeconfigPath
@@ -97,7 +99,13 @@ func listBouineServices(ctx context.Context, kubeconfigPath, contextName string)
 	if err != nil {
 		return nil, fmt.Errorf("context %q: list services: %w", contextName, err)
 	}
-	return list.Items, nil
+	var out []initSvc
+	for _, svc := range list.Items {
+		if port := adminServicePort(svc); port > 0 {
+			out = append(out, initSvc{namespace: svc.Namespace, name: svc.Name, port: port})
+		}
+	}
+	return out, nil
 }
 
 // adminServicePort picks the admin port of a bouine Service: the port
@@ -161,47 +169,50 @@ func kubeconfigStem(path string) string {
 	return sanitizeRemoteName(stem)
 }
 
-// serviceCandidates converts discovered Services into remote proposals,
-// one per (context, service) with an admin port. The remote name prefers
-// the kubeconfig-derived friendly name over the bare context name when
-// the kubeconfig path is known (context "default" + file
-// kubeconfig-innerspace.yaml yields remote "kubeconfig-innerspace").
-func serviceCandidates(contextName string, svcs []corev1.Service) []initCandidate {
+// serviceCandidates converts discovered admin Services into remote
+// proposals, one per (context, service). The remote name prefers the
+// kubeconfig-derived friendly name over the bare context name
+// (context "default" + file kubeconfig-innerspace.yaml -> "innerspace").
+func serviceCandidates(contextName string, svcs []initSvc) []initCandidate {
 	return serviceCandidatesNamed(contextName, friendlyContextName("", contextName), svcs)
 }
 
 // serviceCandidatesForPath is serviceCandidates with the kubeconfig path
 // available, so the file stem can seed the friendly remote name.
-func serviceCandidatesForPath(kubeconfigPath, contextName string, svcs []corev1.Service) []initCandidate {
+func serviceCandidatesForPath(kubeconfigPath, contextName string, svcs []initSvc) []initCandidate {
 	return serviceCandidatesNamed(contextName, friendlyContextName(kubeconfigPath, contextName), svcs)
 }
 
 // serviceCandidatesNamed is serviceCandidates with an explicit friendly
-// name (used when the kubeconfig path is known, so the context's cluster
-// server host can seed the name).
-func serviceCandidatesNamed(contextName, friendlyName string, svcs []corev1.Service) []initCandidate {
+// name. svcs are pre-filtered to admin-port services, so the count is the
+// admin-service count; suffix by service name only when more than one
+// admin service was found.
+func serviceCandidatesNamed(contextName, friendlyName string, svcs []initSvc) []initCandidate {
 	var out []initCandidate
 	for _, svc := range svcs {
-		port := adminServicePort(svc)
-		if port == 0 {
-			continue
-		}
 		name := friendlyName
 		if name == "" {
 			name = contextName
 		}
-		if svc.Namespace != "" && len(svcs) > 1 {
-			name = sanitizeRemoteName(name + "-" + svc.Namespace)
+		if len(svcs) > 1 && svc.name != "" {
+			name = sanitizeRemoteName(name + "-" + svc.name)
 		}
 		out = append(out, initCandidate{
 			Name:    name,
-			Server:  fmt.Sprintf("kube://%s/%s:%d", svc.Namespace, svc.Name, port),
+			Server:  fmt.Sprintf("kube://%s/%s:%d", svc.namespace, svc.name, svc.port),
 			Context: contextName,
 			Labels:  map[string]string{"context": contextName},
 			Source:  "kubeconfig context " + contextName,
 		})
 	}
 	return out
+}
+
+// initSvc is a discovered Service reduced to what init needs.
+type initSvc struct {
+	namespace string
+	name      string
+	port      int
 }
 
 // dedupeCandidateNames makes candidate names unique by appending

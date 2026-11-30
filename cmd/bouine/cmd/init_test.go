@@ -217,3 +217,10 @@ func TestInitRegisteredWithAlias(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "init", c.Name())
 }
+
+func TestInitEntryCarriesDiscoveredContext(t *testing.T) {
+	cand := initCandidate{Name: "prod-eu", Server: "kube://cache/bouine-admin:9000", Context: "prod-eu", Labels: map[string]string{"context": "prod-eu"}}
+	entry, err := buildEntryNonInteractive(cand, initOptions{})
+	require.NoError(t, err)
+	assert.Equal(t, "prod-eu", entry.Context)
+}

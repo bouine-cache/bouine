@@ -234,6 +234,7 @@ current-remote: edge
 remotes:
   - name: edge
     server: kube://cache/bouine-admin:9000   # via API-server services/proxy
+    context: prod-eu                        # optional: pin to this kubeconfig context
     token-env: BOUINE_TOKEN_EDGE
     labels: {tier: edge, region: eu}
   - name: shield
@@ -262,6 +263,10 @@ Rules that matter operationally:
 - Plaintext writes to non-loopback `http://` remotes are refused unless the
   remote sets `allow-insecure: true` (loopback = literal `127.0.0.0/8`,
   `::1`).
+- A `kube://` remote may set `context: <name>` to pin the API-server hop to
+  that kubeconfig context; without it the kubeconfig's current-context is
+  used at request time (i.e. `kubectl config use-context` still steers
+  context-less remotes). `context` on a non-`kube://` server is rejected.
 - `kube://<ns>/<svc>:<port>` remotes go through the API-server
   `services/proxy` subresource: grant `services/proxy` on the admin Service
   via the chart's `adminProxy.rbac` values, and allow the API-server egress

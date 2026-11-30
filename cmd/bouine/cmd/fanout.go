@@ -20,7 +20,7 @@ func clientForRemote(ctx context.Context, r bouineapi.Remote) (*bouineapi.Client
 	if !strings.HasPrefix(r.Server, "kube://") {
 		return c, nil
 	}
-	tr, err := newKubeTransport(r.Server)
+	tr, err := newKubeTransport(r.Server, r.Context)
 	if err != nil {
 		return nil, err
 	}

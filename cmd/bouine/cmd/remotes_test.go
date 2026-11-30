@@ -309,3 +309,20 @@ func TestAdminClient_FallsBackToDefaultWithoutConfig(t *testing.T) {
 	c := adminClient(cmd)
 	assert.Equal(t, "http://"+defaultServer, c.BaseURL)
 }
+
+func TestValidateRemotes_ContextRequiresKubeServer(t *testing.T) {
+	rf := &remotesFile{Remotes: []remoteEntry{{Name: "a", Server: "10.0.0.1:9000", Context: "prod-eu"}}}
+	err := validateRemotes(rf, "test")
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "context but its server is not kube://")
+
+	rf = &remotesFile{Remotes: []remoteEntry{{Name: "a", Server: "kube://cache/bouine-admin:9000", Context: "prod-eu"}}}
+	require.NoError(t, validateRemotes(rf, "test"))
+}
+
+func TestToRemote_CarriesContext(t *testing.T) {
+	e := remoteEntry{Name: "a", Server: "kube://cache/bouine-admin:9000", Context: "prod-eu"}
+	r, err := e.toRemote()
+	require.NoError(t, err)
+	assert.Equal(t, "prod-eu", r.Context)
+}

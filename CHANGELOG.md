@@ -28,6 +28,11 @@ the curated, human-readable summary.
   Writes are atomic (flock, validation, 0600 temp + fsync + rename,
   `.bak` backup); re-runs upsert by name.
 
+- `kube://` remotes accept an optional `context: <name>` field pinning the
+  API-server hop to that kubeconfig context at request time, so
+  `bouine --remote <name>` no longer depends on `kubectl config
+  current-context` (issue #967).
+
 - CLI named remotes and multi-target fan-out (issue #953, ADR-0076):
   a user-scoped remotes file (`--remotes-file`, `$BOUINE_REMOTES_FILE`,
   `~/.config/bouine/remotes.yaml`) names deployments with per-remote

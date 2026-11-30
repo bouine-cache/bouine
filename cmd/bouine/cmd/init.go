@@ -1,0 +1,686 @@
+package cmd
+
+import (
+	"bufio"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+
+	"github.com/spf13/cobra"
+	"gopkg.in/yaml.v3"
+)
+
+// Flags and env vars for `bouine init` (issue #967). In non-interactive
+// mode every value comes from a flag or its BOUINE_INIT_* env fallback;
+// the command never blocks on stdin.
+const (
+	flagInitNonInteractive = "non-interactive"
+	flagInitName           = "name"
+	flagInitKubeconfig     = "kubeconfig"
+	flagInitScanKubeconfig = "scan-kubeconfig"
+	flagInitContext        = "context"
+	flagInitLabels         = "labels"
+	flagInitTokenEnv       = "token-env"
+	flagInitTokenFile      = "token-file"
+	flagInitForce          = "force"
+	flagInitNoVerify       = "no-verify"
+	flagInitNoCurrent      = "no-current"
+
+	envInitName       = "BOUINE_INIT_NAME"       //nolint:gosec // env var name, not a credential value
+	envInitKubeconfig = "BOUINE_INIT_KUBECONFIG" //nolint:gosec // env var name
+	envInitContexts   = "BOUINE_INIT_CONTEXTS"   //nolint:gosec // env var name
+	envInitLabels     = "BOUINE_INIT_LABELS"     //nolint:gosec // env var name
+	envInitTokenEnv   = "BOUINE_INIT_TOKEN_ENV"  //nolint:gosec // env var name
+	envInitTokenFile  = "BOUINE_INIT_TOKEN_FILE" //nolint:gosec // env var name
+)
+
+// initOptions is the resolved configuration of one init run.
+type initOptions struct {
+	labels         map[string]string
+	name           string
+	kubeconfig     string
+	tokenEnv       string
+	tokenFile      string
+	contexts       []string
+	nonInteractive bool
+	anyFlag        bool
+	scanKubeconfig bool
+	force          bool
+	noVerify       bool
+	noCurrent      bool
+}
+
+// initRemoteResult is the per-remote report entry. It never contains
+// token material; Cred only names the credential source (issue #967).
+type initRemoteResult struct {
+	Name   string            `json:"name"`
+	Server string            `json:"server"`
+	Labels map[string]string `json:"labels,omitempty"`
+	Cred   string            `json:"cred"`
+	Error  string            `json:"error,omitempty"`
+
+	Verified bool `json:"verified"`
+	Peers    int  `json:"peers,omitempty"`
+}
+
+// initReport is the --format json payload of `bouine init`.
+type initReport struct {
+	File          string             `json:"file"`
+	CurrentRemote string             `json:"current-remote,omitempty"`
+	Remotes       []initRemoteResult `json:"remotes"`
+}
+
+// initRunner carries the IO streams of one init run so tests can drive
+// it without a terminal.
+type initRunner struct {
+	cmd    *cobra.Command
+	out    io.Writer
+	errOut io.Writer
+}
+
+func newInitCmd() *cobra.Command {
+	c := &cobra.Command{
+		Use:     "init",
+		Aliases: []string{"onboard"},
+		Short:   "Configure the remotes file for the admin subcommands",
+		Long: `Guide the creation of the remotes file (~/.config/bouine/remotes.yaml) so
+that explain, cluster, refresh, keys, purge and ban work against one or
+more bouine deployments, local or in distant Kubernetes clusters.
+
+Interactive on a terminal: asks permission to read a kubeconfig (the
+suggested path is editable), lets you multi-select which contexts to
+scan (all preselected, quick keys a/n/i, / filter), discovers bouine
+Services and proposes kube://<ns>/<svc>:<port> remotes, verifies each
+one before writing, and writes the file atomically.
+
+Non-interactive (--non-interactive, any init flag given, or no TTY):
+flags and BOUINE_INIT_* env vars only, never prompts, --format json
+output, semantic exit codes (0 ok, 2 written with failed verification,
+4 remote unreachable, 5 local error, 64 usage). Repeated runs upsert the
+remote by name. See issue #967.`,
+		Args: cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			return runInit(cmd)
+		},
+	}
+	f := c.Flags()
+	f.Bool(flagInitNonInteractive, false, "never prompt; flags/env only (implied when stdin is not a TTY)")
+	f.String(flagInitName, "", "remote name for a manual --server entry (env "+envInitName+")")
+	f.String(flagInitKubeconfig, "", "kubeconfig file to scan (env "+envInitKubeconfig+"; default $KUBECONFIG or ~/.kube/config)")
+	f.Bool(flagInitScanKubeconfig, false, "scan all contexts of the kubeconfig for bouine services")
+	f.String(flagInitContext, "", "comma-separated kubeconfig contexts to scan (env "+envInitContexts+")")
+	f.String(flagInitLabels, "", "labels for the new remote(s), k=v comma-separated (env "+envInitLabels+")")
+	f.String(flagInitTokenEnv, "", "env var holding the bearer token (env "+envInitTokenEnv+"; default BOUINE_TOKEN_<NAME>)")
+	f.String(flagInitTokenFile, "", "path where the bearer token is written at 0600 (env "+envInitTokenFile+")")
+	f.Bool(flagInitForce, false, "write the remotes file even when verification fails")
+	f.Bool(flagInitNoVerify, false, "skip the /version + /v1/status probe before writing")
+	f.Bool(flagInitNoCurrent, false, "do not set current-remote")
+	return c
+}
+
+func runInit(cmd *cobra.Command) error {
+	r := &initRunner{cmd: cmd, out: cmd.OutOrStdout(), errOut: cmd.ErrOrStderr()}
+	opts, err := r.resolveOptions()
+	if err != nil {
+		return err
+	}
+	path := remotesFilePath(cmd)
+	if path == "" {
+		return exitWith(ExitLocal, errors.New("cannot determine remotes file path (set --remotes-file, $BOUINE_REMOTES_FILE, XDG_CONFIG_HOME or HOME)"))
+	}
+	nonInteractive := opts.nonInteractive || opts.anyFlag || !initIsTTY(os.Stdin.Fd())
+
+	cands, err := r.gatherCandidates(opts, nonInteractive)
+	if errors.Is(err, errAbortInit) {
+		_, _ = fmt.Fprintln(r.out, "aborted, nothing written")
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	entries, err := r.buildEntries(cands, opts, nonInteractive)
+	if err != nil {
+		return err
+	}
+	results, failed := r.verifyAll(cmd.Context(), entries, opts.noVerify)
+	if failed > 0 && !opts.force {
+		return exitWith(ExitTransient, fmt.Errorf("%d of %d remotes failed verification; nothing written (use --force to write anyway)", failed, len(entries)))
+	}
+	current, err := r.persist(path, entries, results, opts)
+	if err != nil {
+		return err
+	}
+	r.smokeTest(cmd.Context(), entries, results)
+	return r.report(cmd, path, current, results, failed)
+}
+
+// gatherCandidates collects remote proposals, interactively or not.
+func (r *initRunner) gatherCandidates(opts initOptions, nonInteractive bool) ([]initCandidate, error) {
+	if nonInteractive {
+		return r.candidatesNonInteractive(opts)
+	}
+	return r.candidatesInteractive(opts)
+}
+
+// buildEntries turns candidates into remotes-file entries.
+func (r *initRunner) buildEntries(cands []initCandidate, opts initOptions, nonInteractive bool) ([]remoteEntry, error) {
+	entries := make([]remoteEntry, 0, len(cands))
+	for _, cand := range cands {
+		var entry remoteEntry
+		var err error
+		if nonInteractive {
+			entry, err = buildEntryNonInteractive(cand, opts)
+		} else {
+			entry, err = r.promptEntry(cand)
+		}
+		if err != nil {
+			return nil, err
+		}
+		entries = append(entries, entry)
+	}
+	return entries, nil
+}
+
+// verifyAll probes every entry (GET /version + authenticated
+// /v1/status) and returns per-remote results plus the failure count.
+func (r *initRunner) verifyAll(ctx context.Context, entries []remoteEntry, noVerify bool) ([]initRemoteResult, int) {
+	results := make([]initRemoteResult, 0, len(entries))
+	failed := 0
+	for _, entry := range entries {
+		res := initRemoteResult{Name: entry.Name, Server: entry.Server, Labels: entry.Labels, Cred: credSource(entry), Verified: noVerify}
+		if !noVerify {
+			if err := verifyRemote(ctx, entry); err != nil {
+				res.Error = err.Error()
+				failed++
+			} else {
+				res.Verified = true
+			}
+		}
+		results = append(results, res)
+	}
+	return results, failed
+}
+
+// persist upserts all entries into the remotes file with an atomic
+// write and returns the current-remote that was set ("" when
+// --no-current).
+func (r *initRunner) persist(path string, entries []remoteEntry, results []initRemoteResult, opts initOptions) (string, error) {
+	data, err := readRemotesRawOrEmpty(path)
+	if err != nil {
+		return "", exitWith(ExitLocal, err)
+	}
+	for _, entry := range entries {
+		data, err = upsertRemoteEntry(data, entry, "")
+		if err != nil {
+			return "", exitWith(ExitLocal, err)
+		}
+	}
+	current := ""
+	if !opts.noCurrent {
+		current = results[0].Name
+		for _, res := range results {
+			if res.Verified {
+				current = res.Name
+				break
+			}
+		}
+		if data, err = withCurrentRemote(data, current); err != nil {
+			return "", exitWith(ExitLocal, err)
+		}
+	}
+	if err := writeRemotesAtomic(path, data, true); err != nil {
+		return "", exitWith(ExitLocal, err)
+	}
+	return current, nil
+}
+
+// smokeTest runs the post-write smoke test (cluster peers) per verified
+// remote and records the peer count in the results.
+func (r *initRunner) smokeTest(ctx context.Context, entries []remoteEntry, results []initRemoteResult) {
+	for i := range results {
+		if !results[i].Verified {
+			continue
+		}
+		peers, err := smokeTestPeers(ctx, entries[i])
+		if err != nil {
+			results[i].Error = err.Error()
+		} else {
+			results[i].Peers = peers
+		}
+	}
+}
+
+// report prints the text or JSON summary and maps partial verification
+// to the exit code.
+func (r *initRunner) report(cmd *cobra.Command, path, current string, results []initRemoteResult, failed int) error {
+	report := initReport{File: path, CurrentRemote: current, Remotes: results}
+	var sb strings.Builder
+	_, _ = fmt.Fprintf(&sb, "remotes file: %s\n", path)
+	for _, res := range results {
+		status := "OK"
+		if !res.Verified {
+			status = "FAIL: " + res.Error
+		} else if res.Peers > 0 {
+			status = fmt.Sprintf("OK (%d peers)", res.Peers)
+		}
+		_, _ = fmt.Fprintf(&sb, "%s\t%s\t%s\t%s\n", res.Name, res.Server, res.Cred, status)
+	}
+	if current != "" {
+		_, _ = fmt.Fprintf(&sb, "current-remote: %s\n", current)
+	}
+	if err := printResult(cmd, strings.TrimRight(sb.String(), "\n"), report); err != nil {
+		return err
+	}
+	if failed > 0 {
+		return exitWith(ExitPartial, fmt.Errorf("%d of %d remotes failed verification", failed, len(results)))
+	}
+	return nil
+}
+
+// resolveOptions reads the init flags with flag > BOUINE_INIT_* env >
+// default precedence and validates combinations.
+func (r *initRunner) resolveOptions() (initOptions, error) {
+	cmd := r.cmd
+	var opts initOptions
+	opts.nonInteractive, _ = cmd.Flags().GetBool(flagInitNonInteractive)
+	opts.scanKubeconfig, _ = cmd.Flags().GetBool(flagInitScanKubeconfig)
+	opts.force, _ = cmd.Flags().GetBool(flagInitForce)
+	opts.noVerify, _ = cmd.Flags().GetBool(flagInitNoVerify)
+	opts.noCurrent, _ = cmd.Flags().GetBool(flagInitNoCurrent)
+	opts.name = flagOrEnv(cmd, flagInitName, envInitName, "")
+	opts.kubeconfig = flagOrEnv(cmd, flagInitKubeconfig, envInitKubeconfig, "")
+	for _, c := range strings.Split(flagOrEnv(cmd, flagInitContext, envInitContexts, ""), ",") {
+		if c = strings.TrimSpace(c); c != "" {
+			opts.contexts = append(opts.contexts, c)
+		}
+	}
+	labels, err := parseLabels(flagOrEnv(cmd, flagInitLabels, envInitLabels, ""))
+	if err != nil {
+		return opts, exitWith(ExitUsage, err)
+	}
+	opts.labels = labels
+	opts.tokenEnv = flagOrEnv(cmd, flagInitTokenEnv, envInitTokenEnv, "")
+	opts.tokenFile = flagOrEnv(cmd, flagInitTokenFile, envInitTokenFile, "")
+	if opts.tokenEnv != "" && opts.tokenFile != "" {
+		return opts, exitWith(ExitUsage, errors.New("--token-env and --token-file are mutually exclusive"))
+	}
+	opts.anyFlag = r.anyInitFlagSet()
+	return opts, nil
+}
+
+// anyInitFlagSet reports whether an init-specific flag or env var was
+// given; any of them switches the run to non-interactive mode.
+func (r *initRunner) anyInitFlagSet() bool {
+	for _, name := range []string{flagInitName, flagInitKubeconfig, flagInitScanKubeconfig, flagInitContext, flagInitLabels, flagInitTokenEnv, flagInitTokenFile, flagServer} {
+		if f := lookupFlag(r.cmd, name); f != nil && f.Changed {
+			return true
+		}
+	}
+	return os.Getenv(envServer) != "" || os.Getenv(envInitName) != "" ||
+		os.Getenv(envInitContexts) != "" || os.Getenv(envInitKubeconfig) != ""
+}
+
+// candidatesNonInteractive builds the remote proposals from flags only:
+// kubeconfig scan (--scan-kubeconfig / --context) and/or a manual
+// --name + --server entry.
+func (r *initRunner) candidatesNonInteractive(opts initOptions) ([]initCandidate, error) {
+	var cands []initCandidate
+	if opts.scanKubeconfig || len(opts.contexts) > 0 {
+		scanned, err := r.scanKubeCandidates(opts)
+		if err != nil {
+			return nil, err
+		}
+		cands = append(cands, scanned...)
+	}
+	if r.serverFlagSet() {
+		if opts.name == "" {
+			return nil, exitWith(ExitUsage, errors.New("--name is required together with --server"))
+		}
+		cands = append(cands, initCandidate{
+			Name:   opts.name,
+			Server: flagOrEnv(r.cmd, flagServer, envServer, defaultServer),
+			Labels: copyLabels(opts.labels),
+			Source: "manual",
+		})
+	}
+	if len(cands) == 0 {
+		return nil, exitWith(ExitUsage, errors.New("nothing to configure: pass --name with --server, or --scan-kubeconfig / --context to discover remotes from a kubeconfig"))
+	}
+	applyLabels(cands, opts.labels)
+	dedupeCandidateNames(cands)
+	return cands, nil
+}
+
+// serverFlagSet reports whether --server or $BOUINE_SERVER was given.
+func (r *initRunner) serverFlagSet() bool {
+	return (lookupFlag(r.cmd, flagServer) != nil && lookupFlag(r.cmd, flagServer).Changed) || os.Getenv(envServer) != ""
+}
+
+// scanKubeCandidates lists bouine Services in the selected kubeconfig
+// contexts (all of them when --scan-kubeconfig is set).
+func (r *initRunner) scanKubeCandidates(opts initOptions) ([]initCandidate, error) {
+	kcPath := opts.kubeconfig
+	if kcPath == "" {
+		kcPath = defaultKubeconfigPath()
+	}
+	contexts := opts.contexts
+	if opts.scanKubeconfig {
+		all, err := kubeconfigContexts(kcPath)
+		if err != nil {
+			return nil, exitWith(ExitLocal, fmt.Errorf("scan kubeconfig %s: %w", kcPath, err))
+		}
+		contexts = all
+	}
+	var cands []initCandidate
+	for _, ctxName := range contexts {
+		svcs, err := listBouineServices(r.cmd.Context(), kcPath, ctxName)
+		if err != nil {
+			return nil, exitWith(ExitTransient, err)
+		}
+		cands = append(cands, serviceCandidates(ctxName, svcs)...)
+	}
+	return cands, nil
+}
+
+// candidatesInteractive runs the guided flow: kubeconfig permission with
+// editable path, context multi-select, service discovery, local daemon
+// probe, candidate multi-select (all preselected).
+func (r *initRunner) candidatesInteractive(opts initOptions) ([]initCandidate, error) {
+	reader := bufio.NewReader(os.Stdin)
+
+	var cands []initCandidate
+	contexts, err := r.askKubeconfigScan(reader)
+	if err != nil {
+		return nil, err
+	}
+	if len(contexts) > 0 {
+		cands = r.scanSelectedContexts(contexts)
+	}
+	if local := probeLocalDaemon(r.cmd.Context()); local != nil {
+		cands = append(cands, *local)
+	}
+	if len(cands) == 0 {
+		cand, err := r.promptManualCandidate(reader)
+		if err != nil {
+			return nil, err
+		}
+		cands = append(cands, cand)
+	} else {
+		chosen, err := r.chooseCandidates(cands)
+		if err != nil {
+			return nil, err
+		}
+		cands = chosen
+	}
+	applyLabels(cands, opts.labels)
+	return cands, nil
+}
+
+// askKubeconfigScan asks permission to read a kubeconfig (suggested
+// path editable) and returns the selected contexts, or nil when the
+// user declines or the file cannot be loaded.
+func (r *initRunner) askKubeconfigScan(reader *bufio.Reader) ([]string, error) {
+	kcPath, scan, err := promptKubeconfigPath(reader, r.out, defaultKubeconfigPath())
+	if err != nil || !scan {
+		return nil, err
+	}
+	contexts, err := kubeconfigContexts(kcPath)
+	if err != nil {
+		_, _ = fmt.Fprintf(r.errOut, "cannot load kubeconfig %s: %v (skipping scan)\n", kcPath, err)
+		return nil, nil
+	}
+	sel, err := multiSelect(os.Stdin, r.out, "Select kubeconfig contexts to scan", contexts)
+	if err != nil {
+		return nil, err
+	}
+	chosen := make([]string, 0, len(sel))
+	for _, i := range sel {
+		chosen = append(chosen, contexts[i])
+	}
+	return chosen, nil
+}
+
+// scanSelectedContexts discovers bouine Services in each context;
+// per-context failures are warnings, not fatal.
+func (r *initRunner) scanSelectedContexts(contexts []string) []initCandidate {
+	var cands []initCandidate
+	for _, ctxName := range contexts {
+		svcs, err := listBouineServices(r.cmd.Context(), "", ctxName)
+		if err != nil {
+			_, _ = fmt.Fprintf(r.errOut, "context %q: %v\n", ctxName, err)
+			continue
+		}
+		cands = append(cands, serviceCandidates(ctxName, svcs)...)
+	}
+	return cands
+}
+
+// promptManualCandidate asks name and server when nothing was
+// discovered.
+func (r *initRunner) promptManualCandidate(reader *bufio.Reader) (initCandidate, error) {
+	name, err := promptLine(reader, r.out, "remote name", "local")
+	if err != nil {
+		return initCandidate{}, err
+	}
+	server, err := promptLine(reader, r.out, "server (host:port, https://..., kube://<ns>/<svc>:<port>)", defaultServer)
+	if err != nil {
+		return initCandidate{}, err
+	}
+	return initCandidate{Name: name, Server: server, Source: "manual"}, nil
+}
+
+// chooseCandidates lets the user multi-select among discovered
+// candidates (all preselected).
+func (r *initRunner) chooseCandidates(cands []initCandidate) ([]initCandidate, error) {
+	dedupeCandidateNames(cands)
+	items := make([]string, len(cands))
+	for i, c := range cands {
+		items[i] = fmt.Sprintf("%s  (%s, via %s)", c.Name, c.Server, c.Source)
+	}
+	sel, err := multiSelect(os.Stdin, r.out, "Select remotes to configure", items)
+	if err != nil {
+		return nil, err
+	}
+	chosen := make([]initCandidate, 0, len(sel))
+	for _, i := range sel {
+		chosen = append(chosen, cands[i])
+	}
+	return chosen, nil
+}
+
+// promptEntry asks name, labels and credential for one candidate.
+func (r *initRunner) promptEntry(cand initCandidate) (remoteEntry, error) {
+	reader := bufio.NewReader(os.Stdin)
+	name, err := promptLine(reader, r.out, "remote name", cand.Name)
+	if err != nil {
+		return remoteEntry{}, err
+	}
+	defLabels := labelsString(cand.Labels)
+	if defLabels == "{}" {
+		defLabels = ""
+	}
+	labelsStr, err := promptLine(reader, r.out, "labels (k=v, comma-separated)", defLabels)
+	if err != nil {
+		return remoteEntry{}, err
+	}
+	labels, err := parseLabels(labelsStr)
+	if err != nil {
+		return remoteEntry{}, exitWith(ExitUsage, err)
+	}
+	entry := remoteEntry{Name: name, Server: cand.Server, Labels: labels}
+	cred, err := promptLine(reader, r.out, "credential source [env/file/none]", "env")
+	if err != nil {
+		return remoteEntry{}, err
+	}
+	switch strings.ToLower(cred) {
+	case "env", "":
+		envName, err := promptLine(reader, r.out, "env var holding the token", defaultTokenEnv(name))
+		if err != nil {
+			return remoteEntry{}, err
+		}
+		entry.TokenEnv = envName
+	case "file":
+		path, token, err := r.promptTokenFile(name)
+		if err != nil {
+			return remoteEntry{}, err
+		}
+		if err := writeTokenFile(path, token); err != nil {
+			return remoteEntry{}, exitWith(ExitLocal, err)
+		}
+		entry.TokenFile = path
+	case "none", "n":
+	default:
+		return remoteEntry{}, exitWith(ExitUsage, fmt.Errorf("unknown credential source %q", cred))
+	}
+	return entry, nil
+}
+
+// promptTokenFile asks the token file path (defaulted) and the token
+// itself (hidden input).
+func (r *initRunner) promptTokenFile(name string) (string, string, error) {
+	reader := bufio.NewReader(os.Stdin)
+	path, err := promptLine(reader, r.out, "token file path", defaultTokenFilePath(name))
+	if err != nil {
+		return "", "", err
+	}
+	token, err := promptPassword(os.Stdin, r.out, "token (hidden)")
+	if err != nil {
+		return "", "", err
+	}
+	if token == "" {
+		return "", "", exitWith(ExitUsage, errors.New("empty token"))
+	}
+	return path, token, nil
+}
+
+// buildEntryNonInteractive derives the remotes-file entry from flags.
+// With --token-file the token value is taken from $BOUINE_TOKEN or
+// $BOUINE_TOKEN_<NAME> and written to the file at 0600; the value never
+// lands in the remotes file or in output.
+func buildEntryNonInteractive(cand initCandidate, opts initOptions) (remoteEntry, error) {
+	entry := remoteEntry{Name: cand.Name, Server: cand.Server, Labels: cand.Labels}
+	if opts.tokenFile != "" {
+		token := os.Getenv(envToken)
+		if token == "" {
+			token = os.Getenv(defaultTokenEnv(cand.Name))
+		}
+		if token == "" {
+			return remoteEntry{}, exitWith(ExitUsage, fmt.Errorf("no token available: set $%s or $%s", envToken, defaultTokenEnv(cand.Name)))
+		}
+		if err := writeTokenFile(opts.tokenFile, token); err != nil {
+			return remoteEntry{}, exitWith(ExitLocal, err)
+		}
+		entry.TokenFile = opts.tokenFile
+		return entry, nil
+	}
+	entry.TokenEnv = opts.tokenEnv
+	if entry.TokenEnv == "" {
+		entry.TokenEnv = defaultTokenEnv(cand.Name)
+	}
+	return entry, nil
+}
+
+// verifyRemote probes GET /version then an authenticated GET /v1/status
+// (the kube:// version gate runs inside clientForRemote).
+func verifyRemote(ctx context.Context, entry remoteEntry) error {
+	remote, err := entry.toRemote()
+	if err != nil {
+		return err
+	}
+	client, err := clientForRemote(ctx, remote)
+	if err != nil {
+		return err
+	}
+	if _, err := client.Version(ctx); err != nil {
+		return fmt.Errorf("version probe: %w", err)
+	}
+	if _, err := client.Status(ctx, false); err != nil {
+		return fmt.Errorf("status probe: %w", err)
+	}
+	return nil
+}
+
+// smokeTestPeers runs the post-write smoke test (cluster peers) and
+// returns the peer count.
+func smokeTestPeers(ctx context.Context, entry remoteEntry) (int, error) {
+	remote, err := entry.toRemote()
+	if err != nil {
+		return 0, err
+	}
+	client, err := clientForRemote(ctx, remote)
+	if err != nil {
+		return 0, err
+	}
+	peers, err := client.Peers(ctx)
+	if err != nil {
+		return 0, err
+	}
+	return len(peers), nil
+}
+
+// withCurrentRemote sets current-remote in raw remotes-file bytes,
+// preserving comments and key order.
+func withCurrentRemote(data []byte, name string) ([]byte, error) {
+	if name == "" {
+		return data, nil
+	}
+	if len(data) == 0 {
+		return nil, errors.New("cannot set current-remote on an empty remotes file")
+	}
+	var node yaml.Node
+	if err := yaml.Unmarshal(data, &node); err != nil {
+		return nil, err
+	}
+	root := mapping(&node)
+	if root == nil {
+		return nil, errors.New("remotes file root is not a mapping")
+	}
+	setMappingValue(root, "current-remote", name)
+	return yaml.Marshal(&node)
+}
+
+// applyLabels merges extra labels into every candidate.
+func applyLabels(cands []initCandidate, labels map[string]string) {
+	for i := range cands {
+		for k, v := range labels {
+			if cands[i].Labels == nil {
+				cands[i].Labels = map[string]string{}
+			}
+			cands[i].Labels[k] = v
+		}
+	}
+}
+
+// defaultTokenFilePath suggests ~/.config/bouine/<name>.token.
+func defaultTokenFilePath(name string) string {
+	base := os.Getenv("XDG_CONFIG_HOME")
+	if base == "" {
+		if home, err := os.UserHomeDir(); err == nil {
+			base = filepath.Join(home, ".config")
+		}
+	}
+	return filepath.Join(base, "bouine", sanitizeRemoteName(name)+".token")
+}
+
+func copyLabels(in map[string]string) map[string]string {
+	out := make(map[string]string, len(in))
+	for k, v := range in {
+		out[k] = v
+	}
+	return out
+}
+
+func readRemotesRawOrEmpty(path string) ([]byte, error) {
+	data, err := os.ReadFile(path) //nolint:gosec // operator-configured remotes file path
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("read remotes file: %w", err)
+	}
+	return data, nil
+}

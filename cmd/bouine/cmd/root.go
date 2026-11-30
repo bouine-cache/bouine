@@ -43,6 +43,7 @@ func Root() *cobra.Command {
 	root.AddCommand(newKeysCmd())
 	root.AddCommand(newConfigCmd())
 	root.AddCommand(newRemoteCmd())
+	root.AddCommand(newInitCmd())
 	root.AddCommand(newCompletionCmd())
 	return root
 }

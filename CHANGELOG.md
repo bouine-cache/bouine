@@ -12,6 +12,19 @@ the curated, human-readable summary.
 
 ### Added
 
+- `bouine init` (alias `onboard`, issue #967): guided, agent-safe
+  onboarding of the remotes file. Interactive mode asks permission to
+  read a kubeconfig (suggested path editable), multi-selects which
+  contexts to scan (all preselected, quick keys a/n/i, `/` filter),
+  discovers bouine Services and proposes `kube://<ns>/<svc>:<port>`
+  remotes, verifies each remote (`/version` + authenticated
+  `/v1/status`) before writing, then smoke-tests with `cluster peers`.
+  Non-interactive mode (`--non-interactive`, any init flag, or no TTY)
+  is flags/`BOUINE_INIT_*` env only, never prompts, emits `--format
+  json` without secrets, and uses semantic exit codes (0/2/4/5/64).
+  Writes are atomic (flock, validation, 0600 temp + fsync + rename,
+  `.bak` backup); re-runs upsert by name.
+
 - CLI named remotes and multi-target fan-out (issue #953, ADR-0076):
   a user-scoped remotes file (`--remotes-file`, `$BOUINE_REMOTES_FILE`,
   `~/.config/bouine/remotes.yaml`) names deployments with per-remote

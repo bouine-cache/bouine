@@ -312,3 +312,11 @@ const (
 	// loop detection, complementing the internal Bouine-Hop count.
 	Via = "Via"
 )
+
+// XForwardedAuthorization carries the bouine admin bearer credential
+// when a request arrives through the Kubernetes API-server
+// services/proxy subresource: the API server owns and strips the
+// Authorization header for its own authentication, so the CLI moves
+// the bouine token here. Trusted by the admin server only on requests
+// tagged as proxied (viaProxyKey), never on direct traffic.
+const XForwardedAuthorization = "X-Forwarded-Authorization"

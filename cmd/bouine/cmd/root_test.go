@@ -10,7 +10,7 @@ import (
 )
 
 func TestVersionCmdRuns(t *testing.T) {
-	t.Parallel()
+	t.Setenv("BOUINE_REMOTES_FILE", t.TempDir()+"/nonexistent.yaml")
 	root := Root()
 	var stdout bytes.Buffer
 	root.SetOut(&stdout)
@@ -19,7 +19,7 @@ func TestVersionCmdRuns(t *testing.T) {
 	err := root.Execute()
 	require.NoError(t, err, "execute")
 	out := stdout.String()
-	require.True(t, strings.HasPrefix(out, "bouine "))
+	require.True(t, strings.HasPrefix(out, "bouine CLI "))
 }
 
 func TestRootHasExpectedCommands(t *testing.T) {

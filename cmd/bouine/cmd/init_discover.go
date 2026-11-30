@@ -116,17 +116,85 @@ func adminServicePort(svc corev1.Service) int {
 	return 0
 }
 
+// friendlyContextName derives a human-friendly remote name from a
+// kubeconfig context: context "default" is uninformative, so prefer the
+// kubeconfig file stem with the generic "kubeconfig-" prefix stripped
+// (kubeconfig-innerspace.yaml -> "innerspace"); otherwise use the
+// context's cluster or user name when available; finally fall back to
+// the context name itself.
+func friendlyContextName(kubeconfigPath, contextName string) string {
+	if stem := kubeconfigStem(kubeconfigPath); stem != "" && stem != "config" {
+		return stem
+	}
+	if contextName == "" || contextName == "default" || contextName == "kubernetes" {
+		rules := clientcmd.NewDefaultClientConfigLoadingRules()
+		if kubeconfigPath != "" {
+			rules.ExplicitPath = kubeconfigPath
+		}
+		raw, err := clientcmd.NewNonInteractiveDeferredLoadingClientConfig(rules, nil).RawConfig()
+		if err != nil {
+			return contextName
+		}
+		if c, ok := raw.Contexts[contextName]; ok {
+			if c.Cluster != "" && c.Cluster != "default" {
+				return sanitizeRemoteName(c.Cluster)
+			}
+			if c.AuthInfo != "" && c.AuthInfo != "default" {
+				return sanitizeRemoteName(c.AuthInfo)
+			}
+		}
+	}
+	return contextName
+}
+
+// kubeconfigStem returns the sanitized file stem of the kubeconfig path
+// with a leading "kubeconfig-"/"kubeconfig_" prefix removed
+// (kubeconfig-innerspace.yaml -> "innerspace"). Empty when path is "".
+func kubeconfigStem(path string) string {
+	if path == "" {
+		return ""
+	}
+	base := filepath.Base(path)
+	stem := strings.TrimSuffix(base, filepath.Ext(base))
+	stem = strings.TrimPrefix(stem, "kubeconfig-")
+	stem = strings.TrimPrefix(stem, "kubeconfig_")
+	return sanitizeRemoteName(stem)
+}
+
 // serviceCandidates converts discovered Services into remote proposals,
-// one per (context, service) with an admin port.
+// one per (context, service) with an admin port. The remote name prefers
+// the kubeconfig-derived friendly name over the bare context name when
+// the kubeconfig path is known (context "default" + file
+// kubeconfig-innerspace.yaml yields remote "kubeconfig-innerspace").
 func serviceCandidates(contextName string, svcs []corev1.Service) []initCandidate {
+	return serviceCandidatesNamed(contextName, friendlyContextName("", contextName), svcs)
+}
+
+// serviceCandidatesForPath is serviceCandidates with the kubeconfig path
+// available, so the file stem can seed the friendly remote name.
+func serviceCandidatesForPath(kubeconfigPath, contextName string, svcs []corev1.Service) []initCandidate {
+	return serviceCandidatesNamed(contextName, friendlyContextName(kubeconfigPath, contextName), svcs)
+}
+
+// serviceCandidatesNamed is serviceCandidates with an explicit friendly
+// name (used when the kubeconfig path is known, so the context's cluster
+// server host can seed the name).
+func serviceCandidatesNamed(contextName, friendlyName string, svcs []corev1.Service) []initCandidate {
 	var out []initCandidate
 	for _, svc := range svcs {
 		port := adminServicePort(svc)
 		if port == 0 {
 			continue
 		}
+		name := friendlyName
+		if name == "" {
+			name = contextName
+		}
+		if svc.Namespace != "" && len(svcs) > 1 {
+			name = sanitizeRemoteName(name + "-" + svc.Namespace)
+		}
 		out = append(out, initCandidate{
-			Name:    contextName,
+			Name:    name,
 			Server:  fmt.Sprintf("kube://%s/%s:%d", svc.Namespace, svc.Name, port),
 			Context: contextName,
 			Labels:  map[string]string{"context": contextName},

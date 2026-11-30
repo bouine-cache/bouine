@@ -108,7 +108,11 @@ func (t *kubeTransport) Do(ctx context.Context, method, path string, body []byte
 		}
 	}
 	if bearerToken != "" {
-		req.SetHeader("Authorization", "Bearer "+bearerToken)
+		// The API server owns the Authorization header for its own
+		// authentication and strips it before proxying, so the bouine
+		// bearer token travels in X-Forwarded-Authorization; the daemon
+		// accepts it only on proxied requests (viaProxyKey).
+		req.SetHeader("X-Forwarded-Authorization", "Bearer "+bearerToken)
 	}
 	res := req.Do(ctx)
 	raw, err := res.Raw()

@@ -356,8 +356,9 @@ func (r *initRunner) anyInitFlagSet() bool {
 }
 
 // candidatesNonInteractive builds the remote proposals from flags only:
-// kubeconfig scan (--scan-kubeconfig / --context) and/or a manual
-// --name + --server entry.
+// kubeconfig scan (--scan-kubeconfig / --context) and/or a manual entry.
+// --name applies to the manual --server entry when both are given, and
+// otherwise renames every scanned candidate (single remote typical).
 func (r *initRunner) candidatesNonInteractive(opts initOptions) ([]initCandidate, error) {
 	var cands []initCandidate
 	if opts.scanKubeconfig || len(opts.contexts) > 0 {
@@ -377,6 +378,11 @@ func (r *initRunner) candidatesNonInteractive(opts initOptions) ([]initCandidate
 			Labels: copyLabels(opts.labels),
 			Source: "manual",
 		})
+	} else if opts.name != "" && len(cands) > 0 {
+		// --name without --server renames the discovered remote(s).
+		for i := range cands {
+			cands[i].Name = opts.name
+		}
 	}
 	if len(cands) == 0 {
 		return nil, exitWith(ExitUsage, errors.New("nothing to configure: pass --name with --server, or --scan-kubeconfig / --context to discover remotes from a kubeconfig"))
@@ -412,7 +418,7 @@ func (r *initRunner) scanKubeCandidates(opts initOptions) ([]initCandidate, erro
 		if err != nil {
 			return nil, exitWith(ExitTransient, err)
 		}
-		cands = append(cands, serviceCandidates(ctxName, svcs)...)
+		cands = append(cands, serviceCandidatesForPath(kcPath, ctxName, svcs)...)
 	}
 	return cands, nil
 }
@@ -485,7 +491,7 @@ func (r *initRunner) scanSelectedContexts(kcPath string, contexts []string) []in
 			_, _ = fmt.Fprintf(r.errOut, "context %q: %v\n", ctxName, err)
 			continue
 		}
-		cands = append(cands, serviceCandidates(ctxName, svcs)...)
+		cands = append(cands, serviceCandidatesForPath(kcPath, ctxName, svcs)...)
 	}
 	return cands
 }

@@ -70,6 +70,34 @@ func TestStripProxyPrefix_AuthStillRequired(t *testing.T) {
 	require.Equal(t, fasthttp.StatusUnauthorized, ctx.Response.StatusCode())
 }
 
+func TestProxyAuth_XForwardedAuthorizationTrusted(t *testing.T) {
+	t.Parallel()
+	s := New(Config{
+		Logger:  slog.New(slog.NewJSONHandler(io.Discard, nil)),
+		Token:   "tok",
+		PurgeFn: func(api.Key) error { return nil },
+	})
+	ctx := testCtxWithBody("POST", "/proxy/v1/purge", []byte(`{"url":"http://x/"}`))
+	ctx.Request.Header.Set("X-Forwarded-Authorization", "Bearer tok")
+	s.Handler()(ctx)
+	require.NotEqual(t, fasthttp.StatusUnauthorized, ctx.Response.StatusCode(),
+		"proxied request with X-Forwarded-Authorization must authenticate")
+}
+
+func TestProxyAuth_XForwardedAuthorizationRejectedOnDirect(t *testing.T) {
+	t.Parallel()
+	s := New(Config{
+		Logger:  slog.New(slog.NewJSONHandler(io.Discard, nil)),
+		Token:   "tok",
+		PurgeFn: func(api.Key) error { return nil },
+	})
+	ctx := testCtxWithBody("POST", "/v1/purge", []byte(`{"url":"http://x/"}`))
+	ctx.Request.Header.Set("X-Forwarded-Authorization", "Bearer tok")
+	s.Handler()(ctx)
+	require.Equal(t, fasthttp.StatusUnauthorized, ctx.Response.StatusCode(),
+		"direct request must not authenticate via X-Forwarded-Authorization")
+}
+
 func TestStripProxyPrefix_BodyLimitStillApplies(t *testing.T) {
 	t.Parallel()
 	s := New(Config{

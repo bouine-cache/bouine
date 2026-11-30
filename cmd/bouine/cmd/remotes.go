@@ -168,41 +168,54 @@ func (r remoteEntry) toRemote() (bouineapi.Remote, error) {
 }
 
 // resolveRemotes applies the resolution matrix from issue #953:
-// --server/$BOUINE_SERVER, --remote and --selector are mutually
-// exclusive; without any of them the file's current-remote is used,
-// falling back to the default server.
+// --server/$BOUINE_SERVER, --remote and --selector: --server may combine
+// with --remote/--selector as an additional ad-hoc target (fan-out over
+// both); --remote and --selector remain mutually exclusive. Without any
+// of them the file's current-remote is used, falling back to the default
+// server.
 func resolveRemotes(cmd *cobra.Command) ([]bouineapi.Remote, error) {
 	serverSet := lookupFlag(cmd, flagServer) != nil && lookupFlag(cmd, flagServer).Changed || os.Getenv(envServer) != ""
 	remoteFlag := flagOrEnv(cmd, flagRemote, "", "")
 	selector := flagOrEnv(cmd, flagSelector, "", "")
 
-	conflicts := 0
-	for _, set := range []bool{serverSet, remoteFlag != "", selector != ""} {
-		if set {
-			conflicts++
-		}
-	}
-	if conflicts > 1 {
-		return nil, errors.New("--server, --remote and --selector are mutually exclusive")
+	if remoteFlag != "" && selector != "" {
+		return nil, errors.New("--remote and --selector are mutually exclusive")
 	}
 
+	var out []bouineapi.Remote
 	if serverSet {
 		server := flagOrEnv(cmd, flagServer, envServer, defaultServer)
 		token := flagOrEnv(cmd, flagToken, envToken, "")
-		return []bouineapi.Remote{{Name: "adhoc", Server: server, Token: token}}, nil
+		out = append(out, bouineapi.Remote{Name: "adhoc", Server: server, Token: token})
 	}
 
 	rf, err := loadRemotesFile(remotesFilePath(cmd))
 	if err != nil {
+		if serverSet {
+			return out, nil
+		}
 		return nil, err
 	}
 
 	if remoteFlag != "" {
-		return findRemote(remoteFlag, rf)
+		r, err := findRemote(remoteFlag, rf)
+		if err != nil {
+			return nil, err
+		}
+		return append(out, r...), nil
 	}
 
 	if selector != "" {
-		return selectByLabels(selector, rf)
+		r, err := selectByLabels(selector, rf)
+		if err != nil {
+			return nil, err
+		}
+		return append(out, r...), nil
+	}
+	if len(out) > 0 {
+		// --server alone stays ad-hoc (backwards compatible); it fans
+		// out only together with an explicit --remote/--selector above.
+		return out, nil
 	}
 	if rf.CurrentRemote != "" {
 		return findRemote(rf.CurrentRemote, rf)

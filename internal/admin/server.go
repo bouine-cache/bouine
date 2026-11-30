@@ -1071,6 +1071,18 @@ func (s *Server) authMiddleware(next fasthttp.RequestHandler) fasthttp.RequestHa
 		want := "Bearer " + s.cfg.Token
 		got := string(ctx.Request.Header.Peek(header.Authorization))
 		if subtle.ConstantTimeCompare([]byte(got), []byte(want)) != 1 {
+			// Requests via the API-server services/proxy subresource
+			// cannot carry Authorization (the API server owns it), so
+			// the CLI forwards the token in X-Forwarded-Authorization.
+			// Only trusted when the request is tagged as proxied: a
+			// direct client sending this header must not authenticate.
+			if ctx.UserValue(viaProxyKey) == true {
+				fw := string(ctx.Request.Header.Peek(header.XForwardedAuthorization))
+				if subtle.ConstantTimeCompare([]byte(fw), []byte(want)) == 1 {
+					next(ctx)
+					return
+				}
+			}
 			ctx.Response.Header.Set(header.WWWAuthenticate, `Bearer realm="bouine-admin"`)
 			ctx.Error("unauthorized", fasthttp.StatusUnauthorized)
 			return

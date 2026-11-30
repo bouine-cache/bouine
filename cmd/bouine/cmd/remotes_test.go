@@ -91,7 +91,7 @@ remotes:
 	t.Setenv("BOUINE_SERVER", "")
 	t.Setenv("BOUINE_REMOTES_FILE", rf)
 
-	_, _, err := run(t, "purge", "http://x/", "--server", "a:1", "--remote", "edge")
+	_, _, err := run(t, "purge", "http://x/", "--remote", "edge", "-l", "tier=edge")
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "mutually exclusive")
 
@@ -100,6 +100,19 @@ remotes:
 
 	_, _, err = run(t, "purge", "http://x/", "-l", "tier=nope")
 	require.ErrorContains(t, err, "matched no remotes")
+}
+
+func TestResolveRemotes_ServerPlusRemoteFansOut(t *testing.T) {
+	rf := writeRemotes(t, `
+remotes:
+  - {name: edge, server: edge:9000, labels: {tier: edge}}
+`)
+	t.Setenv("BOUINE_SERVER", "")
+	t.Setenv("BOUINE_REMOTES_FILE", rf)
+	out, _, err := run(t, "purge", "http://x/", "--dry-run", "--server", "a:1", "--remote", "edge")
+	require.NoError(t, err)
+	assert.Contains(t, out, "adhoc")
+	assert.Contains(t, out, "edge")
 }
 
 func TestResolveRemotes_SelectorFanout(t *testing.T) {

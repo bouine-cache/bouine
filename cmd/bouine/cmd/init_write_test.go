@@ -135,6 +135,38 @@ func TestWriteRemotesAtomicConcurrent(t *testing.T) {
 	assert.Len(t, rf.Remotes, 1)
 }
 
+func TestUpdateRemotesFileConcurrentNoLostUpdates(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "remotes.yaml")
+	names := []string{"a", "b", "c", "d", "e", "f", "g", "h"}
+	var wg sync.WaitGroup
+	for _, name := range names {
+		wg.Add(1)
+		go func(name string) {
+			defer wg.Done()
+			mutate := func(data []byte) ([]byte, error) {
+				return upsertRemoteEntry(data, remoteEntry{Name: name, Server: "127.0.0.1:9000"}, "")
+			}
+			if err := updateRemotesFile(path, mutate, false); err != nil {
+				t.Error(err)
+			}
+		}(name)
+	}
+	wg.Wait()
+	rf, err := loadRemotesFile(path)
+	require.NoError(t, err)
+	assert.Len(t, rf.Remotes, len(names), "locked read-modify-write must not lose concurrent upserts")
+}
+
+func TestUpsertRemoteEntryNullRemotesKey(t *testing.T) {
+	data, err := upsertRemoteEntry([]byte("current-remote: \"\"\nremotes:\n"), remoteEntry{Name: "a", Server: "127.0.0.1:9000"}, "a")
+	require.NoError(t, err)
+	rf, err := loadRemotesFile(writeTemp(t, data))
+	require.NoError(t, err)
+	require.Len(t, rf.Remotes, 1)
+	assert.Equal(t, "a", rf.CurrentRemote)
+}
+
 func TestWriteTokenFile(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "sub", "prod.token")
 	require.NoError(t, writeTokenFile(path, "s3cret"))

@@ -42,6 +42,9 @@ func upsertRemoteEntry(data []byte, entry remoteEntry, currentRemote string) ([]
 		root.Content = append(root.Content,
 			&yaml.Node{Kind: yaml.ScalarNode, Value: "remotes"}, seq)
 	}
+	if seq.Kind == yaml.ScalarNode && seq.Tag == "!!null" {
+		*seq = yaml.Node{Kind: yaml.SequenceNode, Tag: "!!seq"}
+	}
 	if seq.Kind != yaml.SequenceNode {
 		return nil, errors.New(`remotes file: "remotes" is not a list`)
 	}
@@ -86,6 +89,15 @@ func mappingValue(m *yaml.Node, key string) *yaml.Node {
 // the new content goes through a 0600 temp file + fsync + rename + dir
 // fsync (issue #967).
 func writeRemotesAtomic(path string, data []byte, keepBackup bool) error {
+	return updateRemotesFile(path, func([]byte) ([]byte, error) { return data, nil }, keepBackup)
+}
+
+// updateRemotesFile performs a locked read-modify-write of the remotes
+// file: the current content is read, transformed by mutate, validated,
+// backed up and atomically replaced while holding the flock, so
+// concurrent writers serialize instead of losing each other's updates
+// (issue #967).
+func updateRemotesFile(path string, mutate func(data []byte) ([]byte, error), keepBackup bool) error {
 	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return fmt.Errorf("create config dir %s: %w", dir, err)
@@ -96,6 +108,14 @@ func writeRemotesAtomic(path string, data []byte, keepBackup bool) error {
 	}
 	defer unlock()
 
+	data, err := readRemotesRawOrEmpty(path)
+	if err != nil {
+		return err
+	}
+	data, err = mutate(data)
+	if err != nil {
+		return err
+	}
 	rf := &remotesFile{}
 	if err := yaml.Unmarshal(data, rf); err != nil {
 		return fmt.Errorf("validate remotes payload: %w", err)

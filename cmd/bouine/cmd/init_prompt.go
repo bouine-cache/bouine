@@ -227,9 +227,11 @@ func renderSelect(out io.Writer, title string, m *selectModel, linesDrawn *int) 
 }
 
 // multiSelect runs a raw-mode multi-select over items on in (must be a
-// terminal). It returns the selected item indexes, or errAbortInit on
-// cancel. All items are preselected (issue #967).
-func multiSelect(in *os.File, out io.Writer, title string, items []string) ([]int, error) {
+// terminal). Keys are read through r so no byte is swallowed by a
+// buffered reader created for earlier line prompts. It returns the
+// selected item indexes, or errAbortInit on cancel. All items are
+// preselected (issue #967).
+func multiSelect(in *os.File, r *bufio.Reader, out io.Writer, title string, items []string) ([]int, error) {
 	old, err := term.MakeRaw(int(in.Fd()))
 	if err != nil {
 		return nil, fmt.Errorf("raw mode: %w", err)
@@ -240,7 +242,7 @@ func multiSelect(in *os.File, out io.Writer, title string, items []string) ([]in
 	lines := 0
 	renderSelect(out, title, m, &lines)
 	for {
-		keys, err := readKeys(in)
+		keys, err := readKeys(r)
 		if err != nil {
 			return nil, err
 		}
@@ -262,23 +264,41 @@ func multiSelect(in *os.File, out io.Writer, title string, items []string) ([]in
 	}
 }
 
-// readKeys reads one key press, translating arrow escape sequences to
-// 'k' (up) and 'j' (down).
-func readKeys(in *os.File) ([]rune, error) {
-	buf := make([]byte, 3)
-	n, err := in.Read(buf)
+// readKeys reads one key press from r, translating arrow escape
+// sequences to 'k' (up) and 'j' (down). Bytes are read one at a time so
+// an escape sequence split across reads still parses.
+func readKeys(r *bufio.Reader) ([]rune, error) {
+	b, err := r.ReadByte()
 	if err != nil {
 		return nil, err
 	}
-	switch {
-	case n == 3 && buf[0] == 0x1b && buf[1] == '[' && buf[2] == 'A':
-		return []rune{'k'}, nil
-	case n == 3 && buf[0] == 0x1b && buf[1] == '[' && buf[2] == 'B':
-		return []rune{'j'}, nil
-	case n >= 1:
-		return []rune{rune(buf[0])}, nil
+	if b != 0x1b {
+		return []rune{rune(b)}, nil
 	}
-	return nil, nil
+	b2, err := r.ReadByte()
+	if err != nil {
+		if errors.Is(err, io.EOF) {
+			return []rune{0x1b}, nil // truncated escape at EOF: deliver the lone ESC
+		}
+		return nil, err
+	}
+	if b2 != '[' {
+		return []rune{0x1b, rune(b2)}, nil
+	}
+	b3, err := r.ReadByte()
+	if err != nil {
+		if errors.Is(err, io.EOF) {
+			return []rune{0x1b, '['}, nil
+		}
+		return nil, err
+	}
+	switch b3 {
+	case 'A':
+		return []rune{'k'}, nil
+	case 'B':
+		return []rune{'j'}, nil
+	}
+	return []rune{0x1b, '[', rune(b3)}, nil
 }
 
 // promptPassword reads a secret without echo.

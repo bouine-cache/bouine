@@ -121,10 +121,32 @@ func TestMergeHeaders304(t *testing.T) {
 		// stored object from a 304.
 		assert.Empty(t, stored.Header.Get(header.SetCookie))
 		assert.Empty(t, stored.Header.Get(header.SetLogin))
-		// ContentType is NOT in the skip list, so it IS updated.
+		// Content-Type is only replaced when the 304 actually carries
+		// it; a real 304 has no body and no Content-Type, so the stored
+		// value must survive (regression: HITs were served text/plain).
 		assert.Equal(t, "application/json", stored.Header.Get(header.ContentType))
 		// Other headers ARE updated.
 		assert.Equal(t, `"v2"`, stored.Header.Get(header.ETag))
+	})
+	t.Run("304_without_content_type_keeps_stored", func(t *testing.T) {
+		t.Parallel()
+		// Regression test: a 304 response carries no Content-Type (it
+		// has no body). Merging it must not erase the stored
+		// Content-Type, otherwise subsequent cache HITs are served with
+		// fasthttp's default text/plain and browsers render raw HTML.
+		stored := &api.Object{
+			Header: func() header.Map {
+				m := headerMap(header.CacheControl, "max-age=60")
+				m.Set(header.ContentType, "text/html; charset=utf-8")
+				return m
+			}(),
+		}
+		resp304 := headerMap(header.CacheControl, "max-age=120")
+		resp304.Set(header.ETag, `"v2"`)
+		MergeHeaders304(stored, resp304)
+		assert.Equal(t, "text/html; charset=utf-8", stored.Header.Get(header.ContentType),
+			"stored Content-Type must survive a 304 that omits it")
+		assert.Equal(t, "max-age=120", stored.Header.Get(header.CacheControl))
 	})
 	t.Run("updates_non_content_headers", func(t *testing.T) {
 		t.Parallel()

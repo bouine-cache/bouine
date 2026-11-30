@@ -1,7 +1,6 @@
 package cmd
 
 import (
-	"bufio"
 	"context"
 	"errors"
 	"fmt"
@@ -12,6 +11,8 @@ import (
 	"strings"
 	"syscall"
 
+	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/huh"
 	"github.com/spf13/cobra"
 	"gopkg.in/yaml.v3"
 )
@@ -83,7 +84,6 @@ type initRunner struct {
 	ctx    context.Context // signal-aware: cancelled on SIGINT/SIGTERM
 	out    io.Writer
 	errOut io.Writer
-	stdin  *bufio.Reader // shared by every interactive prompt so no input is lost between buffered and raw reads
 }
 
 func newInitCmd() *cobra.Command {
@@ -156,6 +156,11 @@ func runInit(cmd *cobra.Command) error {
 	if err := r.ctx.Err(); err != nil {
 		return r.wrapCancel(err)
 	}
+	if !nonInteractive {
+		if err := r.confirmWrite(path, failed > 0 && opts.force); err != nil {
+			return r.wrapCancel(err)
+		}
+	}
 	if failed > 0 && !opts.force {
 		return exitWith(ExitTransient, fmt.Errorf("%d of %d remotes failed verification; nothing written (use --force to write anyway)", failed, len(entries)))
 	}
@@ -170,7 +175,7 @@ func runInit(cmd *cobra.Command) error {
 // wrapCancel maps user aborts to a clean exit 0 and signal cancellation
 // to exit 130, both with nothing written.
 func (r *initRunner) wrapCancel(err error) error {
-	if errors.Is(err, errAbortInit) {
+	if errors.Is(err, errAbortInit) || errors.Is(err, huh.ErrUserAborted) {
 		_, _ = fmt.Fprintln(r.out, "aborted, nothing written")
 		return nil
 	}
@@ -412,20 +417,23 @@ func (r *initRunner) scanKubeCandidates(opts initOptions) ([]initCandidate, erro
 	return cands, nil
 }
 
-// candidatesInteractive runs the guided flow: kubeconfig permission with
-// editable path, context multi-select, service discovery, local daemon
-// probe, candidate multi-select (all preselected).
+// candidatesInteractive runs the guided flow: the kubeconfig question
+// (custom picker with inline-editable path row), context multi-select,
+// service discovery, local daemon probe, remote multi-select — all huh
+// forms except the question picker.
 func (r *initRunner) candidatesInteractive(opts initOptions) ([]initCandidate, error) {
-	r.stdin = bufio.NewReader(os.Stdin)
-
-	var cands []initCandidate
-	kcPath, contexts, err := r.askKubeconfigScan()
+	kcPath, scan, err := runKubeconfigChoice(r.ctx, os.Stdin, r.out, defaultKubeconfigPath())
 	if err != nil {
 		return nil, err
 	}
-	if len(contexts) > 0 {
-		cands = r.scanSelectedContexts(kcPath, contexts)
+	var contexts []string
+	if scan {
+		contexts, err = r.selectContexts(kcPath)
+		if err != nil {
+			return nil, err
+		}
 	}
+	cands := r.scanSelectedContexts(kcPath, contexts)
 	if local := probeLocalDaemon(r.ctx); local != nil {
 		cands = append(cands, *local)
 	}
@@ -446,33 +454,29 @@ func (r *initRunner) candidatesInteractive(opts initOptions) ([]initCandidate, e
 	return cands, nil
 }
 
-// askKubeconfigScan asks permission to read a kubeconfig (suggested
-// path editable) and returns the kubeconfig path plus the selected
-// contexts; contexts is nil when the user declines or the file cannot
-// be loaded.
-func (r *initRunner) askKubeconfigScan() (string, []string, error) {
-	kcPath, scan, err := runKubeconfigChoice(r.ctx, os.Stdin, r.out, defaultKubeconfigPath())
-	if err != nil || !scan {
-		return "", nil, err
-	}
-	contexts, err := kubeconfigContexts(kcPath)
+// selectContexts lists the contexts of kcPath and multi-selects them
+// (all preselected) with a huh form.
+func (r *initRunner) selectContexts(kcPath string) ([]string, error) {
+	all, err := kubeconfigContexts(kcPath)
 	if err != nil {
 		_, _ = fmt.Fprintf(r.errOut, "cannot load kubeconfig %s: %v (skipping scan)\n", kcPath, err)
-		return kcPath, nil, nil
+		return nil, nil
 	}
-	sel, err := multiSelect(r.ctx, os.Stdin, r.stdin, r.out, "Select kubeconfig contexts to scan", contexts)
+	selected := append([]string(nil), all...)
+	err = huh.NewForm(huh.NewGroup(
+		huh.NewMultiSelect[string]().
+			Title("Select kubeconfig contexts to scan (" + kcPath + ")").
+			Options(huh.NewOptions(all...)...).
+			Value(&selected),
+	)).WithProgramOptions(tea.WithContext(r.ctx)).Run()
 	if err != nil {
-		return "", nil, err
+		return nil, err
 	}
-	chosen := make([]string, 0, len(sel))
-	for _, i := range sel {
-		chosen = append(chosen, contexts[i])
-	}
-	return kcPath, chosen, nil
+	return selected, nil
 }
 
-// scanSelectedContexts discovers bouine Services in each context of
-// the given kubeconfig; per-context failures are warnings, not fatal.
+// scanSelectedContexts discovers bouine Services in each context of the
+// given kubeconfig; per-context failures are warnings, not fatal.
 func (r *initRunner) scanSelectedContexts(kcPath string, contexts []string) []initCandidate {
 	var cands []initCandidate
 	for _, ctxName := range contexts {
@@ -486,14 +490,13 @@ func (r *initRunner) scanSelectedContexts(kcPath string, contexts []string) []in
 	return cands
 }
 
-// promptManualCandidate asks name and server when nothing was
-// discovered.
+// promptManualCandidate asks name and server when nothing was discovered.
 func (r *initRunner) promptManualCandidate() (initCandidate, error) {
-	name, err := promptLine(r.stdin, r.out, "remote name", "local")
-	if err != nil {
-		return initCandidate{}, err
-	}
-	server, err := promptLine(r.stdin, r.out, "server (host:port, https://..., kube://<ns>/<svc>:<port>)", defaultServer)
+	name, server := "local", defaultServer
+	err := huh.NewForm(huh.NewGroup(
+		huh.NewInput().Title("remote name").Value(&name),
+		huh.NewInput().Title("server (host:port, https://..., kube://<ns>/<svc>:<port>)").Value(&server),
+	)).WithProgramOptions(tea.WithContext(r.ctx)).Run()
 	if err != nil {
 		return initCandidate{}, err
 	}
@@ -505,31 +508,46 @@ func (r *initRunner) promptManualCandidate() (initCandidate, error) {
 func (r *initRunner) chooseCandidates(cands []initCandidate) ([]initCandidate, error) {
 	dedupeCandidateNames(cands)
 	items := make([]string, len(cands))
+	byItem := make(map[string]initCandidate, len(cands))
 	for i, c := range cands {
 		items[i] = fmt.Sprintf("%s  (%s, via %s)", c.Name, c.Server, c.Source)
+		byItem[items[i]] = c
 	}
-	sel, err := multiSelect(r.ctx, os.Stdin, r.stdin, r.out, "Select remotes to configure", items)
+	selected := append([]string(nil), items...)
+	err := huh.NewForm(huh.NewGroup(
+		huh.NewMultiSelect[string]().
+			Title("Select remotes to configure").
+			Options(huh.NewOptions(items...)...).
+			Value(&selected),
+	)).WithProgramOptions(tea.WithContext(r.ctx)).Run()
 	if err != nil {
 		return nil, err
 	}
-	chosen := make([]initCandidate, 0, len(sel))
-	for _, i := range sel {
-		chosen = append(chosen, cands[i])
+	chosen := make([]initCandidate, 0, len(selected))
+	for _, sel := range selected {
+		chosen = append(chosen, byItem[sel])
 	}
 	return chosen, nil
 }
 
-// promptEntry asks name, labels and credential for one candidate.
+// promptEntry asks name, labels and credential for one candidate via a
+// huh form; the token is read with echo off when a token file is chosen.
 func (r *initRunner) promptEntry(cand initCandidate) (remoteEntry, error) {
-	name, err := promptLine(r.stdin, r.out, "remote name", cand.Name)
-	if err != nil {
-		return remoteEntry{}, err
+	name := cand.Name
+	labelsStr := labelsString(cand.Labels)
+	if labelsStr == "{}" {
+		labelsStr = ""
 	}
-	defLabels := labelsString(cand.Labels)
-	if defLabels == "{}" {
-		defLabels = ""
-	}
-	labelsStr, err := promptLine(r.stdin, r.out, "labels (k=v, comma-separated)", defLabels)
+	cred := "env"
+	err := huh.NewForm(huh.NewGroup(
+		huh.NewInput().Title("remote name").Value(&name),
+		huh.NewInput().Title("labels (k=v, comma-separated)").Value(&labelsStr),
+		huh.NewSelect[string]().Title("credential source").Options(
+			huh.NewOption("env var (BOUINE_TOKEN_<NAME>)", "env"),
+			huh.NewOption("token file (written at 0600)", "file"),
+			huh.NewOption("none", "none"),
+		).Value(&cred),
+	)).WithProgramOptions(tea.WithContext(r.ctx)).Run()
 	if err != nil {
 		return remoteEntry{}, err
 	}
@@ -538,17 +556,7 @@ func (r *initRunner) promptEntry(cand initCandidate) (remoteEntry, error) {
 		return remoteEntry{}, exitWith(ExitUsage, err)
 	}
 	entry := remoteEntry{Name: name, Server: cand.Server, Labels: labels}
-	cred, err := promptLine(r.stdin, r.out, "credential source [env/file/none]", "env")
-	if err != nil {
-		return remoteEntry{}, err
-	}
-	switch strings.ToLower(cred) {
-	case "env", "":
-		envName, err := promptLine(r.stdin, r.out, "env var holding the token", defaultTokenEnv(name))
-		if err != nil {
-			return remoteEntry{}, err
-		}
-		entry.TokenEnv = envName
+	switch cred {
 	case "file":
 		path, token, err := r.promptTokenFile(name)
 		if err != nil {
@@ -558,28 +566,56 @@ func (r *initRunner) promptEntry(cand initCandidate) (remoteEntry, error) {
 			return remoteEntry{}, exitWith(ExitLocal, err)
 		}
 		entry.TokenFile = path
-	case "none", "n":
-	default:
-		return remoteEntry{}, exitWith(ExitUsage, fmt.Errorf("unknown credential source %q", cred))
+	case "env":
+		envName := defaultTokenEnv(name)
+		err := huh.NewForm(huh.NewGroup(
+			huh.NewInput().Title("env var holding the token").Value(&envName),
+		)).WithProgramOptions(tea.WithContext(r.ctx)).Run()
+		if err != nil {
+			return remoteEntry{}, err
+		}
+		entry.TokenEnv = envName
 	}
 	return entry, nil
 }
 
 // promptTokenFile asks the token file path (defaulted) and the token
-// itself (hidden input).
+// itself (echo off).
 func (r *initRunner) promptTokenFile(name string) (string, string, error) {
-	path, err := promptLine(r.stdin, r.out, "token file path", defaultTokenFilePath(name))
+	path := defaultTokenFilePath(name)
+	token := ""
+	err := huh.NewForm(huh.NewGroup(
+		huh.NewInput().Title("token file path").Value(&path),
+		huh.NewInput().Title("token").EchoMode(huh.EchoModePassword).Value(&token),
+	)).WithProgramOptions(tea.WithContext(r.ctx)).Run()
 	if err != nil {
 		return "", "", err
 	}
-	token, err := promptPassword(os.Stdin, r.out, "token (hidden)")
-	if err != nil {
-		return "", "", err
-	}
-	if token == "" {
+	if strings.TrimSpace(token) == "" {
 		return "", "", exitWith(ExitUsage, errors.New("empty token"))
 	}
-	return path, token, nil
+	return path, strings.TrimSpace(token), nil
+}
+
+// confirmWrite asks before touching the remotes file (interactive only).
+func (r *initRunner) confirmWrite(path string, partial bool) error {
+	write := !partial
+	title := "Write " + path + " (0600)?"
+	if partial {
+		title = "Some remotes failed verification — write anyway? (" + path + ")"
+	}
+	if err := huh.NewForm(huh.NewGroup(
+		huh.NewConfirm().Title(title).
+			Affirmative("Yes, write it").
+			Negative("No, abort").
+			Value(&write),
+	)).WithProgramOptions(tea.WithContext(r.ctx)).Run(); err != nil {
+		return err
+	}
+	if !write {
+		return errAbortInit
+	}
+	return nil
 }
 
 // buildEntryNonInteractive derives the remotes-file entry from flags.

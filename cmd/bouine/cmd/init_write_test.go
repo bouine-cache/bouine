@@ -170,7 +170,7 @@ func TestUpsertRemoteEntryNullRemotesKey(t *testing.T) {
 
 func TestWriteTokenFile(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "sub", "prod.token")
-	require.NoError(t, writeTokenFile(path, "s3cret", false))
+	require.NoError(t, createTokenFile(path, "s3cret"))
 	fi, err := os.Stat(path)
 	require.NoError(t, err)
 	assert.Equal(t, os.FileMode(0o600), fi.Mode().Perm())
@@ -179,24 +179,24 @@ func TestWriteTokenFile(t *testing.T) {
 	assert.Equal(t, "s3cret\n", string(data))
 
 	// rewriting keeps 0600
-	require.NoError(t, writeTokenFile(path, "rotated", true))
+	require.NoError(t, overwriteTokenFile(path, "rotated"))
 	fi, err = os.Stat(path)
 	require.NoError(t, err)
 	assert.Equal(t, os.FileMode(0o600), fi.Mode().Perm())
 }
 
-func TestWriteTokenFileNoOverwrite(t *testing.T) {
+func TestCreateTokenFileNoOverwrite(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "prod.token")
-	require.NoError(t, writeTokenFile(path, "first", false))
+	require.NoError(t, createTokenFile(path, "first"))
 
-	// overwrite=false must never truncate an existing token file (issue #972)
-	err := writeTokenFile(path, "second", false)
+	// createTokenFile must never truncate an existing token file (issue #972)
+	err := createTokenFile(path, "second")
 	require.ErrorIs(t, err, errTokenFileExists)
 	data, err := os.ReadFile(path)
 	require.NoError(t, err)
 	assert.Equal(t, "first\n", string(data))
 
-	require.NoError(t, writeTokenFile(path, "second", true))
+	require.NoError(t, overwriteTokenFile(path, "second"))
 	data, err = os.ReadFile(path)
 	require.NoError(t, err)
 	assert.Equal(t, "second\n", string(data))
@@ -213,6 +213,18 @@ func TestExpandHome(t *testing.T) {
 	assert.Equal(t, "/abs/path.token", expandHome("/abs/path.token"))
 	assert.Equal(t, "rel/path.token", expandHome("rel/path.token"))
 	assert.Equal(t, "$BOUINE_TOKENS/prod", expandHome("$BOUINE_TOKENS/prod"))
+}
+
+func TestNormalizeTokenPath(t *testing.T) {
+	t.Setenv("BOUINE_TOKENS", "/run/secrets")
+	home, err := os.UserHomeDir()
+	require.NoError(t, err)
+	// resolveToken runs os.ExpandEnv on the stored path at use time, so
+	// the prompt must expand env vars: written path == stored path.
+	assert.Equal(t, "/run/secrets/prod.token", normalizeTokenPath("  $BOUINE_TOKENS/prod.token "))
+	assert.Equal(t, filepath.Join(home, "t.token"), normalizeTokenPath("~/t.token"))
+	assert.Equal(t, "/abs/t.token", normalizeTokenPath("/abs/t.token"))
+	assert.Equal(t, "rel/t.token", normalizeTokenPath("rel/t.token"))
 }
 
 func TestWarnIfTokenFileUnusable(t *testing.T) {

@@ -210,26 +210,34 @@ func fsyncDir(dir string) error {
 	return nil
 }
 
-// errTokenFileExists is returned by writeTokenFile when path already
-// exists and overwrite is false (issue #972: never truncate silently).
+// errTokenFileExists is returned by createTokenFile when path already
+// exists (issue #972: never truncate silently).
 var errTokenFileExists = errors.New("token file already exists")
 
-// writeTokenFile stores a bearer token at path with mode 0600 (the mode
-// loadRemotesFile requires). When overwrite is false an existing file is
-// left untouched and errTokenFileExists is returned; when true the file
-// is truncated and re-chmodded.
-func writeTokenFile(path, token string, overwrite bool) error {
+// createTokenFile stores a bearer token in a new file at path with mode
+// 0600 (the mode loadRemotesFile requires). An existing file is left
+// untouched and errTokenFileExists is returned.
+func createTokenFile(path, token string) error {
+	return writeTokenFile(path, token, os.O_EXCL)
+}
+
+// overwriteTokenFile stores a bearer token at path, truncating any
+// existing file, and re-chmods it to 0600.
+func overwriteTokenFile(path, token string) error {
+	return writeTokenFile(path, token, os.O_TRUNC)
+}
+
+// writeTokenFile writes token to path at mode 0600; extraFlags is
+// os.O_EXCL (fail with errTokenFileExists when the file exists) or
+// os.O_TRUNC. A file created by this call is removed again when the
+// write fails, so a half-written token file never blocks the next run.
+func writeTokenFile(path, token string, extraFlags int) error {
 	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return fmt.Errorf("create token dir %s: %w", dir, err)
 	}
-	flags := os.O_CREATE | os.O_WRONLY
-	if overwrite {
-		flags |= os.O_TRUNC
-	} else {
-		flags |= os.O_EXCL
-	}
-	f, err := os.OpenFile(path, flags, 0o600) //nolint:gosec // operator-configured token file path
+	created := extraFlags&os.O_EXCL != 0
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|extraFlags, 0o600) //nolint:gosec // operator-configured token file path
 	if err != nil {
 		if errors.Is(err, os.ErrExist) {
 			return fmt.Errorf("%w: %s", errTokenFileExists, path)
@@ -238,9 +246,15 @@ func writeTokenFile(path, token string, overwrite bool) error {
 	}
 	if _, err := f.WriteString(token + "\n"); err != nil {
 		_ = f.Close()
+		if created {
+			_ = os.Remove(path)
+		}
 		return fmt.Errorf("write token file: %w", err)
 	}
 	if err := f.Close(); err != nil {
+		if created {
+			_ = os.Remove(path)
+		}
 		return fmt.Errorf("close token file: %w", err)
 	}
 	if err := os.Chmod(path, 0o600); err != nil {

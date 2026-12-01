@@ -75,6 +75,9 @@ type KeysFindResult struct {
 	// requested and the query failed. The local result is still
 	// served — a peer outage must not hide local state.
 	OwnerError string `json:"owner_error,omitempty"`
+	// Node is the answering node's name (issue #971: behind a
+	// load-balanced admin Service the answering pod is arbitrary).
+	Node string `json:"node,omitempty"`
 }
 
 // KeysTopResult is the JSON response for GET /v1/keys/top and
@@ -82,7 +85,9 @@ type KeysFindResult struct {
 // ring's recorded traffic. The ring samples non-HIT requests
 // (url_ring_sample_rate) over URL prefixes, capped at the ring
 // capacity — a request-traffic view of what the node is missing on,
-// not a storage inventory.
+// not a storage inventory. With cluster=true (issue #971) the listing
+// is the merge of every peer's ring instead, and Peers/Partial report
+// which nodes answered and which were stale or unreachable.
 //
 // Unstable.
 //
@@ -95,9 +100,21 @@ type KeysTopResult struct {
 	// Limit is the applied entry limit.
 	Limit int `json:"limit"`
 	// SampleRate is the ring's current 1-in-N sampling rate (0 =
-	// record every non-HIT request).
+	// record every non-HIT request). In cluster mode this is the
+	// local node's rate; per-peer rates can differ transiently
+	// (hot config), so cluster numbers are approximate across
+	// differing sample rates.
 	SampleRate int            `json:"sample_rate"`
 	Entries    []KeysTopEntry `json:"entries"`
+	// Node is the answering node's name (issue #971).
+	Node string `json:"node,omitempty"`
+	// Cluster marks a cluster-aggregated listing (cluster=true).
+	Cluster bool `json:"cluster,omitempty"`
+	// Partial is set when some peer did not answer (or answered
+	// stale from its last-known summary): the listing is incomplete
+	// and Peers names who contributed (issue #971 phase 3).
+	Partial bool           `json:"partial,omitempty"`
+	Peers   []PeerCoverage `json:"peers,omitempty"`
 }
 
 // KeysTopEntry is one URL prefix in the keys listing.
@@ -155,7 +172,9 @@ func (s *Server) keysTop(ctx *fasthttp.RequestCtx, kind string) {
 		writeJSON(ctx, fasthttp.StatusBadRequest, map[string]string{"error": "class must be one of miss, stale, revalidated, bypass"})
 		return
 	}
-	result := s.cfg.KeysTopFn(kind, class, limit)
+	v := string(ctx.QueryArgs().Peek("cluster"))
+	cluster := v == "1" || v == "true"
+	result := s.cfg.KeysTopFn(context.Background(), kind, class, limit, cluster)
 	s.recordOp("keys "+kind, class, "ok")
 	writeJSON(ctx, fasthttp.StatusOK, result)
 }

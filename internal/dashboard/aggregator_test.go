@@ -30,7 +30,7 @@ func TestAggregator_CollectSingleNode(t *testing.T) {
 	rings.Request.RecordRequest("HIT", 200, 5)
 	rings.Request.Flush(time.Now())
 
-	agg := NewAggregator(rings, nil, "", nil)
+	agg := NewAggregator(rings, nil, "", nil, nil)
 	merged, peers := agg.Collect(t.Context())
 
 	assert.Len(t, peers, 1)
@@ -67,7 +67,7 @@ func TestAggregator_CollectWithPeer(t *testing.T) {
 	peersFn := func() []api.PeerInfo {
 		return []api.PeerInfo{{Name: "peer-1", AdminAddr: peerAddr}}
 	}
-	agg := NewAggregator(rings, peersFn, "127.0.0.1:9999", nil)
+	agg := NewAggregator(rings, peersFn, "127.0.0.1:9999", nil, nil)
 	merged, peers := agg.Collect(t.Context())
 
 	assert.Len(t, peers, 2)
@@ -107,7 +107,7 @@ func TestAggregator_PeerTimeout(t *testing.T) {
 	peersFn := func() []api.PeerInfo {
 		return []api.PeerInfo{{Name: "slow", AdminAddr: slowSrv.Addr}}
 	}
-	agg := NewAggregator(rings, peersFn, "self:9999", nil)
+	agg := NewAggregator(rings, peersFn, "self:9999", nil, nil)
 
 	start := time.Now()
 	_, peers := agg.Collect(t.Context())
@@ -140,7 +140,7 @@ func TestAggregator_LastKnownOnStale(t *testing.T) {
 	peersFn := func() []api.PeerInfo {
 		return []api.PeerInfo{{Name: "flaky", AdminAddr: liveSrv.Addr}}
 	}
-	agg := NewAggregator(rings, peersFn, "self:9999", nil)
+	agg := NewAggregator(rings, peersFn, "self:9999", nil, nil)
 	_, peers := agg.Collect(t.Context())
 	// Verify live peer found. Under CI load, the peer fetch may time out
 	// within the 200ms aggregator timeout, leaving no live peer data.
@@ -179,7 +179,7 @@ func TestPeerMetricsHandler(t *testing.T) {
 	rings.Request.RecordRequest("HIT", 200, 7)
 	rings.Request.Flush(time.Now())
 
-	h := PeerMetricsHandler(rings)
+	h := PeerMetricsHandler(rings, nil)
 	ctx := &fasthttp.RequestCtx{}
 	ctx.Request.Header.SetMethod("GET")
 	ctx.Request.SetRequestURI("http://test/v1/peer/metrics")

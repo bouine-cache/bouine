@@ -6,6 +6,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/bouine-cache/bouine/internal/buildinfo"
+	"github.com/bouine-cache/bouine/pkg/api"
 )
 
 func newVersionCmd() *cobra.Command {
@@ -41,8 +42,24 @@ func newVersionCmd() *cobra.Command {
 					if err != nil {
 						return fmt.Errorf("remote %q: %w", r.Name, err)
 					}
-					if _, err := fmt.Fprintf(out, "daemon %s: %s (commit %s, built %s)\n",
-						r.Name, ver.Version, ver.Commit, ver.Date); err != nil {
+					line := fmt.Sprintf("daemon %s: %s (commit %s, built %s)",
+						r.Name, ver.Version, ver.Commit, ver.Date)
+					// Name the answering pod (issue #971): behind a
+					// load-balanced admin Service it is arbitrary.
+					if ver.Node != "" {
+						line += "  node " + ver.Node
+					}
+					if _, err := fmt.Fprintln(out, line); err != nil {
+						return err
+					}
+					// Per-peer daemon versions from the gossiped peer
+					// list (issue #971): a rolling upgrade shows up as
+					// a mismatch and is warned about, never hidden.
+					peers, err := client.Peers(cmd.Context())
+					if err != nil {
+						return fmt.Errorf("remote %q: peers: %w", r.Name, err)
+					}
+					if err := printPeerVersions(out, ver.Version, peers); err != nil {
 						return err
 					}
 				}
@@ -50,6 +67,33 @@ func newVersionCmd() *cobra.Command {
 			return nil
 		},
 	}
+}
+
+// printPeerVersions renders the per-peer daemon versions (issue #971)
+// and returns a mismatch warning when the fleet is not uniform — the
+// rolling-upgrade signal. Peers that do not populate Version (older
+// daemons) are skipped, not guessed.
+func printPeerVersions(out interface{ Write([]byte) (int, error) }, daemonVersion string, peers []api.PeerInfo) error {
+	mismatch := false
+	for _, p := range peers {
+		if p.Version == "" {
+			continue
+		}
+		marker := ""
+		if daemonVersion != "" && p.Version != daemonVersion {
+			marker = "  MISMATCH"
+			mismatch = true
+		}
+		if _, err := fmt.Fprintf(out, "  peer %s: %s%s\n", p.Name, p.Version, marker); err != nil {
+			return err
+		}
+	}
+	if mismatch {
+		if _, err := fmt.Fprintln(out, "  warning: peer daemon versions differ (rolling upgrade in progress?)"); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // currentRemoteSet reports whether the remotes file names a current-remote

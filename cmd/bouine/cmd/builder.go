@@ -14,6 +14,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/bouine-cache/bouine/internal/buildinfo"
 	"github.com/bouine-cache/bouine/internal/cache"
 	"github.com/bouine-cache/bouine/internal/cluster"
 	"github.com/bouine-cache/bouine/internal/config"
@@ -128,7 +129,12 @@ func (e *engine) buildCluster(ctx context.Context) (*cluster.Cluster, error) {
 		Addr:      e.cfg.Listen.Cluster,
 		AdminAddr: e.cfg.Listen.Admin,
 		DataAddr:  e.cfg.Listen.HTTP,
-		Weight:    1.0,
+		// Version rides the gossip metadata so peers can report each
+		// other's daemon version (issue #971: `bouine version` warns
+		// on mismatch during a rolling upgrade). Old peers ignore the
+		// new non-empty string.
+		Version: buildinfo.Version,
+		Weight:  1.0,
 	}
 	if podIP := os.Getenv("POD_IP"); podIP != "" {
 		// Resolve hostname to IP if needed. memberlist requires a routable IP

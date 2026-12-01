@@ -16,17 +16,25 @@ import (
 // admin server. Default mode is node-local: no peer fan-out, so a
 // node's status never depends on peer reachability. cluster=true
 // performs one peer-metrics round-trip through the dashboard
-// aggregator and fills the per-peer request counters and cluster-wide
-// insight evaluation.
+// aggregator and fills the per-peer request counters, the cluster
+// insight evaluation, and the aggregated cache section (issue #971).
 func (e *engine) statusFn(rs *runState, dash *dashboard.Handler) func(ctx context.Context, cluster bool) admin.StatusReport {
 	return func(ctx context.Context, cluster bool) admin.StatusReport {
-		return admin.StatusReport{
+		var peerResults []dashboard.PeerResult
+		if cluster && dash != nil {
+			peerResults = dash.ClusterMetricsSnapshot(ctx)
+		}
+		report := admin.StatusReport{
 			Node:     e.statusNode(rs),
 			Cache:    e.statusCache(rs),
 			Origins:  statusOrigins(rs.pools),
-			Cluster:  e.statusCluster(rs, dash, ctx, cluster),
+			Cluster:  e.statusCluster(rs, peerResults, cluster),
 			Insights: statusInsights(dash, ctx, cluster),
 		}
+		if cluster {
+			report.CacheCluster = e.statusCacheCluster(peerResults)
+		}
+		return report
 	}
 }
 
@@ -70,6 +78,46 @@ func (e *engine) statusCache(rs *runState) admin.StatusCache {
 	}
 }
 
+// statusCacheCluster builds the cluster-aggregated cache section
+// (issue #971): the sum of the cumulative store stats (entries/bytes
+// per tier, hits/misses/evictions since boot) across every peer that
+// answered the fan-out. The local Cache section is untouched — it
+// stays the node-local view — and the ring-window counters are a
+// different number, never mixed in here. A peer that was unreachable
+// or too old to report store stats marks the section partial instead
+// of being silently skipped.
+func (e *engine) statusCacheCluster(peers []dashboard.PeerResult) *admin.StatusCacheCluster {
+	if len(peers) == 0 {
+		return nil
+	}
+	agg := &admin.StatusCacheCluster{}
+	for _, pr := range peers {
+		agg.Peers = append(agg.Peers, admin.PeerCoverage{Name: pr.NodeName, Stale: pr.Stale})
+		if pr.Stale || pr.Err != nil || pr.Summary.Store == nil {
+			agg.Partial = true
+			continue
+		}
+		st := pr.Summary.Store
+		agg.Hits += st.Hits
+		agg.Misses += st.Misses
+		agg.Evictions += st.Evictions
+		agg.Hot.Entries += st.HotEntries
+		agg.Hot.Bytes += st.HotBytes
+		agg.Warm.Entries += st.WarmEntries
+		agg.Warm.Bytes += st.WarmBytes
+		agg.Warm.DiskBytes += st.WarmDiskBytes
+	}
+	if total := agg.Hits + agg.Misses; total > 0 {
+		agg.HitRatio = float64(agg.Hits) / float64(total)
+	}
+	// Tier budgets come from local config; the fleet is expected to
+	// run one config (config reload fans out), so the local budget is
+	// the fleet's budget.
+	agg.Hot.MaxBytes = e.cfg.Storage.HotMaxBytes.Bytes()
+	agg.Warm.MaxBytes = e.cfg.Storage.WarmMaxBytes.Bytes()
+	return agg
+}
+
 // statusOrigins snapshots every upstream pool. AdminOverride is the
 // reserved field for the future drain/restore write op and reports
 // "none" until that lands.
@@ -102,11 +150,13 @@ func statusOrigins(pools map[string]*origin.Pool) []admin.StatusPool {
 	return out
 }
 
-// statusCluster builds the cluster section. Local mode lists peer
-// identity only; cluster mode joins that identity with the one
-// round-trip peer-metrics counters (requests/hits/misses over the
-// ring window, from each peer's /v1/peer/metrics).
-func (e *engine) statusCluster(rs *runState, dash *dashboard.Handler, ctx context.Context, cluster bool) admin.StatusCluster {
+// statusCluster builds the cluster section. Local mode (cluster=false
+// or no fan-out) lists peer identity only; cluster mode joins that
+// identity with the one round-trip peer-metrics counters
+// (requests/hits/misses over the ring window, from each peer's
+// /v1/peer/metrics). peerResults is the shared fan-out result so the
+// cache aggregate (issue #971) does not pay a second round-trip.
+func (e *engine) statusCluster(rs *runState, peerResults []dashboard.PeerResult, cluster bool) admin.StatusCluster {
 	out := admin.StatusCluster{}
 	identity := map[string]admin.StatusPeer{}
 	if rs.peersFn != nil {
@@ -141,7 +191,7 @@ func (e *engine) statusCluster(rs *runState, dash *dashboard.Handler, ctx contex
 		sortPeers(out.Peers)
 		return out
 	}
-	for _, pr := range dash.ClusterMetricsSnapshot(ctx) {
+	for _, pr := range peerResults {
 		peer := identity[pr.NodeName]
 		peer.Name = pr.NodeName
 		peer.Stale = pr.Stale

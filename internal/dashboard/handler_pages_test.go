@@ -32,7 +32,7 @@ func newTestHandlerWithRings() *Handler {
 			WarmMaxBytes: 2000,
 		},
 		auth: newSessionAuth("test"),
-		agg:  NewAggregator(rings, nil, "self:9999", observability.NoopLogger{}),
+		agg:  NewAggregator(rings, nil, "self:9999", observability.NoopLogger{}, nil),
 	}
 }
 
@@ -61,7 +61,7 @@ func TestHandler_Overview_WithConfig(t *testing.T) {
 			RingFn: func() []api.RingSegment { return []api.RingSegment{{NodeName: "self", Frac: 1.0}} },
 		},
 		auth: newSessionAuth("test"),
-		agg:  NewAggregator(rings, nil, "self:9999", observability.NoopLogger{}),
+		agg:  NewAggregator(rings, nil, "self:9999", observability.NoopLogger{}, nil),
 	}
 	ctx := &fasthttp.RequestCtx{}
 	ctx.Request.Header.SetMethod("GET")
@@ -105,7 +105,7 @@ func TestHandler_Routes_WithConfig(t *testing.T) {
 			},
 		},
 		auth: newSessionAuth("test"),
-		agg:  NewAggregator(rings, nil, "self:9999", observability.NoopLogger{}),
+		agg:  NewAggregator(rings, nil, "self:9999", observability.NoopLogger{}, nil),
 	}
 	ctx := &fasthttp.RequestCtx{}
 	ctx.Request.Header.SetMethod("GET")
@@ -136,7 +136,7 @@ func TestHandler_Config(t *testing.T) {
 			ConfigPath: "/etc/bouine/config.yaml",
 		},
 		auth: newSessionAuth("test"),
-		agg:  NewAggregator(rings, nil, "self:9999", observability.NoopLogger{}),
+		agg:  NewAggregator(rings, nil, "self:9999", observability.NoopLogger{}, nil),
 	}
 	ctx := &fasthttp.RequestCtx{}
 	ctx.Request.Header.SetMethod("GET")
@@ -166,7 +166,7 @@ func TestHandler_Insights(t *testing.T) {
 			Config: &config.Config{},
 		},
 		auth: newSessionAuth("test"),
-		agg:  NewAggregator(rings, nil, "self:9999", observability.NoopLogger{}),
+		agg:  NewAggregator(rings, nil, "self:9999", observability.NoopLogger{}, nil),
 	}
 	ctx := &fasthttp.RequestCtx{}
 	ctx.Request.Header.SetMethod("GET")
@@ -200,7 +200,7 @@ func TestHandler_Insights_WithAllClosures(t *testing.T) {
 			Config: &config.Config{Routes: []config.Route{{Name: "api", Pool: "origin1"}}},
 		},
 		auth: newSessionAuth("test"),
-		agg:  NewAggregator(rings, nil, "self:9999", observability.NoopLogger{}),
+		agg:  NewAggregator(rings, nil, "self:9999", observability.NoopLogger{}, nil),
 	}
 	ctx := &fasthttp.RequestCtx{}
 	ctx.Request.Header.SetMethod("GET")
@@ -237,7 +237,7 @@ func TestHandler_CFStatusWired(t *testing.T) {
 			},
 		},
 		auth: newSessionAuth("test"),
-		agg:  NewAggregator(rings, nil, "self:9999", observability.NoopLogger{}),
+		agg:  NewAggregator(rings, nil, "self:9999", observability.NoopLogger{}, nil),
 	}
 
 	ctx := &fasthttp.RequestCtx{}
@@ -271,7 +271,7 @@ func TestHandler_Insights_Polling(t *testing.T) {
 			Config: &config.Config{Routes: []config.Route{{Name: "api", Pool: "origin1"}}},
 		},
 		auth:          newSessionAuth("test"),
-		agg:           NewAggregator(rings, nil, "self:9999", observability.NoopLogger{}),
+		agg:           NewAggregator(rings, nil, "self:9999", observability.NoopLogger{}, nil),
 		insightEngine: insights.New(),
 	}
 	ctx := &fasthttp.RequestCtx{}
@@ -313,7 +313,7 @@ func TestHandler_PeerFetchStatsAvgLatency(t *testing.T) {
 			},
 		},
 		auth: newSessionAuth("test"),
-		agg:  NewAggregator(rings, nil, "self:9999", observability.NoopLogger{}),
+		agg:  NewAggregator(rings, nil, "self:9999", observability.NoopLogger{}, nil),
 	}
 
 	ctx := &fasthttp.RequestCtx{}
@@ -348,7 +348,7 @@ func TestHandler_APIPurge_Valid(t *testing.T) {
 			PurgeFn: func(_ context.Context, _ string) error { return nil },
 		},
 		auth: newSessionAuth("test"),
-		agg:  NewAggregator(rings, nil, "self:9999", observability.NoopLogger{}),
+		agg:  NewAggregator(rings, nil, "self:9999", observability.NoopLogger{}, nil),
 	}
 	ctx := &fasthttp.RequestCtx{}
 	ctx.Request.Header.SetMethod("POST")
@@ -370,7 +370,7 @@ func TestHandler_APIPurge_Error(t *testing.T) {
 			PurgeFn: func(_ context.Context, _ string) error { return assertErr("fetch failed") },
 		},
 		auth: newSessionAuth("test"),
-		agg:  NewAggregator(rings, nil, "self:9999", observability.NoopLogger{}),
+		agg:  NewAggregator(rings, nil, "self:9999", observability.NoopLogger{}, nil),
 	}
 	ctx := &fasthttp.RequestCtx{}
 	ctx.Request.Header.SetMethod("POST")
@@ -392,7 +392,7 @@ func TestHandler_APIPurge_JSONBody(t *testing.T) {
 			PurgeFn: func(_ context.Context, _ string) error { return nil },
 		},
 		auth: newSessionAuth("test"),
-		agg:  NewAggregator(rings, nil, "self:9999", observability.NoopLogger{}),
+		agg:  NewAggregator(rings, nil, "self:9999", observability.NoopLogger{}, nil),
 	}
 	ctx := &fasthttp.RequestCtx{}
 	ctx.Request.Header.SetMethod("POST")
@@ -414,7 +414,7 @@ func TestHandler_APIPurge_InvalidURL(t *testing.T) {
 			PurgeFn: func(_ context.Context, _ string) error { return nil },
 		},
 		auth: newSessionAuth("test"),
-		agg:  NewAggregator(rings, nil, "self:9999", observability.NoopLogger{}),
+		agg:  NewAggregator(rings, nil, "self:9999", observability.NoopLogger{}, nil),
 	}
 	ctx := &fasthttp.RequestCtx{}
 	ctx.Request.Header.SetMethod("POST")
@@ -444,7 +444,7 @@ func TestHandler_APIBan_Valid(t *testing.T) {
 			BanFn:  func(_ context.Context, _, _ string) (int, error) { return 5, nil },
 		},
 		auth: newSessionAuth("test"),
-		agg:  NewAggregator(rings, nil, "self:9999", observability.NoopLogger{}),
+		agg:  NewAggregator(rings, nil, "self:9999", observability.NoopLogger{}, nil),
 	}
 	ctx := &fasthttp.RequestCtx{}
 	ctx.Request.Header.SetMethod("POST")
@@ -467,7 +467,7 @@ func TestHandler_APIBan_BothEmpty(t *testing.T) {
 			BanFn:  func(_ context.Context, _, _ string) (int, error) { return 0, nil },
 		},
 		auth: newSessionAuth("test"),
-		agg:  NewAggregator(rings, nil, "self:9999", observability.NoopLogger{}),
+		agg:  NewAggregator(rings, nil, "self:9999", observability.NoopLogger{}, nil),
 	}
 	ctx := &fasthttp.RequestCtx{}
 	ctx.Request.Header.SetMethod("POST")
@@ -487,7 +487,7 @@ func TestHandler_APIBan_Error(t *testing.T) {
 			BanFn:  func(_ context.Context, _, _ string) (int, error) { return 0, assertErr("ban failed") },
 		},
 		auth: newSessionAuth("test"),
-		agg:  NewAggregator(rings, nil, "self:9999", observability.NoopLogger{}),
+		agg:  NewAggregator(rings, nil, "self:9999", observability.NoopLogger{}, nil),
 	}
 	ctx := &fasthttp.RequestCtx{}
 	ctx.Request.Header.SetMethod("POST")
@@ -519,7 +519,7 @@ func TestHandler_APIRefresh_Valid(t *testing.T) {
 			RefreshFn: func(_ context.Context, _ string) error { return nil },
 		},
 		auth: newSessionAuth("test"),
-		agg:  NewAggregator(rings, nil, "self:9999", observability.NoopLogger{}),
+		agg:  NewAggregator(rings, nil, "self:9999", observability.NoopLogger{}, nil),
 	}
 	ctx := &fasthttp.RequestCtx{}
 	ctx.Request.Header.SetMethod("POST")
@@ -541,7 +541,7 @@ func TestHandler_APIRefresh_Error(t *testing.T) {
 			RefreshFn: func(_ context.Context, _ string) error { return assertErr("refresh failed") },
 		},
 		auth: newSessionAuth("test"),
-		agg:  NewAggregator(rings, nil, "self:9999", observability.NoopLogger{}),
+		agg:  NewAggregator(rings, nil, "self:9999", observability.NoopLogger{}, nil),
 	}
 	ctx := &fasthttp.RequestCtx{}
 	ctx.Request.Header.SetMethod("POST")
@@ -563,7 +563,7 @@ func TestHandler_APIRefresh_JSONBody(t *testing.T) {
 			RefreshFn: func(_ context.Context, _ string) error { return nil },
 		},
 		auth: newSessionAuth("test"),
-		agg:  NewAggregator(rings, nil, "self:9999", observability.NoopLogger{}),
+		agg:  NewAggregator(rings, nil, "self:9999", observability.NoopLogger{}, nil),
 	}
 	ctx := &fasthttp.RequestCtx{}
 	ctx.Request.Header.SetMethod("POST")
@@ -611,7 +611,7 @@ func TestHandler_BuildArchNodes(t *testing.T) {
 			},
 		},
 		auth: newSessionAuth("test"),
-		agg:  NewAggregator(rings, nil, "self:9999", observability.NoopLogger{}),
+		agg:  NewAggregator(rings, nil, "self:9999", observability.NoopLogger{}, nil),
 	}
 	peers := []PeerResult{{NodeName: "self"}}
 	nodes := h.buildArchNodes(
@@ -631,7 +631,7 @@ func TestHandler_BuildArchNodes_NoCF(t *testing.T) {
 	h := &Handler{
 		cfg:  Config{},
 		auth: newSessionAuth("test"),
-		agg:  NewAggregator(rings, nil, "self:9999", observability.NoopLogger{}),
+		agg:  NewAggregator(rings, nil, "self:9999", observability.NoopLogger{}, nil),
 	}
 	nodes := h.buildArchNodes(nil, nil, api.Stats{}, nil)
 	assert.NotEmpty(t, nodes)
@@ -693,7 +693,7 @@ func TestHandler_Cluster_WithRingFn(t *testing.T) {
 			PeerFetchStatsFn: func() templates.PeerFetchStats { return templates.PeerFetchStats{HitsTotal: 10} },
 		},
 		auth: newSessionAuth("test"),
-		agg:  NewAggregator(rings, nil, "self:9999", observability.NoopLogger{}),
+		agg:  NewAggregator(rings, nil, "self:9999", observability.NoopLogger{}, nil),
 	}
 	ctx := &fasthttp.RequestCtx{}
 	ctx.Request.Header.SetMethod("GET")

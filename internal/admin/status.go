@@ -9,12 +9,42 @@ import "time"
 //
 // Unstable: the admin-surface epic (#812..#817) may still adjust
 // sections additively.
+//
+//nolint:govet // fieldalignment: field order mirrors the wire JSON order
 type StatusReport struct {
 	Origins  []StatusPool    `json:"origins,omitempty"`
 	Insights []StatusInsight `json:"insights,omitempty"`
 	Node     StatusNode      `json:"node"`
 	Cluster  StatusCluster   `json:"cluster"`
 	Cache    StatusCache     `json:"cache"`
+	// CacheCluster is the cluster-aggregated cache section, present
+	// only when the report was requested with cluster=true (issue
+	// #971). It sums the cumulative store stats of every answering
+	// peer; Cache stays the node-local view. Never mixes in the
+	// ring-window counters — those are a different number.
+	CacheCluster *StatusCacheCluster `json:"cache_cluster,omitempty"`
+}
+
+// StatusCacheCluster is the cluster-aggregated cache section
+// (issue #971): the sum of the cumulative store stats across the
+// peers that answered the fan-out. Partial is set when at least one
+// peer was unreachable or answered stale; Peers names the
+// contributors.
+//
+//nolint:govet // fieldalignment: field order mirrors the wire JSON order
+type StatusCacheCluster struct {
+	StatusCache
+	Partial bool           `json:"partial,omitempty"`
+	Peers   []PeerCoverage `json:"peers,omitempty"`
+}
+
+// PeerCoverage names one peer that answered an aggregate fan-out and
+// whether its numbers came from the last-known (stale) summary
+// instead of a live answer (issue #971 phase 3: aggregates report
+// who answered, never silently substituting stale data).
+type PeerCoverage struct {
+	Name  string `json:"name"`
+	Stale bool   `json:"stale,omitempty"`
 }
 
 // StatusNode identifies the serving node and its process state.

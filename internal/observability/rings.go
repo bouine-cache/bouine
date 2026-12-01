@@ -14,6 +14,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/bouine-cache/bouine/pkg/api"
 )
 
 // ── Constants ────────────────────────────────────────────────────────
@@ -614,8 +616,9 @@ func (ri *Rings) Load(path string) error {
 
 // MetricsSummary is the compact struct returned by /v1/peer/metrics
 // and used for fan-out aggregation.
+//
+//nolint:govet // fieldalignment: snapshot struct on the cold admin/metrics path, not the hit path
 type MetricsSummary struct {
-	NodeName    string
 	CollectedAt time.Time
 	// Last requestBuckets buckets
 	RequestSnap []RequestBucket
@@ -623,6 +626,13 @@ type MetricsSummary struct {
 	RouteStats []RouteStat
 	// Per-URL-prefix stats (top-N by request count)
 	URLStats []URLStat
+	// Store is the node's cumulative store stats (entries/bytes per
+	// tier, hits/misses/evictions since boot), added for issue #971 so
+	// cluster aggregates can sum the cache section. nil on peers too
+	// old to send it; the aggregator decodes with plain json.Unmarshal,
+	// so the additive field is wire-safe in both directions.
+	Store    *api.Stats
+	NodeName string
 }
 
 // Summary builds a MetricsSummary from the local rings.
@@ -699,7 +709,10 @@ func mergeRouteStatsList(summaries []MetricsSummary) []RouteStat {
 	return out
 }
 
-// mergeURLStatsList sums counters for each URL across summaries.
+// mergeURLStatsList sums counters for each URL across summaries, and
+// takes the max LastSeen. The stale/revalidated/bypass breakdown feeds
+// the cluster-mode keys listing (issue #971): KeysTopEntry renders
+// them but a single node's URLStats() used to drop them.
 func mergeURLStatsList(summaries []MetricsSummary) []URLStat {
 	urlAgg := make(map[string]*URLStat)
 	for _, s := range summaries {
@@ -713,6 +726,12 @@ func mergeURLStatsList(summaries []MetricsSummary) []URLStat {
 			a.Requests += us.Requests
 			a.Hits += us.Hits
 			a.Misses += us.Misses
+			a.Stale += us.Stale
+			a.Revalidated += us.Revalidated
+			a.Bypass += us.Bypass
+			if us.LastSeen.After(a.LastSeen) {
+				a.LastSeen = us.LastSeen
+			}
 		}
 	}
 	out := make([]URLStat, 0, len(urlAgg))
@@ -757,14 +776,25 @@ const (
 	urlSuffixSegs = 3 // number of path segments kept as the key
 )
 
-// URLStat is the per-URL-prefix cache result summary.
+// URLStat is the per-URL-prefix cache result summary. The stale /
+// revalidated / bypass breakdown and LastSeen back the cluster-merged
+// keys listing (issue #971); they are additive wire fields on
+// /v1/peer/metrics, decoded leniently by the aggregator.
+//
+//nolint:govet // fieldalignment: snapshot row on the cold admin/metrics path, not the hit path
 type URLStat struct {
-	URL      string
-	Route    string
-	Requests int64
-	Hits     int64
-	Misses   int64
-	HitPct   float64
+	Requests    int64
+	Hits        int64
+	Misses      int64
+	Stale       int64
+	Revalidated int64
+	Bypass      int64
+	HitPct      float64
+	URL         string
+	Route       string
+	// LastSeen is the prefix's most recent recorded request (zero
+	// before the first one).
+	LastSeen time.Time
 }
 
 // urlCounters holds live atomic accumulators for one URL prefix.
@@ -911,11 +941,15 @@ func (r *URLRing) URLStats() []URLStat {
 		}
 		hits := c.hits.Load()
 		stat := URLStat{
-			URL:      k.(string),
-			Route:    c.route,
-			Requests: reqs,
-			Hits:     hits,
-			Misses:   c.misses.Load(),
+			URL:         k.(string),
+			Route:       c.route,
+			Requests:    reqs,
+			Hits:        hits,
+			Misses:      c.misses.Load(),
+			Stale:       c.stale.Load(),
+			Revalidated: c.revalidated.Load(),
+			Bypass:      c.bypass.Load(),
+			LastSeen:    time.Unix(0, c.lastSeen.Load()),
 		}
 		if reqs > 0 {
 			stat.HitPct = math.Round(float64(hits)/float64(reqs)*1000) / 10
@@ -1002,7 +1036,20 @@ func (r *URLRing) urlTopSnapshot(class string) []URLTopStat {
 // total requests, then prefix ascending, so the order is
 // deterministic.
 func (r *URLRing) TopURLs(limit int, class string) []URLTopStat {
-	entries := r.urlTopSnapshot(class)
+	return sortTopURLs(r.urlTopSnapshot(class), limit, class)
+}
+
+// RecentURLs returns up to limit URL prefixes ordered by the time of
+// their most recent recorded request (newest first), with the same
+// cache-result class filter and limit semantics as TopURLs. Ties
+// break by total requests, then prefix ascending.
+func (r *URLRing) RecentURLs(limit int, class string) []URLTopStat {
+	return sortRecentURLs(r.urlTopSnapshot(class), limit)
+}
+
+// sortTopURLs applies the top ordering (class count, then requests,
+// then prefix) and the limit to a snapshot.
+func sortTopURLs(entries []URLTopStat, limit int, class string) []URLTopStat {
 	sort.Slice(entries, func(i, j int) bool {
 		a, b := entries[i], entries[j]
 		ka, kb := a.Requests, b.Requests
@@ -1023,12 +1070,9 @@ func (r *URLRing) TopURLs(limit int, class string) []URLTopStat {
 	return entries
 }
 
-// RecentURLs returns up to limit URL prefixes ordered by the time of
-// their most recent recorded request (newest first), with the same
-// cache-result class filter and limit semantics as TopURLs. Ties
-// break by total requests, then prefix ascending.
-func (r *URLRing) RecentURLs(limit int, class string) []URLTopStat {
-	entries := r.urlTopSnapshot(class)
+// sortRecentURLs applies the recent ordering (last-seen desc, then
+// requests, then prefix) and the limit to a snapshot.
+func sortRecentURLs(entries []URLTopStat, limit int) []URLTopStat {
 	sort.Slice(entries, func(i, j int) bool {
 		a, b := entries[i], entries[j]
 		if !a.LastSeen.Equal(b.LastSeen) {
@@ -1043,4 +1087,61 @@ func (r *URLRing) RecentURLs(limit int, class string) []URLTopStat {
 		entries = entries[:limit]
 	}
 	return entries
+}
+
+// urlStatToTopStat converts one merged URLStat into the listing row
+// shape. Used by the cluster-mode keys listing (issue #971), which
+// sorts merged per-peer stats instead of the local ring.
+func urlStatToTopStat(us URLStat) URLTopStat {
+	return URLTopStat{
+		Prefix:      us.URL,
+		Route:       us.Route,
+		Requests:    us.Requests,
+		Misses:      us.Misses,
+		Stale:       us.Stale,
+		Revalidated: us.Revalidated,
+		Bypass:      us.Bypass,
+		LastSeen:    us.LastSeen,
+	}
+}
+
+// urlStatsTop filters merged stats to one cache-result class (empty
+// keeps all) and orders them like TopURLs. The input is not mutated
+// beyond sorting its converted copy.
+func urlStatsTop(stats []URLStat, limit int, class string) []URLTopStat {
+	entries := make([]URLTopStat, 0, len(stats))
+	for _, us := range stats {
+		e := urlStatToTopStat(us)
+		if class != "" && urlClassCount(e, class) == 0 {
+			continue
+		}
+		entries = append(entries, e)
+	}
+	return sortTopURLs(entries, limit, class)
+}
+
+// urlStatsRecent is urlStatsTop's recent-activity counterpart.
+func urlStatsRecent(stats []URLStat, limit int, class string) []URLTopStat {
+	entries := make([]URLTopStat, 0, len(stats))
+	for _, us := range stats {
+		e := urlStatToTopStat(us)
+		if class != "" && urlClassCount(e, class) == 0 {
+			continue
+		}
+		entries = append(entries, e)
+	}
+	return sortRecentURLs(entries, limit)
+}
+
+// TopURLStats lists merged per-peer URL stats (issue #971 cluster
+// mode) with the same ordering, class filter, and limit semantics as
+// URLRing.TopURLs.
+func TopURLStats(stats []URLStat, limit int, class string) []URLTopStat {
+	return urlStatsTop(stats, limit, class)
+}
+
+// RecentURLStats lists merged per-peer URL stats by most recent
+// activity, same semantics as URLRing.RecentURLs.
+func RecentURLStats(stats []URLStat, limit int, class string) []URLTopStat {
+	return urlStatsRecent(stats, limit, class)
 }

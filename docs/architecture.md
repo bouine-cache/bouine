@@ -700,7 +700,7 @@ bouine purge <url>
 bouine ban <predicate>            # e.g. host=example.com path~^/foo
 bouine refresh <url>
 bouine cluster peers
-bouine explain <url>              # structured cache-decision tree (#814)
+bouine explain <url>              # structured cache-decision tree (#814); [--peer] adds the ring owner's view (#971)
 bouine config get [key]           # live hot-config knobs, with source
 bouine config set <key> <value>   # [--dry-run] runtime change
 bouine config diff [<a.yaml> <b.yaml>]
@@ -708,8 +708,8 @@ bouine config reload [--file <path>]   # experimental (config_reload)
 bouine config validate <file>
 bouine config schema
 bouine keys find <url>            # [--peer] key + local state, no storage scan
-bouine keys top [--limit N]        # [--class miss|stale|revalidated|bypass]
-bouine keys recent [--limit N]     # latest-active URL prefixes
+bouine keys top [--limit N]        # [--class miss|stale|revalidated|bypass] [--cluster]
+bouine keys recent [--limit N]     # latest-active URL prefixes; [--cluster] merges all peers (#971)
 bouine remote                     # list named remotes (issue #953)
 bouine remote use <name>          # set current-remote
 bouine remote delete <name>
@@ -797,6 +797,21 @@ contract: URL→key is deterministic because the key policy is config;
 key→URL is impossible because the XXH128 key is an irreversible
 hash — which is why bouine, like Varnish, has no object listing, and
 why v1 ships without the deferred `--scan`.
+
+Behind a load-balanced admin Service (`kube://` remotes route through the
+Kubernetes `services/proxy` subresource to the ClusterIP), the answering
+pod is arbitrary, so read-only subcommands are node-dependent by default
+and get explicit cross-node modes (#971): `--peer` is owner-targeted and
+augments the local answer (`explain --peer` forwards to the ring owner in
+strong mode over `GET /v1/peer/explain`, a new token-exempt peer route
+whose 404 on older peers falls back to local with `partial: true`);
+`--cluster` fans out to all peers and aggregates (`keys top|recent
+--cluster` merges the per-peer URL rings from one `/v1/peer/metrics`
+round-trip; `status --cluster` adds a `cache_cluster` section summing the
+cumulative store stats). Aggregates always report which peers answered
+(`peers`) and mark the section `partial` when any peer was stale or
+unreachable, and every read subcommand prints the answering node name
+(`cluster.node` on explain, `node` on keys, `node` on `/version`).
 
 All admin-plane subcommands honor the global `--server`, `--token`, and
 `--format text|json` flags. Values resolve flag > environment

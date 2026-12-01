@@ -8,12 +8,28 @@ import (
 // Wire-compatible with admin.StatusReport; add fields, never remove.
 //
 // Unstable until the admin-surface epic settles.
+//
+//nolint:govet // fieldalignment: field order mirrors the wire JSON order
 type StatusReport struct {
 	Origins  []StatusPool    `json:"origins,omitempty"`
 	Insights []StatusInsight `json:"insights,omitempty"`
 	Node     StatusNode      `json:"node"`
 	Cluster  StatusCluster   `json:"cluster"`
 	Cache    StatusCache     `json:"cache"`
+	// CacheCluster is the cluster-aggregated cache section, present
+	// only with cluster=true (issue #971).
+	CacheCluster *StatusCacheCluster `json:"cache_cluster,omitempty"`
+}
+
+// StatusCacheCluster is the cluster-aggregated cache section: the
+// sum of the cumulative store stats across the peers that answered
+// the fan-out (issue #971).
+//
+//nolint:govet // fieldalignment: field order mirrors the wire JSON order
+type StatusCacheCluster struct {
+	StatusCache
+	Partial bool           `json:"partial,omitempty"`
+	Peers   []PeerCoverage `json:"peers,omitempty"`
 }
 
 // StatusNode identifies the serving node and its process state.

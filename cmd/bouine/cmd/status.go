@@ -120,6 +120,19 @@ func renderStatusText(b *strings.Builder, r *bouineapi.StatusReport) {
 		r.Cache.HitRatio*100, r.Cache.Hits, r.Cache.Misses, r.Cache.Evictions)
 	renderTierLine(b, "hot", r.Cache.Hot)
 	renderTierLine(b, "warm", r.Cache.Warm)
+	// The cluster-aggregated cache section (issue #971) rides beside
+	// the node-local one; the local section above is unchanged.
+	if r.CacheCluster != nil {
+		cc := r.CacheCluster
+		fmt.Fprintf(b, "    cluster: hit ratio %.1f%%  (%d hits / %d misses)  evictions %d over %d peers",
+			cc.HitRatio*100, cc.Hits, cc.Misses, cc.Evictions, len(cc.Peers))
+		if cc.Partial {
+			b.WriteString("  PARTIAL (stale or unreachable peers)")
+		}
+		b.WriteString("\n")
+		renderTierLine(b, "hot*", cc.Hot)
+		renderTierLine(b, "warm*", cc.Warm)
+	}
 
 	if len(r.Origins) > 0 {
 		renderOriginsText(b, r)

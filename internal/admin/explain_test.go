@@ -47,7 +47,7 @@ const explainGoldenJSON = `{
   "stored": {"tier": "hot", "size_bytes": 131328, "variants_present": 1, "present": true}
 }`
 
-func explainServer(t *testing.T, fn func(ctx context.Context, rawURL string) ExplainResult) *Server {
+func explainServer(t *testing.T, fn func(ctx context.Context, rawURL string, peer bool) ExplainResult) *Server {
 	t.Helper()
 	return New(Config{
 		Token:     "secret",
@@ -57,7 +57,7 @@ func explainServer(t *testing.T, fn func(ctx context.Context, rawURL string) Exp
 
 func TestExplainEndpoint_ServesDocument(t *testing.T) {
 	t.Parallel()
-	s := explainServer(t, func(_ context.Context, rawURL string) ExplainResult {
+	s := explainServer(t, func(_ context.Context, rawURL string, _ bool) ExplainResult {
 		require.Equal(t, "https://example.com/p?utm_source=nl", rawURL)
 		return ExplainResult{
 			URL:         rawURL,
@@ -93,14 +93,14 @@ func TestExplainEndpoint_ServesDocument(t *testing.T) {
 
 func TestExplainEndpoint_MissingURLIs400(t *testing.T) {
 	t.Parallel()
-	s := explainServer(t, func(context.Context, string) ExplainResult { return ExplainResult{} })
+	s := explainServer(t, func(context.Context, string, bool) ExplainResult { return ExplainResult{} })
 	status, _ := authedGet(t, s, "/v1/explain")
 	assert.Equal(t, fasthttp.StatusBadRequest, status)
 }
 
 func TestExplainEndpoint_RequiresAuth(t *testing.T) {
 	t.Parallel()
-	s := explainServer(t, func(context.Context, string) ExplainResult { return ExplainResult{} })
+	s := explainServer(t, func(context.Context, string, bool) ExplainResult { return ExplainResult{} })
 	ctx := testCtx("GET", "/v1/explain?url=https://example.com/x")
 	s.Handler()(ctx)
 	assert.Equal(t, fasthttp.StatusUnauthorized, ctx.Response.StatusCode())
@@ -166,4 +166,50 @@ func TestExplainWire_EncodesCanonicalGolden(t *testing.T) {
 	var roundTripped ExplainResult
 	require.NoError(t, json.Unmarshal([]byte(explainGoldenJSON), &roundTripped))
 	assert.Equal(t, full, roundTripped, "the golden decodes losslessly into the admin type")
+}
+
+// TestExplainEndpoint_PeerParamPassthrough pins the peer query
+// parameter (issue #971): peer=1 / peer=true reach ExplainFn as true,
+// absent or any other value as false.
+func TestExplainEndpoint_PeerParamPassthrough(t *testing.T) {
+	t.Parallel()
+	var gotPeer []bool
+	s := explainServer(t, func(_ context.Context, _ string, peer bool) ExplainResult {
+		gotPeer = append(gotPeer, peer)
+		return ExplainResult{URL: "u"}
+	})
+	for _, q := range []string{"", "&peer=1", "&peer=true", "&peer=0", "&peer=yes"} {
+		status, _ := authedGet(t, s, "/v1/explain?url=u"+q)
+		require.Equal(t, fasthttp.StatusOK, status)
+	}
+	require.Equal(t, []bool{false, true, true, false, false}, gotPeer)
+}
+
+// TestPeerExplainRoute pins the peer-side mounting (issue #971): the
+// route is token-exempt like every /v1/peer/* route, serves the wired
+// handler's document, and falls through to 404 when unwired (an older
+// peer answers 404, which the caller treats as "fall back to local").
+func TestPeerExplainRoute(t *testing.T) {
+	t.Parallel()
+	s := explainServer(t, func(context.Context, string, bool) ExplainResult { return ExplainResult{} })
+	s.cfg.PeerExplainHandler = func(ctx *fasthttp.RequestCtx) {
+		require.Equal(t, "https://example.com/p", string(ctx.QueryArgs().Peek("url")))
+		ctx.Response.Header.SetContentType("application/json")
+		_ = json.NewEncoder(ctx).Encode(ExplainResult{URL: "https://example.com/p", Verdict: "hit", Cluster: ExplainCluster{Node: "bouine-1", Local: true}})
+	}
+	ctx := testCtx("GET", "/v1/explain?url=https%3A%2F%2Fexample.com%2Fp")
+	_ = ctx
+	peerCtx := testCtx("GET", "/v1/peer/explain?url=https%3A%2F%2Fexample.com%2Fp")
+	s.Handler()(peerCtx)
+	require.Equal(t, fasthttp.StatusOK, peerCtx.Response.StatusCode(), "body: %s", peerCtx.Response.Body())
+	var doc ExplainResult
+	require.NoError(t, json.Unmarshal(peerCtx.Response.Body(), &doc))
+	assert.Equal(t, "hit", doc.Verdict)
+	assert.Equal(t, "bouine-1", doc.Cluster.Node)
+
+	// Unwired: 404, never a 500.
+	bare := explainServer(t, func(context.Context, string, bool) ExplainResult { return ExplainResult{} })
+	ctx = testCtx("GET", "/v1/peer/explain?url=u")
+	bare.Handler()(ctx)
+	assert.Equal(t, fasthttp.StatusNotFound, ctx.Response.StatusCode())
 }

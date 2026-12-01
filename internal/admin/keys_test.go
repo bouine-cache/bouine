@@ -125,8 +125,9 @@ func TestKeysTopEndpoint_Parameters(t *testing.T) {
 	t.Parallel()
 	var gotKind, gotClass string
 	var gotLimit int
-	top := Config{KeysTopFn: func(kind, class string, limit int) KeysTopResult {
-		gotKind, gotClass, gotLimit = kind, class, limit
+	var gotCluster bool
+	top := Config{KeysTopFn: func(_ context.Context, kind, class string, limit int, cluster bool) KeysTopResult {
+		gotKind, gotClass, gotLimit, gotCluster = kind, class, limit, cluster
 		return KeysTopResult{Kind: kind, Class: class, Limit: limit, SampleRate: 100,
 			Entries: []KeysTopEntry{{Prefix: "/a/one", Requests: 3, Misses: 3}}}
 	}}
@@ -138,6 +139,7 @@ func TestKeysTopEndpoint_Parameters(t *testing.T) {
 	assert.Equal(t, "top", gotKind)
 	assert.Equal(t, 20, gotLimit)
 	assert.Equal(t, "", gotClass)
+	assert.False(t, gotCluster)
 
 	// /v1/keys/recent routes the same provider with kind=recent.
 	s = keysServer(t, top)
@@ -153,6 +155,20 @@ func TestKeysTopEndpoint_Parameters(t *testing.T) {
 	assert.Equal(t, 100, got.SampleRate)
 	require.Len(t, got.Entries, 1)
 	assert.Equal(t, "/a/one", got.Entries[0].Prefix)
+
+	// cluster=1 reaches the provider (issue #971).
+	s = keysServer(t, top)
+	status, body = authedGet(t, s, "/v1/keys/top?cluster=1")
+	require.Equal(t, fasthttp.StatusOK, status, "body: %s", body)
+	assert.True(t, gotCluster)
+	s = keysServer(t, top)
+	status, _ = authedGet(t, s, "/v1/keys/top?cluster=true")
+	require.Equal(t, fasthttp.StatusOK, status)
+	assert.True(t, gotCluster)
+	s = keysServer(t, top)
+	status, _ = authedGet(t, s, "/v1/keys/recent?cluster=0")
+	require.Equal(t, fasthttp.StatusOK, status)
+	assert.False(t, gotCluster)
 
 	// Out-of-range and non-numeric limits are 400s.
 	for _, q := range []string{"?limit=0", "?limit=-1", "?limit=513", "?limit=abc"} {

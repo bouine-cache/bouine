@@ -684,3 +684,84 @@ func TestURLRing_TopURLs_EmptyPrefixRecorded(t *testing.T) {
 	assert.Equal(t, "/", top[0].Prefix)
 	assert.Equal(t, int64(1), top[0].Requests)
 }
+
+// TestURLRing_URLStatsCarriesFullBreakdown pins issue #971: URLStats()
+// must carry the stale/revalidated/bypass breakdown and LastSeen the
+// cluster-mode keys listing renders, not just requests/hits/misses.
+func TestURLRing_URLStatsCarriesFullBreakdown(t *testing.T) {
+	t.Parallel()
+	r := &URLRing{}
+	var now time.Time
+	r.now = func() time.Time { return now }
+	now = time.Unix(1700000000, 0)
+	r.RecordURL("/a/one", "api", "MISS")
+	r.RecordURL("/a/one", "api", "STALE")
+	r.RecordURL("/a/one", "api", "REVALIDATED")
+	r.RecordURL("/a/one", "api", "BYPASS")
+
+	stats := r.URLStats()
+	require.Len(t, stats, 1)
+	st := stats[0]
+	assert.Equal(t, "/a/one", st.URL)
+	assert.Equal(t, int64(4), st.Requests)
+	assert.Equal(t, int64(1), st.Misses)
+	assert.Equal(t, int64(1), st.Stale)
+	assert.Equal(t, int64(1), st.Revalidated)
+	assert.Equal(t, int64(1), st.Bypass)
+	assert.Equal(t, now, st.LastSeen)
+}
+
+// TestMergeURLStatsList_FullBreakdown pins that the cluster merge sums
+// the whole breakdown and takes the max LastSeen (issue #971).
+func TestMergeURLStatsList_FullBreakdown(t *testing.T) {
+	t.Parallel()
+	t1 := time.Unix(1000, 0)
+	t2 := time.Unix(2000, 0)
+	a := MetricsSummary{URLStats: []URLStat{
+		{URL: "/a", Requests: 4, Misses: 3, Stale: 1, LastSeen: t1},
+		{URL: "/only-a", Requests: 2, Bypass: 2, LastSeen: t1},
+	}}
+	b := MetricsSummary{URLStats: []URLStat{
+		{URL: "/a", Requests: 5, Misses: 4, Stale: 2, Revalidated: 1, LastSeen: t2},
+	}}
+	merged := MergeSummaries([]MetricsSummary{a, b})
+	byURL := map[string]URLStat{}
+	for _, us := range merged.URLStats {
+		byURL[us.URL] = us
+	}
+	require.Len(t, byURL, 2)
+	got := byURL["/a"]
+	assert.Equal(t, int64(9), got.Requests)
+	assert.Equal(t, int64(7), got.Misses)
+	assert.Equal(t, int64(3), got.Stale)
+	assert.Equal(t, int64(1), got.Revalidated)
+	assert.Equal(t, t2, got.LastSeen, "max LastSeen wins")
+	assert.Equal(t, int64(2), byURL["/only-a"].Bypass)
+}
+
+// TestTopRecentURLStats_Merged pins the cluster-mode listing helpers
+// (issue #971): they order/filter merged stats exactly like the ring
+// methods do.
+func TestTopRecentURLStats_Merged(t *testing.T) {
+	t.Parallel()
+	t1 := time.Unix(1000, 0)
+	t2 := time.Unix(2000, 0)
+	stats := []URLStat{
+		{URL: "/a", Requests: 6, Misses: 5, Stale: 1, LastSeen: t1},
+		{URL: "/b", Requests: 3, Bypass: 3, LastSeen: t2},
+	}
+	top := TopURLStats(stats, 10, "")
+	require.Len(t, top, 2)
+	assert.Equal(t, "/a", top[0].Prefix)
+	assert.Equal(t, int64(6), top[0].Requests)
+	assert.Equal(t, int64(1), top[0].Stale)
+
+	bypass := TopURLStats(stats, 10, "bypass")
+	require.Len(t, bypass, 1)
+	assert.Equal(t, "/b", bypass[0].Prefix)
+
+	recent := RecentURLStats(stats, 1, "")
+	require.Len(t, recent, 1)
+	assert.Equal(t, "/b", recent[0].Prefix, "newest lastSeen leads, limited to 1")
+	assert.Equal(t, t2, recent[0].LastSeen)
+}

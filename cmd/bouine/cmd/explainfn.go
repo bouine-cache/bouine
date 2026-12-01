@@ -2,12 +2,15 @@ package cmd
 
 import (
 	"context"
+	"encoding/json"
 	"net/url"
 	"strings"
 	"time"
 
 	"github.com/bouine-cache/bouine/internal/admin"
 	"github.com/bouine-cache/bouine/internal/cache"
+	"github.com/bouine-cache/bouine/internal/cluster"
+	"github.com/bouine-cache/bouine/internal/config"
 	"github.com/bouine-cache/bouine/pkg/api"
 	"github.com/bouine-cache/bouine/pkg/header"
 )
@@ -51,6 +54,59 @@ func explainURL(_ context.Context, rawURL string, rs *runState) admin.ExplainRes
 	result.Cluster = explainCluster(rs, key)
 	explainVerdict(&result, st, present, banned, now)
 	return result
+}
+
+// explainWithPeer implements GET /v1/explain?peer=1 (issue #971): the
+// owner-targeted read. In strong cluster mode only the ring owner
+// stores (non-owners forward fills via /v1/peer/put), so when this
+// node is not the owner the local document is necessarily partial and
+// the authoritative one is the owner's, fetched over the peer explain
+// RPC bounded by PeerFetchTimeout. When this node IS the owner, or the
+// cluster is disabled, --peer is a no-op. In eventual mode there is no
+// storage-affine owner, so the local document is served but marked
+// partial — the operator asked for an owner view that does not exist.
+// An owner fetch failure (unreachable peer, or an older peer answering
+// 404 on the new RPC) likewise falls back to local with partial=true:
+// a peer outage never hides local state.
+func explainWithPeer(ctx context.Context, rawURL string, rs *runState) admin.ExplainResult {
+	local := func() admin.ExplainResult { return explainURL(ctx, rawURL, rs) }
+	if rs.clusterNode == nil || rs.peerFetcher == nil {
+		return local()
+	}
+	if rs.clusterNode.Mode() != config.ClusterModeStrong {
+		res := local()
+		res.Partial = true
+		return res
+	}
+	_, _, policy := routeForURL(rs, rawURL)
+	key := cache.BuildKeyFromURL(rawURL, policy)
+	if key.IsZero() || rs.clusterNode.IsLocal(key) {
+		return local()
+	}
+	owner := rs.clusterNode.Owner(key)
+	if owner.Name == "" {
+		res := local()
+		res.Partial = true
+		res.PeerError = "ring empty, owner unknown"
+		return res
+	}
+	pctx, cancel := context.WithTimeout(ctx, cluster.PeerFetchTimeout)
+	defer cancel()
+	body, err := rs.peerFetcher.QueryExplain(pctx, owner, rawURL)
+	if err != nil {
+		res := local()
+		res.Partial = true
+		res.PeerError = err.Error()
+		return res
+	}
+	var doc admin.ExplainResult
+	if err := json.Unmarshal(body, &doc); err != nil {
+		res := local()
+		res.Partial = true
+		res.PeerError = "owner returned an undecodable document: " + err.Error()
+		return res
+	}
+	return doc
 }
 
 // explainResolve mirrors the data plane's two-step lookup (the
@@ -224,21 +280,27 @@ func explainBans(rs *runState, rawURL string, key api.Key, st api.KeyState, pres
 	return out
 }
 
-// explainCluster reports the ring owner for the key: the peer name
-// and whether this node is it. No ring (cluster disabled or empty)
-// means this node owns everything.
+// explainCluster reports the ring owner for the key: the peer name,
+// whether this node is it, and this node's own name so the document
+// names the answering pod behind a load-balanced admin Service
+// (issue #971). No ring (cluster disabled or empty) means this node
+// owns everything.
 func explainCluster(rs *runState, key api.Key) admin.ExplainCluster {
+	node := ""
+	if rs.rings != nil {
+		node = rs.rings.NodeName
+	}
+	out := admin.ExplainCluster{Node: node}
 	if rs.clusterNode == nil {
-		return admin.ExplainCluster{Local: true}
+		return admin.ExplainCluster{Node: node, Local: true}
 	}
 	owner := rs.clusterNode.Owner(key)
 	if owner.Name == "" {
-		return admin.ExplainCluster{Local: true}
+		return admin.ExplainCluster{Node: node, Local: true}
 	}
-	return admin.ExplainCluster{
-		OwnerPeer: owner.Name + " (" + owner.DataAddr + ")",
-		Local:     rs.clusterNode.IsLocal(key),
-	}
+	out.OwnerPeer = owner.Name + " (" + owner.DataAddr + ")"
+	out.Local = rs.clusterNode.IsLocal(key)
+	return out
 }
 
 // explainVerdict folds freshness into the final verdict and reason,

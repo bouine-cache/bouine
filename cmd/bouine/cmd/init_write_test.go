@@ -215,6 +215,24 @@ func TestExpandHome(t *testing.T) {
 	assert.Equal(t, "$BOUINE_TOKENS/prod", expandHome("$BOUINE_TOKENS/prod"))
 }
 
+func TestValidateEntries(t *testing.T) {
+	entries := []remoteEntry{{Name: "a", Server: "s"}, {Name: "b", Server: "s"}}
+	require.NoError(t, validateEntries(entries, nil))
+
+	err := validateEntries([]remoteEntry{{Name: " ", Server: "s"}}, nil)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "name must not be empty")
+
+	err = validateEntries([]remoteEntry{{Name: "a", Server: "s"}, {Name: "a", Server: "s2"}}, nil)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), `duplicate remote name "a"`)
+
+	pendings := []pendingTokenWrite{{name: "a", path: "/t/x.token", token: "t1"}, {name: "b", path: "/t/x.token", token: "t2"}}
+	err = validateEntries(entries, pendings)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "more than one remote")
+}
+
 func TestNormalizeTokenPath(t *testing.T) {
 	t.Setenv("BOUINE_TOKENS", "/run/secrets")
 	home, err := os.UserHomeDir()

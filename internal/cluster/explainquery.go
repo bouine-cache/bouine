@@ -12,11 +12,12 @@ import (
 	"github.com/valyala/fasthttp"
 )
 
-// Explain-query channel (issue #971): `bouine explain --peer` asks the
-// ring owner for the full decision-tree document of one URL, so a
-// read-only admin call that lands on a non-owner behind a
+// Explain-query channel (issue #971): the default `bouine explain`
+// asks the ring owner for the full decision-tree document of one URL,
+// so a read-only admin call that lands on a non-owner behind a
 // load-balanced admin Service still reports the owner's authoritative
-// view. Like the keys-query channel (issue #816) this is a
+// view (`--node` opts out to the answering node). Like the keys-query
+// channel (issue #816) this is a
 // point-to-point GET between admin servers: the owner resolves
 // variants and bans on its own side in one shot, so the payload is
 // the full explain document — never re-fragmented per key.

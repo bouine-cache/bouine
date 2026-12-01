@@ -1,7 +1,6 @@
 package admin
 
 import (
-	"context"
 	"fmt"
 	"strconv"
 
@@ -146,7 +145,7 @@ func (s *Server) keysFind(ctx *fasthttp.RequestCtx) {
 	}
 	v := string(ctx.QueryArgs().Peek("peer"))
 	peer := v == "1" || v == "true"
-	result, err := s.cfg.KeysFindFn(context.Background(), rawURL, peer)
+	result, err := s.cfg.KeysFindFn(ctx, rawURL, peer)
 	if err != nil {
 		writeJSON(ctx, fasthttp.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
@@ -176,7 +175,7 @@ func (s *Server) keysTop(ctx *fasthttp.RequestCtx, kind string) {
 	}
 	v := string(ctx.QueryArgs().Peek("node"))
 	node := v == "1" || v == "true"
-	result := s.cfg.KeysTopFn(context.Background(), kind, class, limit, node)
+	result := s.cfg.KeysTopFn(ctx, kind, class, limit, node)
 	s.recordOp("keys "+kind, class, "ok")
 	writeJSON(ctx, fasthttp.StatusOK, result)
 }

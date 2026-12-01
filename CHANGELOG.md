@@ -42,14 +42,13 @@ the curated, human-readable summary.
 ### Changed
 
 - **Migration note:** `bouine status` now aggregates peer stats by default
-  (#971); the previous `--cluster` flag is replaced by `--node` (node-local
-  report only), and `GET /v1/status` takes `node=1` instead of `cluster=1`
-  (the endpoint is Unstable, but the CLI flag was released in #813, so
-  scripts using `status --cluster` keep working unchanged — they now get
-  the default cluster view; use `status --node` for the old node-local
-  output). Same inversion for the #971 additions: `explain` and
-  `keys top|recent` are cluster-targeted by default with `--node` as the
-  node-local opt-out.
+  (#971); `--node` gives the old node-local report, and `GET /v1/status`
+  takes `node=1` instead of `cluster=1` (the endpoint is Unstable). The
+  released `--cluster` CLI flag (#813) still parses as a deprecated no-op
+  for one release, so scripts using `status --cluster` keep working and
+  now get the default cluster view. Same inversion for the #971 additions:
+  `explain` and `keys top|recent` are cluster-targeted by default with
+  `--node` as the node-local opt-out.
 - **Migration note:** the CLI remotes/config file is renamed `remotes.yaml`
   → `config.yaml` (default `~/.config/bouine/config.yaml`, overridable with
   `--config-file` / `$BOUINE_CONFIG_FILE`; if `config.yaml` is absent but

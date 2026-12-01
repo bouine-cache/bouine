@@ -37,6 +37,11 @@ func newStatusCmd() *cobra.Command {
 	}
 	c.Flags().BoolVar(&node, "node", false,
 		"report the answering node only; the default aggregates peer stats (one peer-metrics round-trip) so a load-balanced admin Service yields one cluster view (issue #971)")
+	// --cluster was released in #813 as the opt-IN to the aggregate;
+	// the aggregate is now the default (issue #971). Keep the flag as a
+	// deprecated no-op for one release so existing scripts keep working.
+	c.Flags().Bool("cluster", false, "deprecated: the cluster aggregate is now the default; use --node for the node-local report")
+	_ = c.Flags().MarkDeprecated("cluster", "the cluster aggregate is now the default; use --node for the node-local report")
 	c.Flags().BoolVar(&watch, "watch", false,
 		"keep rendering until interrupted")
 	c.Flags().DurationVar(&interval, "interval", 2*time.Second,

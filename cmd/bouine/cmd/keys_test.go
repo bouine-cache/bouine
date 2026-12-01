@@ -10,6 +10,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/bouine-cache/bouine/pkg/bouineapi"
 )
 
 // cannedKeyHex is the find fixture's key hex: a valid 32-char hex
@@ -178,4 +180,42 @@ func TestKeysTopErrorSurfaces(t *testing.T) {
 	_, _, err := run(t, "keys", "top", "--limit", "999", "--server", strings.TrimPrefix(ts.URL, "http://"))
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "limit must be between 1 and 512")
+}
+
+// TestKeysTopNodeFlag pins the wire polarity (issue #971): the default
+// sends no node param (cluster view); --node travels as node=1.
+func TestKeysTopNodeFlag(t *testing.T) {
+	t.Parallel()
+	var path, query string
+	server := keysTopStub(t, &path, &query)
+
+	_, _, err := run(t, "keys", "top", "--server", server)
+	require.NoError(t, err)
+	assert.NotContains(t, query, "node=", "the default must not ask for node-local")
+
+	_, _, err = run(t, "keys", "top", "--node", "--server", server)
+	require.NoError(t, err)
+	assert.Contains(t, query, "node=1")
+}
+
+// TestRenderKeysTop_SelfOnlyMergeOmitsCoverageLine pins the renderer
+// guard: a cluster merge that covered only this node (standalone) does
+// not print a "merged over 1 peers" line; a real multi-peer merge does.
+func TestRenderKeysTop_SelfOnlyMergeOmitsCoverageLine(t *testing.T) {
+	t.Parallel()
+	selfOnly := &bouineapi.KeysTopResult{
+		Kind: "top", Node: "solo", Cluster: true,
+		Peers:   []bouineapi.PeerCoverage{{Name: "solo"}},
+		Entries: []bouineapi.KeysTopEntry{{Prefix: "/a", Requests: 1, Misses: 1}},
+	}
+	assert.NotContains(t, renderKeysTop(selfOnly), "cluster: merged")
+
+	multi := &bouineapi.KeysTopResult{
+		Kind: "top", Node: "n0", Cluster: true, Partial: true,
+		Peers:   []bouineapi.PeerCoverage{{Name: "n0"}, {Name: "n1", Stale: true}},
+		Entries: []bouineapi.KeysTopEntry{{Prefix: "/a", Requests: 1, Misses: 1}},
+	}
+	out := renderKeysTop(multi)
+	assert.Contains(t, out, "cluster: merged over 2 peers")
+	assert.Contains(t, out, "PARTIAL")
 }

@@ -9,30 +9,36 @@ import (
 	"github.com/bouine-cache/bouine/internal/buildinfo"
 	"github.com/bouine-cache/bouine/internal/dashboard"
 	"github.com/bouine-cache/bouine/internal/dashboard/insights"
+	"github.com/bouine-cache/bouine/internal/observability"
 	"github.com/bouine-cache/bouine/internal/origin"
 )
 
 // statusFn builds the GET /v1/status document (issue #813) for the
 // admin server. The default (node=false, issue #971) is the cluster
-// view: one peer-metrics fan-out through the dashboard aggregator
+// view: ONE peer-metrics fan-out through the dashboard aggregator
 // fills the per-peer request counters, the cluster insight
-// evaluation, and the aggregated cache section, so a load-balanced
-// admin Service yields one deterministic report. node=true serves
-// node-local data only: no peer fan-out, so a node's status never
-// depends on peer reachability.
+// evaluation, and the aggregated cache section from the same snapshot,
+// so a load-balanced admin Service yields one deterministic report in
+// one round-trip. node=true serves node-local data only: no peer
+// fan-out, so a node's status never depends on peer reachability.
 func (e *engine) statusFn(rs *runState, dash *dashboard.Handler) func(ctx context.Context, node bool) admin.StatusReport {
 	return func(ctx context.Context, node bool) admin.StatusReport {
 		cluster := !node && dash != nil
+		var merged observability.MetricsSummary
 		var peerResults []dashboard.PeerResult
+		var insights []admin.StatusInsight
 		if cluster {
-			peerResults = dash.ClusterMetricsSnapshot(ctx)
+			merged, peerResults = dash.ClusterSnapshot(ctx)
+			insights = statusInsightsFrom(dash.ClusterInsights(ctx, merged, peerResults))
+		} else {
+			insights = statusInsightsFrom(dash.LocalInsightSnapshot(ctx))
 		}
 		report := admin.StatusReport{
 			Node:     e.statusNode(rs),
 			Cache:    e.statusCache(rs),
 			Origins:  statusOrigins(rs.pools),
 			Cluster:  e.statusCluster(rs, peerResults, cluster),
-			Insights: statusInsights(dash, ctx, cluster),
+			Insights: insights,
 		}
 		// On a standalone node the fan-out covers only this node, so
 		// the aggregate would duplicate the local Cache section; it
@@ -228,15 +234,9 @@ func sortPeers(peers []admin.StatusPeer) {
 	sort.Slice(peers, func(i, j int) bool { return peers[i].Name < peers[j].Name })
 }
 
-// statusInsights maps the dashboard insight engine's output (same
+// statusInsightsFrom maps the dashboard insight engine's output (same
 // rules the dashboard renders; no separate engine) to the wire shape.
-func statusInsights(dash *dashboard.Handler, ctx context.Context, cluster bool) []admin.StatusInsight {
-	var raw []insights.Insight
-	if cluster {
-		raw = dash.ClusterInsightSnapshot(ctx)
-	} else {
-		raw = dash.LocalInsightSnapshot(ctx)
-	}
+func statusInsightsFrom(raw []insights.Insight) []admin.StatusInsight {
 	out := make([]admin.StatusInsight, len(raw))
 	for i, r := range raw {
 		out[i] = admin.StatusInsight{

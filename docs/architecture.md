@@ -821,8 +821,10 @@ All admin-plane subcommands honor the global `--server`, `--token`, and
 environment is preferred for the token so it never lands in shell
 history. On Kubernetes, target a named pod via
 `kubectl port-forward` (admin binds all interfaces; the ClusterIP
-admin Service routes each connection to a random pod, which is only
-correct for broadcast operations) — see README for the recipe.
+admin Service routes each connection to a random pod — fine for the
+cluster-targeted read subcommands and for broadcast operations, use
+`--node` when a specific pod's local view is needed) — see README
+for the recipe.
 
 ---
 

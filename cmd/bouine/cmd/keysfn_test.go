@@ -277,3 +277,26 @@ func TestKeysTopFn_ClusterPartialOnUnreachablePeer(t *testing.T) {
 	assert.True(t, dead.Stale)
 	assert.Equal(t, int64(4), res.Entries[0].Requests, "the local ring still serves")
 }
+
+// TestKeysTopFn_StandaloneDropsClusterLabels pins the standalone
+// convention (mirrors status's cache_cluster rule, issue #971): a
+// default fan-out that covered only this node merges to the local ring,
+// so the wire result is not labeled as a cluster merge.
+func TestKeysTopFn_StandaloneDropsClusterLabels(t *testing.T) {
+	t.Parallel()
+	e, rs := keysFixture(t)
+	_, dash := dashboard.New(dashboard.Config{
+		Rings:    rs.rings,
+		PeersFn:  func() []api.PeerInfo { return []api.PeerInfo{{Name: "test-node", AdminAddr: "self:9000"}} },
+		SelfAddr: "self:9000",
+		Logger:   observability.NoopLogger{},
+		StoreFn:  rs.store.Stats,
+		Version:  "test",
+	})
+
+	res := e.keysTopFn(rs, dash)(context.Background(), "top", "", 10, false)
+	assert.False(t, res.Cluster, "self-only merge is not a cluster listing on the wire")
+	assert.Empty(t, res.Peers)
+	assert.False(t, res.Partial)
+	require.Len(t, res.Entries, 2, "the local ring still serves")
+}

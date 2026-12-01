@@ -27,10 +27,11 @@ func (e *engine) statusFn(rs *runState, dash *dashboard.Handler) func(ctx contex
 		var merged observability.MetricsSummary
 		var peerResults []dashboard.PeerResult
 		var insights []admin.StatusInsight
-		if cluster {
+		switch {
+		case cluster:
 			merged, peerResults = dash.ClusterSnapshot(ctx)
 			insights = statusInsightsFrom(dash.ClusterInsights(ctx, merged, peerResults))
-		} else {
+		case dash != nil:
 			insights = statusInsightsFrom(dash.LocalInsightSnapshot(ctx))
 		}
 		report := admin.StatusReport{

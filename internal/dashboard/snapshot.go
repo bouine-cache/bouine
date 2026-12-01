@@ -33,13 +33,6 @@ func (h *Handler) LocalInsightSnapshot(ctx context.Context) []insights.Insight {
 	return ins
 }
 
-// ClusterInsightSnapshot evaluates the rules after one peer fan-out
-// (the dashboard insights-page data path).
-func (h *Handler) ClusterInsightSnapshot(ctx context.Context) []insights.Insight {
-	merged, peers := h.ClusterSnapshot(ctx)
-	return h.ClusterInsights(ctx, merged, peers)
-}
-
 // ClusterInsights evaluates the rules against an already-collected
 // cluster snapshot, so a caller that fanned out once (GET /v1/status
 // in its default cluster view) does not pay a second round-trip.

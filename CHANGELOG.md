@@ -22,9 +22,11 @@ the curated, human-readable summary.
     answer non-200 — 401 on a token-protected peer — and the caller falls
     back to local, marked `partial`); the forwarding is a no-op when the
     answering node is the owner, and `GET /v1/explain?url=...` exposes it
-    server-side while `node=1` serves the local document. Explain documents
-    name the node that produced them (`cluster.node`) and text output leads
-    with a `node:` attribution header.
+    server-side while `node=1` serves the local document. In eventual mode
+    there is no storage-affine owner, so the default there is the local
+    document, complete and node-attributed (never `partial`). Explain
+    documents name the node that produced them (`cluster.node`) and text
+    output leads with a `node:` attribution header.
   - `bouine keys top|recent` (default) merge every peer's URL ring from one
     `/v1/peer/metrics` fan-out (the per-peer payload now carries the
     stale/revalidated/bypass/lastSeen columns and cumulative store stats);
@@ -48,7 +50,11 @@ the curated, human-readable summary.
   for one release, so scripts using `status --cluster` keep working and
   now get the default cluster view. Same inversion for the #971 additions:
   `explain` and `keys top|recent` are cluster-targeted by default with
-  `--node` as the node-local opt-out.
+  `--node` as the node-local opt-out. Go SDK (pkg/bouineapi, Unstable):
+  `Client.Status`, `Client.Explain`, `Client.KeysTop`, and
+  `Client.KeysRecent` now take `node bool` (true = node-local) instead of
+  `cluster`/`peer bool` — the boolean polarity is inverted, so SDK
+  consumers passing `true` must flip the meaning.
 - **Migration note:** the CLI remotes/config file is renamed `remotes.yaml`
   → `config.yaml` (default `~/.config/bouine/config.yaml`, overridable with
   `--config-file` / `$BOUINE_CONFIG_FILE`; if `config.yaml` is absent but

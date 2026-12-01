@@ -219,7 +219,11 @@ func TestValidateEntries(t *testing.T) {
 	entries := []remoteEntry{{Name: "a", Server: "s"}, {Name: "b", Server: "s"}}
 	require.NoError(t, validateEntries(entries, nil))
 
-	err := validateEntries([]remoteEntry{{Name: " ", Server: "s"}}, nil)
+	err := validateEntries(nil, nil)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "no remotes selected")
+
+	err = validateEntries([]remoteEntry{{Name: " ", Server: "s"}}, nil)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "name must not be empty")
 
@@ -227,10 +231,28 @@ func TestValidateEntries(t *testing.T) {
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), `duplicate remote name "a"`)
 
+	err = validateEntries([]remoteEntry{{Name: "a", Server: ""}}, nil)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "has no server")
+
+	err = validateEntries([]remoteEntry{{Name: "a", Server: "https://x", Context: "ctx"}}, nil)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "not kube://")
+
 	pendings := []pendingTokenWrite{{name: "a", path: "/t/x.token", token: "t1"}, {name: "b", path: "/t/x.token", token: "t2"}}
 	err = validateEntries(entries, pendings)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "more than one remote")
+
+	// a pasted path colliding with another remote's existing token file
+	withFile := []remoteEntry{{Name: "a", Server: "s", TokenFile: "/t/x.token"}, {Name: "b", Server: "s"}}
+	err = validateEntries(withFile, []pendingTokenWrite{{name: "b", path: "/t/x.token", token: "t"}})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), `both "a" and "b"`)
+
+	// the pending's own entry pointing at the same path is fine
+	own := []remoteEntry{{Name: "a", Server: "s", TokenFile: "/t/x.token"}}
+	require.NoError(t, validateEntries(own, []pendingTokenWrite{{name: "a", path: "/t/x.token", token: "t"}}))
 }
 
 func TestNormalizeTokenPath(t *testing.T) {

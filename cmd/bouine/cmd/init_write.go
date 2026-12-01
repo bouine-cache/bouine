@@ -210,15 +210,30 @@ func fsyncDir(dir string) error {
 	return nil
 }
 
+// errTokenFileExists is returned by writeTokenFile when path already
+// exists and overwrite is false (issue #972: never truncate silently).
+var errTokenFileExists = errors.New("token file already exists")
+
 // writeTokenFile stores a bearer token at path with mode 0600 (the mode
-// loadRemotesFile requires). An existing file is truncated and re-chmodded.
-func writeTokenFile(path, token string) error {
+// loadRemotesFile requires). When overwrite is false an existing file is
+// left untouched and errTokenFileExists is returned; when true the file
+// is truncated and re-chmodded.
+func writeTokenFile(path, token string, overwrite bool) error {
 	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return fmt.Errorf("create token dir %s: %w", dir, err)
 	}
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600) //nolint:gosec // operator-configured token file path
+	flags := os.O_CREATE | os.O_WRONLY
+	if overwrite {
+		flags |= os.O_TRUNC
+	} else {
+		flags |= os.O_EXCL
+	}
+	f, err := os.OpenFile(path, flags, 0o600) //nolint:gosec // operator-configured token file path
 	if err != nil {
+		if errors.Is(err, os.ErrExist) {
+			return fmt.Errorf("%w: %s", errTokenFileExists, path)
+		}
 		return fmt.Errorf("create token file: %w", err)
 	}
 	if _, err := f.WriteString(token + "\n"); err != nil {

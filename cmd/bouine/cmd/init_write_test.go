@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"bytes"
 	"os"
 	"path/filepath"
 	"sync"
@@ -169,7 +170,7 @@ func TestUpsertRemoteEntryNullRemotesKey(t *testing.T) {
 
 func TestWriteTokenFile(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "sub", "prod.token")
-	require.NoError(t, writeTokenFile(path, "s3cret"))
+	require.NoError(t, writeTokenFile(path, "s3cret", false))
 	fi, err := os.Stat(path)
 	require.NoError(t, err)
 	assert.Equal(t, os.FileMode(0o600), fi.Mode().Perm())
@@ -178,10 +179,62 @@ func TestWriteTokenFile(t *testing.T) {
 	assert.Equal(t, "s3cret\n", string(data))
 
 	// rewriting keeps 0600
-	require.NoError(t, writeTokenFile(path, "rotated"))
+	require.NoError(t, writeTokenFile(path, "rotated", true))
 	fi, err = os.Stat(path)
 	require.NoError(t, err)
 	assert.Equal(t, os.FileMode(0o600), fi.Mode().Perm())
+}
+
+func TestWriteTokenFileNoOverwrite(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "prod.token")
+	require.NoError(t, writeTokenFile(path, "first", false))
+
+	// overwrite=false must never truncate an existing token file (issue #972)
+	err := writeTokenFile(path, "second", false)
+	require.ErrorIs(t, err, errTokenFileExists)
+	data, err := os.ReadFile(path)
+	require.NoError(t, err)
+	assert.Equal(t, "first\n", string(data))
+
+	require.NoError(t, writeTokenFile(path, "second", true))
+	data, err = os.ReadFile(path)
+	require.NoError(t, err)
+	assert.Equal(t, "second\n", string(data))
+	fi, err := os.Stat(path)
+	require.NoError(t, err)
+	assert.Equal(t, os.FileMode(0o600), fi.Mode().Perm())
+}
+
+func TestExpandHome(t *testing.T) {
+	home, err := os.UserHomeDir()
+	require.NoError(t, err)
+	assert.Equal(t, filepath.Join(home, "secrets", "prod.token"), expandHome("~/secrets/prod.token"))
+	assert.Equal(t, home, expandHome("~"))
+	assert.Equal(t, "/abs/path.token", expandHome("/abs/path.token"))
+	assert.Equal(t, "rel/path.token", expandHome("rel/path.token"))
+	assert.Equal(t, "$BOUINE_TOKENS/prod", expandHome("$BOUINE_TOKENS/prod"))
+}
+
+func TestWarnIfTokenFileUnusable(t *testing.T) {
+	dir := t.TempDir()
+	var buf bytes.Buffer
+
+	missing := filepath.Join(dir, "missing.token")
+	warnIfTokenFileUnusable(&buf, missing)
+	assert.Contains(t, buf.String(), "not readable yet")
+
+	buf.Reset()
+	loose := filepath.Join(dir, "loose.token")
+	require.NoError(t, os.WriteFile(loose, []byte("x"), 0o644))
+	warnIfTokenFileUnusable(&buf, loose)
+	assert.Contains(t, buf.String(), "0644")
+	assert.Contains(t, buf.String(), "0600")
+
+	buf.Reset()
+	tight := filepath.Join(dir, "tight.token")
+	require.NoError(t, os.WriteFile(tight, []byte("x"), 0o600))
+	warnIfTokenFileUnusable(&buf, tight)
+	assert.Empty(t, buf.String())
 }
 
 func TestValidateRemotes(t *testing.T) {

@@ -249,15 +249,16 @@ bouine config reload
 
 **Cache-key queries.** `bouine keys` answers cache questions without
 storage enumeration: `find` computes the key for a URL exactly the
-way the data plane does and reports the object's state on this node,
-and `top`/`recent` replay the URL ring's sampled non-HIT traffic —
-what the node is missing on lately:
+way the data plane does and reports the object's state on the
+answering node, and `top`/`recent` replay the URL ring's sampled
+non-HIT traffic — where misses concentrate:
 
 ```bash
-bouine keys find http://example.com/pages/p?x=1    # key + tier/size/TTL/ban state
+bouine keys find http://example.com/pages/p?x=1    # key + tier/size/TTL/ban state on this pod
 bouine keys find http://example.com/pages/p --peer # cluster: also ask the ring owner
-bouine keys top --limit 20                          # most-requested prefixes, result breakdown
+bouine keys top --limit 20                          # most-requested prefixes, cluster-merged by default
 bouine keys top --class miss                        # keep only prefixes with misses
+bouine keys top --node                              # the answering pod's ring only
 bouine keys recent                                  # latest-active prefixes
 ```
 
@@ -265,9 +266,10 @@ The listing is a request-traffic view, not a storage inventory: the
 ring samples non-HIT requests (`url_ring_sample_rate`), keeps the
 first three path segments per prefix, and holds at most 512
 prefixes. URL→key is deterministic; key→URL is impossible (the hash
-is irreversible), which is why there is no object listing. `find`
-and the listings are node-local — target named pods for per-node
-answers.
+is irreversible), which is why there is no object listing. `find` is
+node-local (`--peer` additionally asks the ring owner); `top`/`recent`
+merge every peer's ring by default so a load-balanced admin Service
+yields one cluster-wide listing — `--node` reads a single pod's ring.
 
 **Targeting a pod in Kubernetes.** The admin port is deliberately never
 exposed by a LoadBalancer (the admin Service is ClusterIP, and the image

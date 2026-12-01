@@ -115,8 +115,16 @@ func (e *engine) keysTopFn(rs *runState, dash *dashboard.Handler) func(ctx conte
 		var entries []observability.URLTopStat
 		switch {
 		case !node && dash != nil:
-			result.Cluster = true
 			entries = keysTopClusterEntries(ctx, dash, kind, class, limit, &result)
+			// A fan-out that covered only this node (standalone) merges
+			// to the local ring itself, so the cluster labels are
+			// dropped — same convention as status's cache_cluster.
+			if len(result.Peers) > 1 {
+				result.Cluster = true
+			} else {
+				result.Partial = false
+				result.Peers = nil
+			}
 		case kind == "recent":
 			entries = rs.rings.URL.RecentURLs(limit, class)
 		default:

@@ -806,7 +806,9 @@ and `--node` opts out to the answering pod only (#971): `explain` (default)
 forwards to the ring owner in strong mode over `GET /v1/peer/explain`, a
 new token-exempt peer route whose non-200 on older peers (401 when
 token-protected) falls back to local with `partial: true` (server-side
-`GET /v1/explain?url=...`, `node=1` for the local document);
+`GET /v1/explain?url=...`, `node=1` for the local document; in eventual
+mode there is no storage-affine owner, so the default is the local
+document, complete and node-attributed, never partial);
 `keys top|recent` (default) merge the per-peer URL rings from one
 `/v1/peer/metrics` round-trip; `status` (default) aggregates peer stats
 the same way and adds a `cache_cluster` section summing the cumulative

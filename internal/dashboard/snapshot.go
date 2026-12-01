@@ -10,8 +10,8 @@ import (
 // ClusterMetricsSnapshot performs one peer-metrics fan-out (the same
 // aggregator path as the dashboard pages) and returns the per-peer
 // results, including unreachable peers marked stale. It is the data
-// source for `bouine status --cluster` (issue #813): one round-trip
-// across every peer's /v1/peer/metrics.
+// source for the default `bouine status` cluster view (issue #813,
+// #971): one round-trip across every peer's /v1/peer/metrics.
 func (h *Handler) ClusterMetricsSnapshot(ctx context.Context) []PeerResult {
 	_, peers := h.agg.Collect(ctx)
 	return peers

@@ -56,27 +56,27 @@ func explainURL(_ context.Context, rawURL string, rs *runState) admin.ExplainRes
 	return result
 }
 
-// explainWithPeer implements GET /v1/explain?peer=1 (issue #971): the
-// owner-targeted read. In strong cluster mode only the ring owner
-// stores (non-owners forward fills via /v1/peer/put), so when this
-// node is not the owner the local document is necessarily partial and
-// the authoritative one is the owner's, fetched over the peer explain
-// RPC bounded by PeerFetchTimeout. When this node IS the owner, or the
-// cluster is disabled, --peer is a no-op. In eventual mode there is no
-// storage-affine owner, so the local document is served but marked
-// partial — the operator asked for an owner view that does not exist.
+// explainOwnerTargeted implements the default (cluster-view) read of
+// GET /v1/explain (issue #971): the owner-targeted document. In strong
+// cluster mode only the ring owner stores (non-owners forward fills
+// via /v1/peer/put), so when this node is not the owner the local
+// document is necessarily partial and the authoritative one is the
+// owner's, fetched over the peer explain RPC bounded by
+// PeerFetchTimeout. When this node IS the owner, or the cluster is
+// disabled, the local document is the answer. In eventual mode there
+// is no storage-affine owner — every node caches independently — so
+// the local document is the complete answer for the answering node
+// (the document names it in Cluster.Node) and is not marked partial.
 // An owner fetch failure (unreachable peer, or an older peer answering
 // 404 on the new RPC) likewise falls back to local with partial=true:
 // a peer outage never hides local state.
-func explainWithPeer(ctx context.Context, rawURL string, rs *runState) admin.ExplainResult {
+func explainOwnerTargeted(ctx context.Context, rawURL string, rs *runState) admin.ExplainResult {
 	local := func() admin.ExplainResult { return explainURL(ctx, rawURL, rs) }
 	if rs.clusterNode == nil || rs.peerFetcher == nil {
 		return local()
 	}
 	if rs.clusterNode.Mode() != config.ClusterModeStrong {
-		res := local()
-		res.Partial = true
-		return res
+		return local()
 	}
 	_, _, policy := routeForURL(rs, rawURL)
 	key := cache.BuildKeyFromURL(rawURL, policy)

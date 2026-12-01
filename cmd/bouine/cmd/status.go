@@ -16,12 +16,12 @@ import (
 )
 
 func newStatusCmd() *cobra.Command {
-	var cluster, watch bool
+	var node, watch bool
 	var interval time.Duration
 
 	c := &cobra.Command{
 		Use:   "status",
-		Short: "Node overview: cache, origins, cluster, insights",
+		Short: "Cluster overview: cache, origins, cluster, insights",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if interval <= 0 {
@@ -32,11 +32,11 @@ func newStatusCmd() *cobra.Command {
 			// and no partial frame is written.
 			ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt)
 			defer stop()
-			return runStatus(ctx, cmd, cluster, watch, interval)
+			return runStatus(ctx, cmd, node, watch, interval)
 		},
 	}
-	c.Flags().BoolVar(&cluster, "cluster", false,
-		"aggregate peer stats (one extra peer-metrics round-trip)")
+	c.Flags().BoolVar(&node, "node", false,
+		"report the answering node only; the default aggregates peer stats (one peer-metrics round-trip) so a load-balanced admin Service yields one cluster view (issue #971)")
 	c.Flags().BoolVar(&watch, "watch", false,
 		"keep rendering until interrupted")
 	c.Flags().DurationVar(&interval, "interval", 2*time.Second,
@@ -47,7 +47,7 @@ func newStatusCmd() *cobra.Command {
 // runStatus fetches one status document and renders it; --watch loops
 // on a ticker. Each frame is rendered whole (buffered) so an
 // interrupted frame never leaves partial output.
-func runStatus(ctx context.Context, cmd *cobra.Command, cluster, watch bool, interval time.Duration) error {
+func runStatus(ctx context.Context, cmd *cobra.Command, node, watch bool, interval time.Duration) error {
 	format, err := outputFormat(cmd)
 	if err != nil {
 		return err
@@ -59,16 +59,16 @@ func runStatus(ctx context.Context, cmd *cobra.Command, cluster, watch bool, int
 	// rendering so scripts never see escape sequences.
 	if format == formatText && statusIsTTY(os.Stdout.Fd()) {
 		if watch {
-			return runStatusTUI(ctx, client, cluster, interval)
+			return runStatusTUI(ctx, client, node, interval)
 		}
-		report, err := client.Status(ctx, cluster)
+		report, err := client.Status(ctx, node)
 		if err != nil {
 			return err
 		}
 		return renderInlineFrame(cmd.OutOrStdout(), report, inlineWidth())
 	}
 	render := func() error {
-		report, err := client.Status(ctx, cluster)
+		report, err := client.Status(ctx, node)
 		if err != nil {
 			return err
 		}

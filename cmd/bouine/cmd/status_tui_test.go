@@ -85,12 +85,12 @@ func TestRenderStatusFrame_WatchFooterAndDeltas(t *testing.T) {
 	cur.Cache.Misses = 40
 	cur.Cache.HitRatio = 0.867
 	frame := renderStatusFrame(tuiPaletteFor(io.Discard), &cur, &prev, frameMeta{
-		interval: 2 * time.Second, cluster: true, keys: true, width: 100,
+		interval: 2 * time.Second, node: true, keys: true, width: 100,
 	})
 	assert.Contains(t, frame, "100/s", "per-interval request rate")
 	assert.Contains(t, frame, "+6.7% drift", "hit-ratio drift between frames")
-	assert.Contains(t, frame, "cluster on", "cluster toggle state in header")
-	assert.Contains(t, frame, "q quit · r refresh · c cluster (on)", "key footer")
+	assert.Contains(t, frame, "node on", "node toggle state in header")
+	assert.Contains(t, frame, "q quit · r refresh · c node (on)", "key footer")
 }
 
 // TestRenderStatusFrame_InsightActionAlignment pins the aligned
@@ -181,12 +181,12 @@ func TestStatusTUI_QuitKeys(t *testing.T) {
 	}
 }
 
-func TestStatusTUI_ClusterToggleAndRefresh(t *testing.T) {
+func TestStatusTUI_NodeToggleAndRefresh(t *testing.T) {
 	t.Parallel()
 	model := newTestTUI(t)
 	_, cmd := model.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("c")})
-	require.NotNil(t, cmd, "c toggles cluster and refetches")
-	assert.True(t, model.cluster)
+	require.NotNil(t, cmd, "c toggles node-local mode and refetches")
+	assert.True(t, model.node)
 
 	fresh := newTestTUI(t)
 	_, cmd = fresh.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("r")})

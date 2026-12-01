@@ -21,33 +21,32 @@ import (
 const (
 	explainEaseSteps = 9
 	explainEaseFPS   = 30
-	flagExplainPeer  = "peer"
+	flagExplainNode  = "node"
 )
 
 func newExplainCmd() *cobra.Command {
 	c := &cobra.Command{
 		Use:   "explain <url>",
 		Short: "Explain the cache decision chain for one URL",
-		Long: "Recomputes the full cache decision chain for one URL against " +
-			"the node's stored view: key derivation, route, variant bucket, " +
-			"cacheability, freshness lifecycle, bans, and ring ownership. " +
-			"Read-only on the server. Text mode renders a decision tree with " +
-			"a freshness bar; --format json emits the raw document. " +
-			"With --peer (cluster mode, issue #971) the local answer is shown " +
-			"next to the ring owner's: when the answering node is not the " +
-			"owner it forwards to the owner over the peer channel; a no-op " +
-			"when the answering node is the owner, and marked partial when " +
-			"the owner could not be reached. The two requests are independent, " +
-			"so behind a load-balanced admin Service the local block is " +
-			"whichever pod answered that request; the owner block always comes " +
-			"from the ring owner.",
+		Long: "Recomputes the full cache decision chain for one URL: key " +
+			"derivation, route, variant bucket, cacheability, freshness " +
+			"lifecycle, bans, and ring ownership. Read-only on the server. " +
+			"Text mode renders a decision tree with a freshness bar and a " +
+			"node attribution header; --format json emits the raw document. " +
+			"The default answer is cluster-targeted (issue #971): in strong " +
+			"cluster mode a non-owner answering node forwards to the ring " +
+			"owner over the peer channel, so behind a load-balanced admin " +
+			"Service every pod returns the same owner's document; when the " +
+			"owner cannot be reached the local document is served marked " +
+			"partial. --node restricts the answer to the answering node " +
+			"itself.",
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			format, err := outputFormat(cmd)
 			if err != nil {
 				return err
 			}
-			peer, err := cmd.Flags().GetBool(flagExplainPeer)
+			node, err := cmd.Flags().GetBool(flagExplainNode)
 			if err != nil {
 				return err
 			}
@@ -56,29 +55,11 @@ func newExplainCmd() *cobra.Command {
 			ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt)
 			defer stop()
 			client := adminClient(cmd)
-			doc, err := client.Explain(ctx, args[0], false)
+			doc, err := client.Explain(ctx, args[0], node)
 			if err != nil {
 				return err
 			}
-			var owner *bouineapi.ExplainResult
-			if peer {
-				owner, err = client.Explain(ctx, args[0], true)
-				if err != nil {
-					return err
-				}
-			}
 			if format == formatJSON {
-				if peer {
-					out, err := json.MarshalIndent(struct {
-						Local *bouineapi.ExplainResult `json:"local"`
-						Owner *bouineapi.ExplainResult `json:"owner"`
-					}{Local: doc, Owner: owner}, "", "  ")
-					if err != nil {
-						return fmt.Errorf("marshal explain: %w", err)
-					}
-					_, err = fmt.Fprintln(cmd.OutOrStdout(), string(out))
-					return err
-				}
 				out, err := json.MarshalIndent(doc, "", "  ")
 				if err != nil {
 					return fmt.Errorf("marshal explain: %w", err)
@@ -86,48 +67,19 @@ func newExplainCmd() *cobra.Command {
 				_, err = fmt.Fprintln(cmd.OutOrStdout(), string(out))
 				return err
 			}
-			if peer {
-				return printExplain(cmd.OutOrStdout(), renderExplainPair(doc, owner))
-			}
 			return runExplainText(cmd.OutOrStdout(), doc, os.Stdout.Fd())
 		},
 	}
-	c.Flags().Bool(flagExplainPeer, false,
-		"also show the ring owner's answer (cluster mode): the answering node forwards to the owner when it is not the owner itself; no-op when it is")
+	c.Flags().Bool(flagExplainNode, false,
+		"answer from the answering node only; the default is the cluster view, which in strong cluster mode forwards to the ring owner so a load-balanced admin Service yields one deterministic document")
 	return c
 }
 
-// renderExplainPair renders the --peer augmenting view (issue #971):
-// the answering node's document, then the ring owner's document when
-// the owner answer came from a different node. When the answering
-// node is the owner, or the owner query fell back to the local
-// answer, a single block is printed and the fallback is marked. The
-// default (no --peer) rendering path is untouched and byte-identical.
-func renderExplainPair(local, owner *bouineapi.ExplainResult) string {
-	var b strings.Builder
-	if owner.Cluster.Node != "" && owner.Cluster.Node != local.Cluster.Node && !owner.Partial {
-		b.WriteString(explainNodeLine(local, false))
-		b.WriteString(renderExplainPlain(local))
-		b.WriteString("\n")
-		b.WriteString(explainNodeLine(owner, true))
-		b.WriteString(renderExplainPlain(owner))
-		return b.String()
-	}
-	b.WriteString(explainNodeLine(local, false))
-	if owner.Partial {
-		b.WriteString("  owner answer unavailable, showing local (partial)")
-		if owner.PeerError != "" {
-			b.WriteString(": " + owner.PeerError)
-		}
-		b.WriteString("\n")
-	}
-	b.WriteString(renderExplainPlain(local))
-	return b.String()
-}
-
-// explainNodeLine is the attribution header of a --peer block: the
-// answering node, the ring owner, and the owner-answer/partial marks.
-func explainNodeLine(doc *bouineapi.ExplainResult, ownerBlock bool) string {
+// explainNodeLine is the attribution header printed above the
+// document when it names the node that produced it (issue #971): the
+// answering/owner node, the ring owner, and the partial mark for a
+// fallback document.
+func explainNodeLine(doc *bouineapi.ExplainResult) string {
 	node := doc.Cluster.Node
 	if node == "" {
 		node = "unknown"
@@ -136,11 +88,11 @@ func explainNodeLine(doc *bouineapi.ExplainResult, ownerBlock bool) string {
 	if doc.Cluster.OwnerPeer != "" {
 		line += "  owner: " + doc.Cluster.OwnerPeer
 	}
-	if ownerBlock {
-		line += "  (owner answer)"
-	}
 	if doc.Partial {
 		line += "  PARTIAL"
+		if doc.PeerError != "" {
+			line += " (" + doc.PeerError + ")"
+		}
 	}
 	return line + "\n"
 }
@@ -150,9 +102,17 @@ func explainNodeLine(doc *bouineapi.ExplainResult, ownerBlock bool) string {
 // rendering everywhere else — pipes and scripts never see escape
 // sequences (issue #814; same routing probe as bouine status).
 func runExplainText(w interface{ Write([]byte) (int, error) }, doc *bouineapi.ExplainResult, fd uintptr) error {
+	// The document names the node that produced it (issue #971);
+	// behind a load-balanced admin Service that may be the ring
+	// owner, not the answering pod, so the header always prints when
+	// the name is known.
+	header := ""
+	if doc.Cluster.Node != "" {
+		header = explainNodeLine(doc)
+	}
 	out, isTTY := w.(*os.File)
 	if !isTTY || !statusIsTTY(fd) {
-		return printExplain(w, renderExplainPlain(doc))
+		return printExplain(w, header+renderExplainPlain(doc))
 	}
 	renderer := lipgloss.NewRenderer(out)
 	if meta, ok := newExplainBarMeta(doc); ok {
@@ -161,7 +121,7 @@ func runExplainText(w interface{ Write([]byte) (int, error) }, doc *bouineapi.Ex
 		_ = animateExplainBar(renderer, meta)
 	}
 	st := tuiExplainStylist(renderer, newTuiPalette(renderer))
-	return printExplain(w, renderExplain(doc, st))
+	return printExplain(w, header+renderExplain(doc, st))
 }
 
 // renderExplainPlain renders the byte-stable version: zero escape

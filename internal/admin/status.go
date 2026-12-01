@@ -18,10 +18,12 @@ type StatusReport struct {
 	Cluster  StatusCluster   `json:"cluster"`
 	Cache    StatusCache     `json:"cache"`
 	// CacheCluster is the cluster-aggregated cache section, present
-	// only when the report was requested with cluster=true (issue
-	// #971). It sums the cumulative store stats of every answering
-	// peer; Cache stays the node-local view. Never mixes in the
-	// ring-window counters — those are a different number.
+	// in the default cluster view (node=false, issue #971) when the
+	// fan-out covered more than this node — on a standalone node the
+	// aggregate would duplicate Cache. It sums the cumulative store
+	// stats of every answering peer; Cache stays the node-local view.
+	// Never mixes in the ring-window counters — those are a different
+	// number.
 	CacheCluster *StatusCacheCluster `json:"cache_cluster,omitempty"`
 }
 
@@ -108,10 +110,11 @@ type StatusTarget struct {
 	Healthy           bool   `json:"healthy"`
 }
 
-// StatusCluster is the cluster section. In node-local mode it lists
-// peers (identity only, no request counters; those need a peer
-// fan-out). With ?cluster=1 the request counters are filled from the
-// dashboard aggregator's one-round-trip peer-metrics collection.
+// StatusCluster is the cluster section. The default (cluster view)
+// fills the request counters from the dashboard aggregator's
+// one-round-trip peer-metrics collection; node-local mode (node=1)
+// lists peers (identity only, no request counters; those need a peer
+// fan-out).
 type StatusCluster struct {
 	Peers     []StatusPeer    `json:"peers,omitempty"`
 	PeerFetch StatusPeerFetch `json:"peer_fetch"`

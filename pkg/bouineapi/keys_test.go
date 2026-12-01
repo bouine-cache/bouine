@@ -100,19 +100,19 @@ func TestClient_KeysRecent(t *testing.T) {
 	assert.Empty(t, got.Entries)
 }
 
-func TestClient_KeysTopClusterParam(t *testing.T) {
+func TestClient_KeysTopNodeParam(t *testing.T) {
 	t.Parallel()
 	var path string
 	srv := fasthttptest.NewServer(t, func(ctx *fasthttp.RequestCtx) {
 		path = string(ctx.URI().Path()) + "?" + string(ctx.URI().QueryString())
-		writeJSON(ctx, KeysTopResult{Kind: "top", Limit: 5, Cluster: true, Partial: true,
-			Peers: []PeerCoverage{{Name: "bouine-0"}, {Name: "bouine-1", Stale: true}}, Entries: []KeysTopEntry{}})
+		writeJSON(ctx, KeysTopResult{Kind: "top", Limit: 5, Entries: []KeysTopEntry{}})
 	})
-	got, err := New("http://"+srv.Addr).KeysTop(context.Background(), 5, "", true)
+	_, err := New("http://"+srv.Addr).KeysTop(context.Background(), 5, "", true)
 	require.NoError(t, err)
-	assert.Equal(t, "/v1/keys/top?limit=5&cluster=1", path)
-	assert.True(t, got.Cluster)
-	assert.True(t, got.Partial)
-	require.Len(t, got.Peers, 2)
-	assert.True(t, got.Peers[1].Stale)
+	assert.Equal(t, "/v1/keys/top?limit=5&node=1", path,
+		"node=true travels as node=1 (node-local); the default sends no param (cluster view, issue #971)")
+
+	_, err = New("http://"+srv.Addr).KeysTop(context.Background(), 5, "", false)
+	require.NoError(t, err)
+	assert.Equal(t, "/v1/keys/top?limit=5", path)
 }

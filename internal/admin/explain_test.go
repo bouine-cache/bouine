@@ -47,7 +47,7 @@ const explainGoldenJSON = `{
   "stored": {"tier": "hot", "size_bytes": 131328, "variants_present": 1, "present": true}
 }`
 
-func explainServer(t *testing.T, fn func(ctx context.Context, rawURL string, peer bool) ExplainResult) *Server {
+func explainServer(t *testing.T, fn func(ctx context.Context, rawURL string, node bool) ExplainResult) *Server {
 	t.Helper()
 	return New(Config{
 		Token:     "secret",
@@ -168,21 +168,22 @@ func TestExplainWire_EncodesCanonicalGolden(t *testing.T) {
 	assert.Equal(t, full, roundTripped, "the golden decodes losslessly into the admin type")
 }
 
-// TestExplainEndpoint_PeerParamPassthrough pins the peer query
-// parameter (issue #971): peer=1 / peer=true reach ExplainFn as true,
-// absent or any other value as false.
-func TestExplainEndpoint_PeerParamPassthrough(t *testing.T) {
+// TestExplainEndpoint_NodeParamPassthrough pins the node query
+// parameter (issue #971): node=1 / node=true reach ExplainFn as true
+// (node-local document), absent or any other value as false (the
+// default cluster view).
+func TestExplainEndpoint_NodeParamPassthrough(t *testing.T) {
 	t.Parallel()
-	var gotPeer []bool
-	s := explainServer(t, func(_ context.Context, _ string, peer bool) ExplainResult {
-		gotPeer = append(gotPeer, peer)
+	var gotNode []bool
+	s := explainServer(t, func(_ context.Context, _ string, node bool) ExplainResult {
+		gotNode = append(gotNode, node)
 		return ExplainResult{URL: "u"}
 	})
-	for _, q := range []string{"", "&peer=1", "&peer=true", "&peer=0", "&peer=yes"} {
+	for _, q := range []string{"", "&node=1", "&node=true", "&node=0", "&node=yes"} {
 		status, _ := authedGet(t, s, "/v1/explain?url=u"+q)
 		require.Equal(t, fasthttp.StatusOK, status)
 	}
-	require.Equal(t, []bool{false, true, true, false, false}, gotPeer)
+	require.Equal(t, []bool{false, true, true, false, false}, gotNode)
 }
 
 // TestPeerExplainRoute pins the peer-side mounting (issue #971): the

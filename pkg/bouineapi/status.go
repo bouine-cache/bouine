@@ -17,7 +17,8 @@ type StatusReport struct {
 	Cluster  StatusCluster   `json:"cluster"`
 	Cache    StatusCache     `json:"cache"`
 	// CacheCluster is the cluster-aggregated cache section, present
-	// only with cluster=true (issue #971).
+	// in the default cluster view (node=false, issue #971) when more
+	// than one peer contributed.
 	CacheCluster *StatusCacheCluster `json:"cache_cluster,omitempty"`
 }
 
@@ -121,14 +122,15 @@ type StatusInsight struct {
 	Routes   []string `json:"routes,omitempty"`
 }
 
-// Status fetches the node-status overview (bouine status, issue
-// #813). cluster=true asks the node to aggregate peer stats with one
-// peer-metrics round-trip; the default is node-local.
-func (c *Client) Status(ctx context.Context, cluster bool) (*StatusReport, error) {
+// Status fetches the status overview (bouine status, issue #813).
+// The default (node=false, issue #971) asks the node to aggregate
+// peer stats with one peer-metrics round-trip, so a load-balanced
+// admin Service yields one cluster view; node=true is node-local.
+func (c *Client) Status(ctx context.Context, node bool) (*StatusReport, error) {
 	var out StatusReport
 	path := "/v1/status"
-	if cluster {
-		path += "?cluster=1"
+	if node {
+		path += "?node=1"
 	}
 	if err := c.get(ctx, path, &out); err != nil {
 		return nil, err

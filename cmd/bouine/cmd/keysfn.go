@@ -96,13 +96,14 @@ func (e *engine) keysFindFn(rs *runState) func(ctx context.Context, rawURL strin
 // ("recent"). The ring is a sampled request-traffic view — it records
 // non-HIT results over URL prefixes — not a storage inventory, which
 // is why the endpoint is named after the ring, not the store.
-// With cluster=true (issue #971) the listing is instead the merge of
+// The default (node=false, issue #971) is the merge of
 // every peer's ring from one peer-metrics fan-out through the
 // dashboard aggregator, so a load-balanced admin Service no longer
 // yields a silently partial traffic view; Peers/Partial report which
-// nodes answered and which were stale.
-func (e *engine) keysTopFn(rs *runState, dash *dashboard.Handler) func(ctx context.Context, kind, class string, limit int, cluster bool) admin.KeysTopResult {
-	return func(ctx context.Context, kind, class string, limit int, cluster bool) admin.KeysTopResult {
+// nodes answered and which were stale. node=true serves this node's
+// ring only (also the fallback when no dashboard handler is wired).
+func (e *engine) keysTopFn(rs *runState, dash *dashboard.Handler) func(ctx context.Context, kind, class string, limit int, node bool) admin.KeysTopResult {
+	return func(ctx context.Context, kind, class string, limit int, node bool) admin.KeysTopResult {
 		result := admin.KeysTopResult{
 			Kind:       kind,
 			Class:      class,
@@ -113,7 +114,7 @@ func (e *engine) keysTopFn(rs *runState, dash *dashboard.Handler) func(ctx conte
 		}
 		var entries []observability.URLTopStat
 		switch {
-		case cluster && dash != nil:
+		case !node && dash != nil:
 			result.Cluster = true
 			entries = keysTopClusterEntries(ctx, dash, kind, class, limit, &result)
 		case kind == "recent":
@@ -128,7 +129,7 @@ func (e *engine) keysTopFn(rs *runState, dash *dashboard.Handler) func(ctx conte
 
 // keysTopClusterEntries fans out to every peer's /v1/peer/metrics
 // (one round-trip through the dashboard aggregator, the same path
-// `status --cluster` uses), merges the per-peer URL stats, and sorts
+// the default `status` uses), merges the per-peer URL stats, and sorts
 // the merge with the local listing's ordering. The answering peer's
 // coverage is recorded on result; any stale or missing peer marks the
 // listing partial (issue #971 phase 3: never silently substitute

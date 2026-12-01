@@ -13,8 +13,8 @@ import (
 	"github.com/bouine-cache/bouine/pkg/api"
 )
 
-// TestStatusCacheCluster_SumsStoreStats pins the status --cluster
-// cache aggregate (issue #971): the section equals the sum of the
+// TestStatusCacheCluster_SumsStoreStats pins the status default
+// cluster cache aggregate (issue #971): the section equals the sum of the
 // per-peer cumulative store stats, with peer coverage, and the local
 // Cache section is untouched.
 func TestStatusCacheCluster_SumsStoreStats(t *testing.T) {
@@ -69,10 +69,11 @@ func TestStatusCacheCluster_PartialOnStaleOrMissingStore(t *testing.T) {
 	assert.Nil(t, e.statusCacheCluster(nil), "no fan-out result, no section")
 }
 
-// TestStatusFn_ClusterAttachesCacheCluster pins the wiring: with
-// cluster=true the report carries the aggregate beside the untouched
-// local cache; with cluster=false no cache_cluster section appears.
-func TestStatusFn_ClusterAttachesCacheCluster(t *testing.T) {
+// TestStatusFn_DefaultAttachesCacheCluster pins the wiring (issue
+// #971): the default (node=false) report carries the cluster aggregate
+// beside the untouched local cache; node=true has no cache_cluster
+// section.
+func TestStatusFn_DefaultAttachesCacheCluster(t *testing.T) {
 	t.Parallel()
 	e, rs := keysFixture(t)
 	rs.seq = shutdown.NewSequencer(observability.NoopLogger{})
@@ -83,12 +84,35 @@ func TestStatusFn_ClusterAttachesCacheCluster(t *testing.T) {
 	dash, cleanup := keysDashFixture(t, rs, peerSummary)
 	t.Cleanup(cleanup)
 
-	report := e.statusFn(rs, dash)(context.Background(), true)
+	report := e.statusFn(rs, dash)(context.Background(), false)
 	require.NotNil(t, report.CacheCluster)
 	assert.Equal(t, int64(22), report.CacheCluster.Hits, "peer store stats summed; local hits not mixed in")
 	assert.NotNil(t, report.Cache, "the local cache section is still present")
 	assert.NotZero(t, report.Cache.Hot.MaxBytes)
 
-	local := e.statusFn(rs, dash)(context.Background(), false)
-	assert.Nil(t, local.CacheCluster, "default mode has no cluster section")
+	local := e.statusFn(rs, dash)(context.Background(), true)
+	assert.Nil(t, local.CacheCluster, "node=true has no cluster section")
+}
+
+// TestStatusFn_StandaloneSkipsCacheCluster pins that on a single node
+// (fan-out covering only itself) the default report does not duplicate
+// the local cache section with a self-only aggregate (issue #971).
+func TestStatusFn_StandaloneSkipsCacheCluster(t *testing.T) {
+	t.Parallel()
+	e, rs := keysFixture(t)
+	rs.seq = shutdown.NewSequencer(observability.NoopLogger{})
+	// No peers beyond self: the aggregator collects only the self
+	// summary.
+	_, dash := dashboard.New(dashboard.Config{
+		Rings:    rs.rings,
+		PeersFn:  func() []api.PeerInfo { return []api.PeerInfo{{Name: "test-node", AdminAddr: "self:9000"}} },
+		SelfAddr: "self:9000",
+		Logger:   observability.NoopLogger{},
+		StoreFn:  rs.store.Stats,
+		Version:  "test",
+	})
+
+	report := e.statusFn(rs, dash)(context.Background(), false)
+	assert.Nil(t, report.CacheCluster, "a self-only fan-out must not duplicate the local cache section")
+	assert.NotNil(t, report.Cache)
 }

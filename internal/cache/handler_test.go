@@ -3220,6 +3220,52 @@ func TestRefreshFrom304_HeadersUpdatedForLazySerialization(t *testing.T) {
 	require.False(t, bytes.Contains(expected, []byte("X-Sensitive: secret")))
 }
 
+// TestRefreshFrom304_DerivedFieldsRecomputed pins that a 304 revalidation
+// recomputes the derived object fields from the MERGED headers, not just
+// the header map: SurrogateKeys (surrogate-key ban matching reads the
+// field, not the header), and the HasConnectionList/HasNoCacheFields strip
+// flags (the serve path consults them). Before the fix, a 304 carrying a
+// new Surrogate-Key updated the header line but left SurrogateKeys stale,
+// so a tag purge missed the refreshed object; a 304 adding
+// no-cache="X" left HasNoCacheFields false, so X leaked onto hits.
+func TestRefreshFrom304_DerivedFieldsRecomputed(t *testing.T) {
+	t.Parallel()
+	h := testHandler(t, origin200("body"))
+
+	stale := &api.Object{
+		Key:           BuildKeyFromURL("http://example.com/test", nil),
+		StatusCode:    200,
+		Header:        headerMap(header.CacheControl, "max-age=60", header.ContentType, "text/html", header.SurrogateKey, "old-tag"),
+		SurrogateKeys: []string{"old-tag"},
+		Body:          []byte("body"),
+		BodySize:      4,
+		StoredAt:      time.Now().Add(-time.Minute),
+		TTL:           time.Minute,
+		ETag:          `"v1"`,
+	}
+	stale.CacheControl = stale.Header.Get(header.CacheControl)
+
+	// 304 rotates the surrogate tag and adds a no-cache field list.
+	res := fetchResult{
+		StatusCode: 304,
+		Header: fromHeaderMap(headerMap(
+			header.CacheControl, `max-age=3600, no-cache="X-Sensitive"`,
+			header.ETag, `"v2"`,
+			header.SurrogateKey, "new-tag",
+		)),
+	}
+
+	refreshed := h.refreshFrom304(stale, res, requestInfoFromURL("GET", "http://example.com/test"), time.Now())
+
+	assert.Equal(t, []string{"new-tag"}, refreshed.SurrogateKeys,
+		"SurrogateKeys must be recomputed from the merged headers")
+	assert.True(t, refreshed.HasNoCacheFields,
+		"HasNoCacheFields must be set when the merged Cache-Control has no-cache fields")
+	assert.Equal(t, "text/html", refreshed.Header.Get(header.ContentType),
+		"Content-Type must survive the 304 (PR #969 fix)")
+	assert.False(t, refreshed.HasConnectionList)
+}
+
 // TestRefreshFrom304_SWROverrideReapplied pins the ADR-0072 guarantee on
 // the revalidation path: a 304 whose merged Cache-Control carries the
 // origin's (much wider) swr directive cannot revert the operator's

@@ -3439,6 +3439,17 @@ func (h *Handler) refreshFrom304(stale *api.Object, res fetchResult, ri RequestI
 	MergeHeaders304(refreshed, res.Header.ToMap())
 	// Recompute HasDate in case the 304 response added or changed Date.
 	refreshed.HasDate = refreshed.Header.Has(header.Date)
+	// Recompute the derived fields from the MERGED header map, the same
+	// way buildObject derives them from a full response. A 304 that
+	// carries Surrogate-Key/Cache-Tag must update the stored labels, and
+	// one that adds or drops Connection / no-cache fields must update
+	// the serve-path strip flags — otherwise the object keeps stale
+	// labels (a surrogate-key purge would miss the refreshed object) or
+	// stale flags (a no-cache field added by the 304 would leak onto
+	// hits), both silently wrong until the next full fill.
+	refreshed.SurrogateKeys = parseSurrogateKeys(refreshed.Header)
+	refreshed.HasConnectionList = refreshed.Header.Get(header.Connection) != ""
+	refreshed.HasNoCacheFields = ParseCacheControl(refreshed.Header.GetAll(header.CacheControl)).NoCacheFields != ""
 	// effectiveVary keeps the stored VaryValue carrying the route's
 	// include_headers union across revalidation: a 304 that drops Vary
 	// (or is served by an origin that never sent it) must not collapse

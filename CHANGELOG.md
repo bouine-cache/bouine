@@ -18,8 +18,9 @@ the curated, human-readable summary.
   - `bouine explain <url> --peer` shows the answering node's document next to
     the ring owner's: in strong cluster mode a non-owner answering node
     forwards to the owner over the new token-exempt peer RPC
-    `GET /v1/peer/explain?url=...` (older peers answer 404 and the caller
-    falls back to local, marked `partial`); `--peer` is a no-op when the
+    `GET /v1/peer/explain?url=...` (older peers answer non-200 — 401 on a
+    token-protected peer — and the caller falls back to local, marked
+    `partial`); `--peer` is a no-op when the
     answering node is the owner, and `GET /v1/explain?url=...&peer=1`
     exposes the same forwarding server-side. Explain documents now name the
     answering node (`cluster.node`).

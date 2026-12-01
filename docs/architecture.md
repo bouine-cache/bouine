@@ -804,7 +804,8 @@ pod is arbitrary, so read-only subcommands are node-dependent by default
 and get explicit cross-node modes (#971): `--peer` is owner-targeted and
 augments the local answer (`explain --peer` forwards to the ring owner in
 strong mode over `GET /v1/peer/explain`, a new token-exempt peer route
-whose 404 on older peers falls back to local with `partial: true`);
+whose non-200 on older peers (401 when token-protected) falls back to
+local with `partial: true`);
 `--cluster` fans out to all peers and aggregates (`keys top|recent
 --cluster` merges the per-peer URL rings from one `/v1/peer/metrics`
 round-trip; `status --cluster` adds a `cache_cluster` section summing the

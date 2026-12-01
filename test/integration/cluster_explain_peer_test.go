@@ -12,6 +12,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/bouine-cache/bouine/pkg/bouineapi"
+	"github.com/bouine-cache/bouine/test/integration/driver"
 )
 
 // Strong mode: `GET /v1/explain?peer=1` is deterministic regardless of
@@ -22,12 +23,13 @@ func TestStrong_ExplainPeerOwnerTargeted(t *testing.T) {
 	s := sharedCluster(t, "strong")
 
 	path := "/hit?x=strong-explain-peer"
-	rawURL := "http://" + s.OriginHost() + path
-	// Prime the cache via node 0: the object is stored on the ring owner.
-	resp := s.Get(t, 0, path)
+	// Prime with the cross-node host so the explained URL derives the
+	// same cache key (the default key policy is host-ful).
+	rawURL := "http://" + driver.CrossNodeHost + path
+	resp := s.GetWithHost(t, 0, path, driver.CrossNodeHost)
 	require.Equal(t, "MISS", resp.Header.Get("X-Cache"))
 	time.Sleep(200 * time.Millisecond)
-	resp = s.Get(t, 0, path)
+	resp = s.GetWithHost(t, 0, path, driver.CrossNodeHost)
 	require.Equal(t, "HIT", resp.Header.Get("X-Cache"))
 
 	q := url.QueryEscape(rawURL)
@@ -71,15 +73,15 @@ func TestStrong_ExplainPeerOwnerTargeted(t *testing.T) {
 func TestStrong_ExplainPeerPostBan(t *testing.T) {
 	s := sharedCluster(t, "strong")
 
-	path := "/hit?x=strong-explain-peer-ban"
-	rawURL := "http://" + s.OriginHost() + path
-	resp := s.Get(t, 0, path)
+	path := "/explainban?x=strong-explain-peer-ban"
+	rawURL := "http://" + driver.CrossNodeHost + path
+	resp := s.GetWithHost(t, 0, path, driver.CrossNodeHost)
 	require.Equal(t, "MISS", resp.Header.Get("X-Cache"))
 	time.Sleep(200 * time.Millisecond)
 
 	// Ban the path via the admin API on node 0; the ban fans out to
 	// every peer (HTTP in strong mode, gossip as backstop).
-	s.Ban(t, 0, ".*", "^"+path)
+	s.Ban(t, 0, ".*", "^/explainban$")
 	time.Sleep(500 * time.Millisecond)
 
 	q := url.QueryEscape(rawURL)

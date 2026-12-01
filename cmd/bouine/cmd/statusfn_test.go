@@ -61,7 +61,7 @@ func TestStatusCacheCluster_PartialOnStaleOrMissingStore(t *testing.T) {
 	agg := e.statusCacheCluster(peers)
 	require.NotNil(t, agg)
 	assert.True(t, agg.Partial)
-	assert.Equal(t, int64(10), agg.Hits, "only the live local peer contributed; stale/old peers are not silently summed")
+	assert.Equal(t, int64(32), agg.Hits, "the stale peer's last-known summary is summed but marked partial; the old peer has no store stats to sum")
 	require.Len(t, agg.Peers, 3)
 	assert.True(t, agg.Peers[1].Stale)
 	assert.False(t, agg.Peers[2].Stale)

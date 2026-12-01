@@ -197,8 +197,6 @@ func TestPeerExplainRoute(t *testing.T) {
 		ctx.Response.Header.SetContentType("application/json")
 		_ = json.NewEncoder(ctx).Encode(ExplainResult{URL: "https://example.com/p", Verdict: "hit", Cluster: ExplainCluster{Node: "bouine-1", Local: true}})
 	}
-	ctx := testCtx("GET", "/v1/explain?url=https%3A%2F%2Fexample.com%2Fp")
-	_ = ctx
 	peerCtx := testCtx("GET", "/v1/peer/explain?url=https%3A%2F%2Fexample.com%2Fp")
 	s.Handler()(peerCtx)
 	require.Equal(t, fasthttp.StatusOK, peerCtx.Response.StatusCode(), "body: %s", peerCtx.Response.Body())
@@ -209,7 +207,7 @@ func TestPeerExplainRoute(t *testing.T) {
 
 	// Unwired: 404, never a 500.
 	bare := explainServer(t, func(context.Context, string, bool) ExplainResult { return ExplainResult{} })
-	ctx = testCtx("GET", "/v1/peer/explain?url=u")
+	ctx := testCtx("GET", "/v1/peer/explain?url=u")
 	bare.Handler()(ctx)
 	assert.Equal(t, fasthttp.StatusNotFound, ctx.Response.StatusCode())
 }

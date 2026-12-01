@@ -35,6 +35,7 @@ func explainURL(_ context.Context, rawURL string, rs *runState) admin.ExplainRes
 	key := cache.BuildKeyFromURL(rawURL, policy)
 	result.Key.Hex = key.Hex()
 	result.Key.Derivation = keyDerivation(rawURL, policy)
+	result.Cluster = explainCluster(rs, key)
 	if key.IsZero() {
 		// cachecheck's contract: a zero key means the route does not
 		// cache, so there is no chain to explain.
@@ -51,7 +52,6 @@ func explainURL(_ context.Context, rawURL string, rs *runState) admin.ExplainRes
 	result.Stored.VariantsPresent = len(result.Variant.StoredVariants)
 	result.Cacheable = explainCacheability(h, st, present, nominal)
 	result.Bans = explainBans(rs, rawURL, key, st, present)
-	result.Cluster = explainCluster(rs, key)
 	explainVerdict(&result, st, present, banned, now)
 	return result
 }

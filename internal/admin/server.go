@@ -87,7 +87,7 @@ type Config struct {
 	// the explain-query channel (issue #971), answering another node's
 	// owner-targeted explain request with this node's full explain
 	// document. nil leaves the route unmounted (older peers answer
-	// 404, which callers treat as "fall back to local").
+	// non-200, which callers treat as "fall back to local").
 	PeerExplainHandler fasthttp.RequestHandler
 	DrainFn            func()
 	RefreshFn          func(key api.Key) error
@@ -728,14 +728,17 @@ func (s *Server) readyz(ctx *fasthttp.RequestCtx) {
 }
 
 func (s *Server) version(ctx *fasthttp.RequestCtx) {
-	writeJSON(ctx, fasthttp.StatusOK, map[string]string{
+	out := map[string]string{
 		"version": buildinfo.Version,
 		"commit":  buildinfo.Commit,
 		"date":    buildinfo.Date,
-		// Node names the answering pod (issue #971); empty when the
-		// server was built without a node name (minimal admin).
-		"node": s.cfg.NodeName,
-	})
+	}
+	// Node names the answering pod (issue #971); omitted when the
+	// server was built without a node name (minimal boot server).
+	if s.cfg.NodeName != "" {
+		out["node"] = s.cfg.NodeName
+	}
+	writeJSON(ctx, fasthttp.StatusOK, out)
 }
 
 func (s *Server) drain(ctx *fasthttp.RequestCtx) {

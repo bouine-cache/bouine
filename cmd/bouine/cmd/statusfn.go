@@ -80,12 +80,13 @@ func (e *engine) statusCache(rs *runState) admin.StatusCache {
 
 // statusCacheCluster builds the cluster-aggregated cache section
 // (issue #971): the sum of the cumulative store stats (entries/bytes
-// per tier, hits/misses/evictions since boot) across every peer that
-// answered the fan-out. The local Cache section is untouched — it
-// stays the node-local view — and the ring-window counters are a
-// different number, never mixed in here. A peer that was unreachable
-// or too old to report store stats marks the section partial instead
-// of being silently skipped.
+// per tier, hits/misses/evictions since boot) across every peer's
+// summary, including last-known summaries of peers that did not answer
+// live (same semantics as the keys --cluster merge). The local Cache
+// section is untouched — it stays the node-local view — and the
+// ring-window counters are a different number, never mixed in here.
+// A peer that was unreachable or too old to report store stats marks
+// the section partial instead of being silently dropped.
 func (e *engine) statusCacheCluster(peers []dashboard.PeerResult) *admin.StatusCacheCluster {
 	if len(peers) == 0 {
 		return nil
@@ -94,8 +95,13 @@ func (e *engine) statusCacheCluster(peers []dashboard.PeerResult) *admin.StatusC
 	for _, pr := range peers {
 		agg.Peers = append(agg.Peers, admin.PeerCoverage{Name: pr.NodeName, Stale: pr.Stale})
 		if pr.Stale || pr.Err != nil || pr.Summary.Store == nil {
+			// Stale peers still contribute their last-known summary
+			// (when it carries store stats); the section is marked
+			// partial so the staleness is never silent.
 			agg.Partial = true
-			continue
+			if pr.Summary.Store == nil {
+				continue
+			}
 		}
 		st := pr.Summary.Store
 		agg.Hits += st.Hits

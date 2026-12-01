@@ -465,10 +465,11 @@ func TestExplainWithPeer_OwnerUnreachableFallsBackPartial(t *testing.T) {
 	assert.Equal(t, "not-stored", res.Reason)
 }
 
-// TestExplainWithPeer_OlderPeer404FallsBackPartial pins the
+// TestExplainWithPeer_OldPeerNon200FallsBackPartial pins the
 // rolling-upgrade path: an old peer without /v1/peer/explain answers
-// 404 and the caller falls back to local, partial.
-func TestExplainWithPeer_OlderPeer404FallsBackPartial(t *testing.T) {
+// non-200 (401 on a token-protected peer, 404 when unauthenticated)
+// and the caller falls back to local, partial.
+func TestExplainWithPeer_OldPeerNon200FallsBackPartial(t *testing.T) {
 	t.Parallel()
 	srv := fasthttptest.NewServer(t, func(ctx *fasthttp.RequestCtx) {
 		ctx.SetStatusCode(fasthttp.StatusNotFound)
@@ -480,7 +481,7 @@ func TestExplainWithPeer_OlderPeer404FallsBackPartial(t *testing.T) {
 
 	res := explainWithPeer(context.Background(), rawURL, rs)
 	assert.True(t, res.Partial)
-	assert.Contains(t, res.PeerError, "404")
+	assert.Contains(t, res.PeerError, "status 404")
 	assert.Equal(t, "bouine-0", res.Cluster.Node)
 }
 

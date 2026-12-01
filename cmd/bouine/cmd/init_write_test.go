@@ -264,7 +264,11 @@ func TestNormalizeTokenPath(t *testing.T) {
 	assert.Equal(t, "/run/secrets/prod.token", normalizeTokenPath("  $BOUINE_TOKENS/prod.token "))
 	assert.Equal(t, filepath.Join(home, "t.token"), normalizeTokenPath("~/t.token"))
 	assert.Equal(t, "/abs/t.token", normalizeTokenPath("/abs/t.token"))
-	assert.Equal(t, "rel/t.token", normalizeTokenPath("rel/t.token"))
+	// relative paths are absolutized: the stored path must resolve from
+	// any cwd at use time, not just the init cwd
+	cwd, err := os.Getwd()
+	require.NoError(t, err)
+	assert.Equal(t, filepath.Join(cwd, "rel", "t.token"), normalizeTokenPath("rel/t.token"))
 }
 
 func TestWarnIfTokenFileUnusable(t *testing.T) {

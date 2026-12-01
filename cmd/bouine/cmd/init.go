@@ -354,6 +354,9 @@ func (r *initRunner) writePendingTokenFiles(pendings []pendingTokenWrite) error 
 		overwrite[p.path] = true
 	}
 	for _, p := range pendings {
+		if err := r.ctx.Err(); err != nil {
+			return err
+		}
 		var err error
 		if overwrite[p.path] {
 			err = overwriteTokenFile(p.path, p.token)
@@ -746,7 +749,13 @@ func (r *initRunner) promptEntry(cand initCandidate) (remoteEntry, *pendingToken
 	case "env":
 		envName := defaultTokenEnv(name)
 		err := huh.NewForm(huh.NewGroup(
-			huh.NewInput().Title("env var holding the token").Value(&envName),
+			huh.NewInput().Title("env var holding the token").Value(&envName).
+				Validate(func(s string) error {
+					if strings.TrimSpace(s) == "" {
+						return errors.New("env var name must not be empty")
+					}
+					return nil
+				}),
 		)).WithProgramOptions(tea.WithContext(r.ctx)).Run()
 		if err != nil {
 			return remoteEntry{}, nil, err
@@ -833,8 +842,14 @@ func expandHome(path string) string {
 // passed to the token-file writer and the string stored in the remotes
 // file are identical: resolveToken runs os.ExpandEnv on the stored value
 // at use time, so env vars (and a leading ~) must be expanded up front.
+// The result is absolutized because resolveToken resolves the stored path
+// against the cwd of whatever command runs later, not the init cwd.
 func normalizeTokenPath(path string) string {
-	return expandHome(os.ExpandEnv(strings.TrimSpace(path)))
+	path = expandHome(os.ExpandEnv(strings.TrimSpace(path)))
+	if abs, err := filepath.Abs(path); err == nil {
+		return abs
+	}
+	return path
 }
 
 // confirmWrite asks before touching the remotes file (interactive only).

@@ -37,7 +37,10 @@ func newExplainCmd() *cobra.Command {
 			"next to the ring owner's: when the answering node is not the " +
 			"owner it forwards to the owner over the peer channel; a no-op " +
 			"when the answering node is the owner, and marked partial when " +
-			"the owner could not be reached.",
+			"the owner could not be reached. The two requests are independent, " +
+			"so behind a load-balanced admin Service the local block is " +
+			"whichever pod answered that request; the owner block always comes " +
+			"from the ring owner.",
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			format, err := outputFormat(cmd)

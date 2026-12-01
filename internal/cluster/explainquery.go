@@ -25,14 +25,18 @@ const (
 	// PeerExplainPath is mounted on each peer's admin server. Token
 	// is not required: like every /v1/peer/* route the traffic is
 	// intra-cluster and the admin port is network-isolated in
-	// production (see AGENTS.md §6). The path is new, so an older
-	// peer answers 404 and the caller falls back to the local answer
-	// with partial=true — wire-safe against rolling upgrades.
+	// production (see AGENTS.md §6). The path is new, so an older peer
+	// answers non-200 (401 on a token-protected peer before routing,
+	// 404 when the token is empty) and the caller falls back to the
+	// local answer with partial=true — wire-safe against rolling
+	// upgrades.
 	PeerExplainPath = "/v1/peer/explain"
-	// maxExplainQueryBytes caps the peer explain response. The
-	// document is small for typical objects (the stored-variant list
-	// is the only growable field), so 256 KiB leaves generous
-	// headroom while keeping a corrupt peer from pinning memory.
+	// maxExplainQueryBytes caps the peer explain response we accept
+	// and hand to the decoder. The document is small for typical
+	// objects (the stored-variant list is the only growable field),
+	// so 256 KiB leaves generous headroom; the transport read itself
+	// is bounded by the shared pipeline client's ReadTimeout, this
+	// cap is the accept/reject line after it.
 	maxExplainQueryBytes = 256 << 10
 )
 

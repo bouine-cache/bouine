@@ -54,12 +54,17 @@ func newVersionCmd() *cobra.Command {
 					}
 					// Per-peer daemon versions from the gossiped peer
 					// list (issue #971): a rolling upgrade shows up as
-					// a mismatch and is warned about, never hidden.
+					// a mismatch and is warned about, never hidden. A
+					// peers failure is not fatal: a standalone daemon
+					// answers 503 and a boot-phase minimal admin 404 on
+					// /v1/cluster/peers, and the daemon line above is
+					// already printed.
 					peers, err := client.Peers(cmd.Context())
 					if err != nil {
-						return fmt.Errorf("remote %q: peers: %w", r.Name, err)
-					}
-					if err := printPeerVersions(out, ver.Version, peers); err != nil {
+						if _, werr := fmt.Fprintf(out, "  peers: unavailable (%v)\n", err); werr != nil {
+							return werr
+						}
+					} else if err := printPeerVersions(out, ver.Version, peers); err != nil {
 						return err
 					}
 				}

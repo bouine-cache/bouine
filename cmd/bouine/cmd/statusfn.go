@@ -15,9 +15,9 @@ import (
 // statusFn builds the GET /v1/status document (issue #813) for the
 // admin server. Default mode is node-local: no peer fan-out, so a
 // node's status never depends on peer reachability. cluster=true
-// performs one peer-metrics round-trip through the dashboard
-// aggregator and fills the per-peer request counters, the cluster
-// insight evaluation, and the aggregated cache section (issue #971).
+// fans out through the dashboard aggregator's peer-metrics collection
+// and fills the per-peer request counters, the cluster insight
+// evaluation, and the aggregated cache section (issue #971).
 func (e *engine) statusFn(rs *runState, dash *dashboard.Handler) func(ctx context.Context, cluster bool) admin.StatusReport {
 	return func(ctx context.Context, cluster bool) admin.StatusReport {
 		var peerResults []dashboard.PeerResult

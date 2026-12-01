@@ -16,6 +16,8 @@ import "time"
 //
 // Unstable: the admin-surface epic (#812..#817) may still adjust
 // sections additively.
+//
+//nolint:govet // fieldalignment: field order mirrors the wire JSON order
 type ExplainResult struct {
 	URL         string              `json:"url"`
 	Verdict     string              `json:"verdict"`
@@ -29,6 +31,17 @@ type ExplainResult struct {
 	Bans        []ExplainBan        `json:"bans"`
 	Cluster     ExplainCluster      `json:"cluster"`
 	Stored      ExplainStored       `json:"stored"`
+	// Partial marks a document that was requested owner-targeted
+	// (peer=true) but could not be answered from the owner: the
+	// document is this node's local view, not the authoritative one
+	// (cluster mode eventual, or the owner unreachable / too old to
+	// serve the peer explain RPC). Default (peer=false) is never
+	// partial. Issue #971.
+	Partial bool `json:"partial,omitempty"`
+	// PeerError carries the owner-query failure when Partial is set;
+	// the local document is still served — a peer outage must not
+	// hide local state.
+	PeerError string `json:"peer_error,omitempty"`
 }
 
 // ExplainKey is the cache key the data plane computes for this URL
@@ -126,8 +139,15 @@ type ExplainBan struct {
 	ExpiresAt    string `json:"expires_at,omitempty"`
 }
 
-// ExplainCluster reports which peer owns the key on the ring.
+// ExplainCluster reports which peer owns the key on the ring and
+// which node produced this document (issue #971: behind a
+// load-balanced admin Service the answering pod is arbitrary, so the
+// document must name it).
 type ExplainCluster struct {
+	// Node is the answering node's name. On a forwarded (peer=true)
+	// answer this is the owner, because the owner produced the
+	// document.
+	Node      string `json:"node,omitempty"`
 	OwnerPeer string `json:"owner_peer,omitempty"`
 	Local     bool   `json:"local"`
 }

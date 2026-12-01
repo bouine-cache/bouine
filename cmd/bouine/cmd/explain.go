@@ -21,20 +21,30 @@ import (
 const (
 	explainEaseSteps = 9
 	explainEaseFPS   = 30
+	flagExplainPeer  = "peer"
 )
 
 func newExplainCmd() *cobra.Command {
-	return &cobra.Command{
+	c := &cobra.Command{
 		Use:   "explain <url>",
 		Short: "Explain the cache decision chain for one URL",
 		Long: "Recomputes the full cache decision chain for one URL against " +
 			"the node's stored view: key derivation, route, variant bucket, " +
 			"cacheability, freshness lifecycle, bans, and ring ownership. " +
 			"Read-only on the server. Text mode renders a decision tree with " +
-			"a freshness bar; --format json emits the raw document.",
+			"a freshness bar; --format json emits the raw document. " +
+			"With --peer (cluster mode, issue #971) the local answer is shown " +
+			"next to the ring owner's: when the answering node is not the " +
+			"owner it forwards to the owner over the peer channel; a no-op " +
+			"when the answering node is the owner, and marked partial when " +
+			"the owner could not be reached.",
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			format, err := outputFormat(cmd)
+			if err != nil {
+				return err
+			}
+			peer, err := cmd.Flags().GetBool(flagExplainPeer)
 			if err != nil {
 				return err
 			}
@@ -43,11 +53,29 @@ func newExplainCmd() *cobra.Command {
 			ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt)
 			defer stop()
 			client := adminClient(cmd)
-			doc, err := client.Explain(ctx, args[0])
+			doc, err := client.Explain(ctx, args[0], false)
 			if err != nil {
 				return err
 			}
+			var owner *bouineapi.ExplainResult
+			if peer {
+				owner, err = client.Explain(ctx, args[0], true)
+				if err != nil {
+					return err
+				}
+			}
 			if format == formatJSON {
+				if peer {
+					out, err := json.MarshalIndent(struct {
+						Local *bouineapi.ExplainResult `json:"local"`
+						Owner *bouineapi.ExplainResult `json:"owner"`
+					}{Local: doc, Owner: owner}, "", "  ")
+					if err != nil {
+						return fmt.Errorf("marshal explain: %w", err)
+					}
+					_, err = fmt.Fprintln(cmd.OutOrStdout(), string(out))
+					return err
+				}
 				out, err := json.MarshalIndent(doc, "", "  ")
 				if err != nil {
 					return fmt.Errorf("marshal explain: %w", err)
@@ -55,9 +83,63 @@ func newExplainCmd() *cobra.Command {
 				_, err = fmt.Fprintln(cmd.OutOrStdout(), string(out))
 				return err
 			}
+			if peer {
+				return printExplain(cmd.OutOrStdout(), renderExplainPair(doc, owner))
+			}
 			return runExplainText(cmd.OutOrStdout(), doc, os.Stdout.Fd())
 		},
 	}
+	c.Flags().Bool(flagExplainPeer, false,
+		"also show the ring owner's answer (cluster mode): the answering node forwards to the owner when it is not the owner itself; no-op when it is")
+	return c
+}
+
+// renderExplainPair renders the --peer augmenting view (issue #971):
+// the answering node's document, then the ring owner's document when
+// the owner answer came from a different node. When the answering
+// node is the owner, or the owner query fell back to the local
+// answer, a single block is printed and the fallback is marked. The
+// default (no --peer) rendering path is untouched and byte-identical.
+func renderExplainPair(local, owner *bouineapi.ExplainResult) string {
+	var b strings.Builder
+	if owner.Cluster.Node != "" && owner.Cluster.Node != local.Cluster.Node && !owner.Partial {
+		b.WriteString(explainNodeLine(local, false))
+		b.WriteString(renderExplainPlain(local))
+		b.WriteString("\n")
+		b.WriteString(explainNodeLine(owner, true))
+		b.WriteString(renderExplainPlain(owner))
+		return b.String()
+	}
+	b.WriteString(explainNodeLine(local, false))
+	if owner.Partial {
+		b.WriteString("  owner answer unavailable, showing local (partial)")
+		if owner.PeerError != "" {
+			b.WriteString(": " + owner.PeerError)
+		}
+		b.WriteString("\n")
+	}
+	b.WriteString(renderExplainPlain(local))
+	return b.String()
+}
+
+// explainNodeLine is the attribution header of a --peer block: the
+// answering node, the ring owner, and the owner-answer/partial marks.
+func explainNodeLine(doc *bouineapi.ExplainResult, ownerBlock bool) string {
+	node := doc.Cluster.Node
+	if node == "" {
+		node = "unknown"
+	}
+	line := "node: " + node
+	if doc.Cluster.OwnerPeer != "" {
+		line += "  owner: " + doc.Cluster.OwnerPeer
+	}
+	if ownerBlock {
+		line += "  (owner answer)"
+	}
+	if doc.Partial {
+		line += "  PARTIAL"
+	}
+	return line + "\n"
 }
 
 // runExplainText renders the document: the styled TTY frame (with

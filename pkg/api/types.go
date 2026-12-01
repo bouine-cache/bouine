@@ -86,6 +86,10 @@ type VersionInfo struct {
 	Version string `json:"version"`
 	Commit  string `json:"commit"`
 	Date    string `json:"date"`
+	// Node is the answering node's name (issue #971): behind a
+	// load-balanced admin Service the answering pod is arbitrary, so
+	// the response names it. Empty on older daemons.
+	Node string `json:"node,omitempty"`
 }
 
 // HealthStatus is the JSON shape returned by /healthz and /readyz.

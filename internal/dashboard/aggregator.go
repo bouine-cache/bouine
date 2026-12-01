@@ -20,23 +20,30 @@ import (
 // Aggregator fetches metrics from all cluster peers and merges them.
 // It caches the last successful summary per peer so that stale entries
 // still contribute data when a peer is temporarily unreachable.
+//
+//nolint:govet // fieldalignment: cold admin-path struct, not on any request path
 type Aggregator struct {
 	logger    observability.Logger
 	rings     *observability.Rings
 	peersFn   func() []api.PeerInfo
 	client    *transport.Client
 	lastKnown map[string]observability.MetricsSummary // peer name → last successful summary
-	selfAddr  string
-	timeout   time.Duration
-	mu        sync.Mutex
+	// statsFn supplies the local node's cumulative store stats for the
+	// self summary (issue #971: the cluster cache aggregate sums them).
+	// nil (tests) leaves Store unset.
+	statsFn  func() api.Stats
+	timeout  time.Duration
+	mu       sync.Mutex
+	selfAddr string
 }
 
 // NewAggregator creates an Aggregator.
-func NewAggregator(rings *observability.Rings, peersFn func() []api.PeerInfo, selfAddr string, logger observability.Logger) *Aggregator {
+func NewAggregator(rings *observability.Rings, peersFn func() []api.PeerInfo, selfAddr string, logger observability.Logger, statsFn func() api.Stats) *Aggregator {
 	return &Aggregator{
 		rings:     rings,
 		peersFn:   peersFn,
 		selfAddr:  selfAddr,
+		statsFn:   statsFn,
 		timeout:   200 * time.Millisecond,
 		logger:    logger,
 		client:    transport.NewClient(nil),
@@ -73,7 +80,7 @@ func (a *Aggregator) Collect(ctx context.Context) (observability.MetricsSummary,
 	total := nonSelf + 1
 
 	ch := make(chan fetchResult, total)
-	ch <- fetchResult{summary: a.rings.Summary()}
+	ch <- fetchResult{summary: a.selfSummary()}
 
 	for _, p := range peers {
 		if p.AdminAddr == a.selfAddr || p.Name == a.rings.NodeName {
@@ -184,11 +191,29 @@ func (a *Aggregator) fetchPeer(ctx context.Context, peer api.PeerInfo) (observab
 	return sum, nil
 }
 
+// selfSummary is the local node's own summary for the fan-out merge,
+// with the cumulative store stats attached when statsFn is wired
+// (issue #971).
+func (a *Aggregator) selfSummary() observability.MetricsSummary {
+	sum := a.rings.Summary()
+	if a.statsFn != nil {
+		st := a.statsFn()
+		sum.Store = &st
+	}
+	return sum
+}
+
 // PeerMetricsHandler returns the local ring summary as JSON.
 // Mounted at GET /v1/peer/metrics on the admin server (auth-exempt).
-func PeerMetricsHandler(rings *observability.Rings) fasthttp.RequestHandler {
+// statsFn supplies the cumulative store stats so cluster aggregates
+// can sum the cache section (issue #971); nil leaves Store unset.
+func PeerMetricsHandler(rings *observability.Rings, statsFn func() api.Stats) fasthttp.RequestHandler {
 	return func(ctx *fasthttp.RequestCtx) {
 		sum := rings.Summary()
+		if statsFn != nil {
+			st := statsFn()
+			sum.Store = &st
+		}
 		ctx.Response.Header.Set(header.ContentType, "application/json")
 		_ = json.NewEncoder(ctx).Encode(sum)
 	}

@@ -8,6 +8,7 @@ import (
 
 	"github.com/bouine-cache/bouine/internal/admin"
 	"github.com/bouine-cache/bouine/internal/cache"
+	"github.com/bouine-cache/bouine/internal/dashboard"
 	"github.com/bouine-cache/bouine/internal/observability"
 )
 
@@ -57,6 +58,7 @@ func (e *engine) keysFindFn(rs *runState) func(ctx context.Context, rawURL strin
 			KeyHex:      key.Hex(),
 			Route:       label,
 			QueryPolicy: policy.QuerySummary(),
+			Node:        rs.rings.NodeName,
 		}
 		if u, err := url.Parse(rawURL); err == nil {
 			result.Host = u.Host
@@ -94,36 +96,79 @@ func (e *engine) keysFindFn(rs *runState) func(ctx context.Context, rawURL strin
 // ("recent"). The ring is a sampled request-traffic view — it records
 // non-HIT results over URL prefixes — not a storage inventory, which
 // is why the endpoint is named after the ring, not the store.
-func (e *engine) keysTopFn(rs *runState) func(kind, class string, limit int) admin.KeysTopResult {
-	return func(kind, class string, limit int) admin.KeysTopResult {
-		var entries []observability.URLTopStat
-		if kind == "recent" {
-			entries = rs.rings.URL.RecentURLs(limit, class)
-		} else {
-			entries = rs.rings.URL.TopURLs(limit, class)
-		}
+// With cluster=true (issue #971) the listing is instead the merge of
+// every peer's ring from one peer-metrics fan-out through the
+// dashboard aggregator, so a load-balanced admin Service no longer
+// yields a silently partial traffic view; Peers/Partial report which
+// nodes answered and which were stale.
+func (e *engine) keysTopFn(rs *runState, dash *dashboard.Handler) func(ctx context.Context, kind, class string, limit int, cluster bool) admin.KeysTopResult {
+	return func(ctx context.Context, kind, class string, limit int, cluster bool) admin.KeysTopResult {
 		result := admin.KeysTopResult{
 			Kind:       kind,
 			Class:      class,
 			Limit:      limit,
 			SampleRate: rs.rings.URL.SampleRate(),
-			Entries:    make([]admin.KeysTopEntry, 0, len(entries)),
+			Node:       rs.rings.NodeName,
+			Entries:    make([]admin.KeysTopEntry, 0),
 		}
-		for _, st := range entries {
-			entry := admin.KeysTopEntry{
-				Prefix:      st.Prefix,
-				Route:       st.Route,
-				Requests:    st.Requests,
-				Misses:      st.Misses,
-				Stale:       st.Stale,
-				Revalidated: st.Revalidated,
-				Bypass:      st.Bypass,
-			}
-			if !st.LastSeen.IsZero() {
-				entry.LastSeen = st.LastSeen.UTC().Format(time.RFC3339)
-			}
-			result.Entries = append(result.Entries, entry)
+		var entries []observability.URLTopStat
+		switch {
+		case cluster && dash != nil:
+			result.Cluster = true
+			entries = keysTopClusterEntries(ctx, dash, kind, class, limit, &result)
+		case kind == "recent":
+			entries = rs.rings.URL.RecentURLs(limit, class)
+		default:
+			entries = rs.rings.URL.TopURLs(limit, class)
 		}
+		result.Entries = keysTopEntries(entries)
 		return result
 	}
+}
+
+// keysTopClusterEntries fans out to every peer's /v1/peer/metrics
+// (one round-trip through the dashboard aggregator, the same path
+// `status --cluster` uses), merges the per-peer URL stats, and sorts
+// the merge with the local listing's ordering. The answering peer's
+// coverage is recorded on result; any stale or missing peer marks the
+// listing partial (issue #971 phase 3: never silently substitute
+// stale data). Caveat: per-peer sample rates can differ transiently
+// (hot config), so cluster numbers are approximate across differing
+// sample rates.
+func keysTopClusterEntries(ctx context.Context, dash *dashboard.Handler, kind, class string, limit int, result *admin.KeysTopResult) []observability.URLTopStat {
+	peers := dash.ClusterMetricsSnapshot(ctx)
+	summaries := make([]observability.MetricsSummary, 0, len(peers))
+	for _, pr := range peers {
+		summaries = append(summaries, pr.Summary)
+		result.Peers = append(result.Peers, admin.PeerCoverage{Name: pr.NodeName, Stale: pr.Stale})
+		if pr.Stale || pr.Err != nil {
+			result.Partial = true
+		}
+	}
+	merged := observability.MergeSummaries(summaries)
+	if kind == "recent" {
+		return observability.RecentURLStats(merged.URLStats, limit, class)
+	}
+	return observability.TopURLStats(merged.URLStats, limit, class)
+}
+
+// keysTopEntries converts ring rows into the wire listing entries.
+func keysTopEntries(entries []observability.URLTopStat) []admin.KeysTopEntry {
+	out := make([]admin.KeysTopEntry, 0, len(entries))
+	for _, st := range entries {
+		entry := admin.KeysTopEntry{
+			Prefix:      st.Prefix,
+			Route:       st.Route,
+			Requests:    st.Requests,
+			Misses:      st.Misses,
+			Stale:       st.Stale,
+			Revalidated: st.Revalidated,
+			Bypass:      st.Bypass,
+		}
+		if !st.LastSeen.IsZero() {
+			entry.LastSeen = st.LastSeen.UTC().Format(time.RFC3339)
+		}
+		out = append(out, entry)
+	}
+	return out
 }

@@ -817,10 +817,16 @@ func (e *engine) adminPurgeFn(rs *runState, ctx context.Context) func(key api.Ke
 }
 
 // explainFn builds the admin explain closure (issue #814): the
-// decision-tree document for one URL, recomputed read-only. Split
-// from swapAdminHandler to keep that builder under the line budget.
-func explainFn(rs *runState) func(ctx context.Context, rawURL string) admin.ExplainResult {
-	return func(ctx context.Context, rawURL string) admin.ExplainResult {
+// decision-tree document for one URL, recomputed read-only. With
+// peer=true it routes through explainWithPeer (issue #971), which
+// forwards to the ring owner in strong cluster mode when this node is
+// not the owner. Split from swapAdminHandler to keep that builder
+// under the line budget.
+func explainFn(rs *runState) func(ctx context.Context, rawURL string, peer bool) admin.ExplainResult {
+	return func(ctx context.Context, rawURL string, peer bool) admin.ExplainResult {
+		if peer {
+			return explainWithPeer(ctx, rawURL, rs)
+		}
 		return explainURL(ctx, rawURL, rs)
 	}
 }
@@ -999,6 +1005,7 @@ func (e *engine) swapAdminHandler(ctx context.Context, rs *runState, minimalAdmi
 	srv := admin.New(admin.Config{ //nolint:contextcheck // admin.New does not accept context
 		Addr:                  addr,
 		Token:                 rs.token,
+		NodeName:              rs.rings.NodeName,
 		Logger:                e.logger,
 		Metrics:               e.metrics,
 		PeersFn:               rs.peersFn,
@@ -1023,7 +1030,7 @@ func (e *engine) swapAdminHandler(ctx context.Context, rs *runState, minimalAdmi
 			return cacheCheck(ctx, rawURL, rs)
 		},
 		KeysFindFn:         e.keysFindFn(rs),
-		KeysTopFn:          e.keysTopFn(rs),
+		KeysTopFn:          e.keysTopFn(rs, dash),
 		ExplainFn:          explainFn(rs),
 		ReadyFn:            rs.seq.IsReady,
 		ConditionsFn:       conditionsFn,
@@ -1081,11 +1088,15 @@ func (e *engine) swapAdminHandler(ctx context.Context, rs *runState, minimalAdmi
 		PeerHotSetHandler:           e.peerHotSetApply(rs),
 		PeerConfigReloadHandler:     e.peerConfigReloadApply(ctx, rs, rs.reloads),
 		PeerKeysFindHandler:         cluster.NewPeerKeysFindHandler(rs.store.Probe),
-		PeerFetchHandler:            cluster.NewPeerFetchHandlerWithMetrics(rs.store, nil, e.cfg.Cluster.HopLimit, rs.clusterMetrics).Handle,
-		PeerPutHandler:              e.buildPeerPutHandler(rs).Handle,
-		PeerMetricsHandler:          dashboard.PeerMetricsHandler(rs.rings),
-		DashboardHandler:            dashMux,
-		FaviconHandler:              webdash.FaviconHandler(),
+		//nolint:contextcheck // peer handlers get no request context (fasthttp); the boot ctx matches the neighboring peer handlers
+		PeerExplainHandler: cluster.NewPeerExplainHandler(func(_ context.Context, rawURL string) any {
+			return explainURL(ctx, rawURL, rs)
+		}),
+		PeerFetchHandler:   cluster.NewPeerFetchHandlerWithMetrics(rs.store, nil, e.cfg.Cluster.HopLimit, rs.clusterMetrics).Handle,
+		PeerPutHandler:     e.buildPeerPutHandler(rs).Handle,
+		PeerMetricsHandler: dashboard.PeerMetricsHandler(rs.rings, rs.store.Stats),
+		DashboardHandler:   dashMux,
+		FaviconHandler:     webdash.FaviconHandler(),
 	})
 	_ = rs.peerFetcher // suppress unused warning when cluster is disabled
 	minimalAdmin.SwapHandler(srv.Handler())

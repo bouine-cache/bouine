@@ -15,6 +15,8 @@ import (
 // "not-cacheable".
 //
 // Unstable until the admin-surface epic settles.
+//
+//nolint:govet // fieldalignment: field order mirrors the wire JSON order
 type ExplainResult struct {
 	URL         string              `json:"url"`
 	Verdict     string              `json:"verdict"`
@@ -28,6 +30,12 @@ type ExplainResult struct {
 	Bans        []ExplainBan        `json:"bans"`
 	Cluster     ExplainCluster      `json:"cluster"`
 	Stored      ExplainStored       `json:"stored"`
+	// Partial marks an owner-targeted (peer=true) document that
+	// could not be answered from the ring owner; it is the answering
+	// node's local view instead (issue #971).
+	Partial bool `json:"partial,omitempty"`
+	// PeerError carries the owner-query failure when Partial is set.
+	PeerError string `json:"peer_error,omitempty"`
 }
 
 // ExplainKey is the cache key the data plane computes and the
@@ -111,18 +119,26 @@ type ExplainBan struct {
 	ExpiresAt    string `json:"expires_at,omitempty"`
 }
 
-// ExplainCluster reports which peer owns the key on the ring.
+// ExplainCluster reports which peer owns the key on the ring and
+// which node produced the document (issue #971).
 type ExplainCluster struct {
+	Node      string `json:"node,omitempty"`
 	OwnerPeer string `json:"owner_peer,omitempty"`
 	Local     bool   `json:"local"`
 }
 
 // Explain fetches the decision-tree document for one URL (bouine
 // explain, issue #814). Read-only on the server: side-effect-free
-// store reads only.
-func (c *Client) Explain(ctx context.Context, rawURL string) (*ExplainResult, error) {
+// store reads only. With peer=true in strong cluster mode a non-owner
+// answering node returns the ring owner's document; when the owner
+// cannot be reached the local document is returned with Partial set.
+func (c *Client) Explain(ctx context.Context, rawURL string, peer bool) (*ExplainResult, error) {
+	path := "/v1/explain?url=" + url.QueryEscape(rawURL)
+	if peer {
+		path += "&peer=1"
+	}
 	var out ExplainResult
-	if err := c.get(ctx, "/v1/explain?url="+url.QueryEscape(rawURL), &out); err != nil {
+	if err := c.get(ctx, path, &out); err != nil {
 		return nil, err
 	}
 	return &out, nil

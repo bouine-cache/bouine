@@ -42,8 +42,10 @@ type Config struct {
 	CacheCheckFn func(ctx context.Context, rawURL string) CacheCheckResult
 	// ExplainFn builds the decision-tree document for GET /v1/explain
 	// (bouine explain, issue #814). Read-only: side-effect-free store
-	// reads only. nil disables the endpoint.
-	ExplainFn func(ctx context.Context, rawURL string) ExplainResult
+	// reads only. With peer=true in strong cluster mode the answering
+	// node forwards to the ring owner when it is not the owner itself
+	// (issue #971). nil disables the endpoint.
+	ExplainFn func(ctx context.Context, rawURL string, peer bool) ExplainResult
 	ConfigFn  func() any
 	StatsFn   func() api.Stats
 	// StatusFn builds the node-status document for GET /v1/status
@@ -72,15 +74,23 @@ type Config struct {
 	// KeysTopFn serves GET /v1/keys/top and GET /v1/keys/recent
 	// (bouine keys top/recent, issue #816): the URL ring's recorded
 	// traffic, kind "top" (most requests) or "recent" (latest
-	// activity). nil disables both endpoints.
-	KeysTopFn func(kind, class string, limit int) KeysTopResult
+	// activity). With cluster=true (issue #971) the listing is the
+	// merge of every peer's ring from one peer-metrics fan-out.
+	// nil disables both endpoints.
+	KeysTopFn func(ctx context.Context, kind, class string, limit int, cluster bool) KeysTopResult
 	// PeerKeysFindHandler serves GET /v1/peer/keys/find: the peer
 	// side of the keys-query channel, answering another node's
 	// owner-state query for one key. nil (cluster disabled) leaves
 	// the route unmounted.
 	PeerKeysFindHandler fasthttp.RequestHandler
-	DrainFn             func()
-	RefreshFn           func(key api.Key) error
+	// PeerExplainHandler serves GET /v1/peer/explain: the peer side of
+	// the explain-query channel (issue #971), answering another node's
+	// owner-targeted explain request with this node's full explain
+	// document. nil leaves the route unmounted (older peers answer
+	// 404, which callers treat as "fall back to local").
+	PeerExplainHandler fasthttp.RequestHandler
+	DrainFn            func()
+	RefreshFn          func(key api.Key) error
 	// RefreshSurrogateFn soft-purges every local object carrying the
 	// given surrogate key and returns how many keys were refreshed.
 	// Serves POST /v1/refresh with {"surrogate_key": ...}. nil leaves
@@ -132,6 +142,10 @@ type Config struct {
 	OpsLogFn func(op, arg, result string)
 	Addr     string
 	Token    string
+	// NodeName is the answering node's name, reported by GET /version
+	// (issue #971: behind a load-balanced admin Service the answering
+	// pod is arbitrary). Empty on the minimal boot server.
+	NodeName string
 	// ProxyPeerCIDRs lists the peer IPs/CIDRs allowed to use the
 	// X-Forwarded-Authorization credential (Kubernetes API-server
 	// egress ranges when reachable via services/proxy). Empty means
@@ -525,6 +539,9 @@ func (s *Server) handlePeerRoutes(ctx *fasthttp.RequestCtx, p string, peerPurge,
 		// Reads Config directly, following the batch-route precedent:
 		// the positional buildPeerHandlers returns predate these.
 		return servePeer(ctx, s.cfg.PeerKeysFindHandler)
+	case "/v1/peer/explain":
+		// Same Config-direct precedent as /v1/peer/keys/find (issue #971).
+		return servePeer(ctx, s.cfg.PeerExplainHandler)
 	}
 	return false
 }
@@ -715,6 +732,9 @@ func (s *Server) version(ctx *fasthttp.RequestCtx) {
 		"version": buildinfo.Version,
 		"commit":  buildinfo.Commit,
 		"date":    buildinfo.Date,
+		// Node names the answering pod (issue #971); empty when the
+		// server was built without a node name (minimal admin).
+		"node": s.cfg.NodeName,
 	})
 }
 
@@ -1046,6 +1066,7 @@ func (s *Server) authMiddleware(next fasthttp.RequestHandler) fasthttp.RequestHa
 		"/v1/peer/config/hot":    true,
 		"/v1/peer/config/reload": true,
 		"/v1/peer/keys/find":     true,
+		"/v1/peer/explain":       true,
 	}
 	return func(ctx *fasthttp.RequestCtx) {
 		defer func() {
@@ -1209,12 +1230,18 @@ func (s *Server) cacheCheck(ctx *fasthttp.RequestCtx) {
 
 // explain serves GET /v1/explain?url=... (issue #814): the full
 // decision tree for one URL, recomputed read-only. cachecheck stays
-// unchanged for back-compat; explain is additive.
+// unchanged for back-compat; explain is additive. peer=1 (issue #971)
+// asks for the owner-targeted document: in strong cluster mode a
+// non-owner forwards to the ring owner over the peer channel and
+// returns its document; otherwise the local document is served,
+// marked partial when the owner answer could not be fetched.
 func (s *Server) explain(ctx *fasthttp.RequestCtx) {
 	rawURL := string(ctx.QueryArgs().Peek("url"))
 	if rawURL == "" {
 		writeJSON(ctx, fasthttp.StatusBadRequest, map[string]string{"error": "missing url query parameter"})
 		return
 	}
-	writeJSON(ctx, fasthttp.StatusOK, s.cfg.ExplainFn(context.Background(), rawURL))
+	v := string(ctx.QueryArgs().Peek("peer"))
+	peer := v == "1" || v == "true"
+	writeJSON(ctx, fasthttp.StatusOK, s.cfg.ExplainFn(context.Background(), rawURL, peer))
 }

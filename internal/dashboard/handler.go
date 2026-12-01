@@ -89,7 +89,7 @@ func New(cfg Config) (fasthttp.RequestHandler, *Handler) {
 	h := &Handler{
 		cfg:           cfg,
 		auth:          newSessionAuth(cfg.Token),
-		agg:           NewAggregator(cfg.Rings, cfg.PeersFn, cfg.SelfAddr, cfg.Logger),
+		agg:           NewAggregator(cfg.Rings, cfg.PeersFn, cfg.SelfAddr, cfg.Logger, cfg.StoreFn),
 		insightEngine: insights.New(),
 	}
 

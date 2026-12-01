@@ -41,6 +41,8 @@ type KeysFindResult struct {
 	// OwnerError carries the peer-query failure when peer=true and
 	// the query failed; the local result is still served.
 	OwnerError string `json:"owner_error,omitempty"`
+	// Node is the answering node's name (issue #971).
+	Node string `json:"node,omitempty"`
 }
 
 // KeysTopEntry mirrors one admin listing row.
@@ -64,6 +66,8 @@ type KeysTopEntry struct {
 // KeysTopResult mirrors the admin GET /v1/keys/top and
 // GET /v1/keys/recent listing (issue #816). The ring samples non-HIT
 // requests; this is a request-traffic view, not a storage inventory.
+// With cluster=true (issue #971) the listing is the merge of every
+// peer's ring and Peers/Partial report which nodes answered.
 //
 //nolint:govet // fieldalignment: field order mirrors the wire JSON order and the admin type
 type KeysTopResult struct {
@@ -72,6 +76,22 @@ type KeysTopResult struct {
 	Limit      int            `json:"limit"`
 	SampleRate int            `json:"sample_rate"`
 	Entries    []KeysTopEntry `json:"entries"`
+	// Node is the answering node's name (issue #971).
+	Node string `json:"node,omitempty"`
+	// Cluster marks a cluster-aggregated listing (cluster=true).
+	Cluster bool `json:"cluster,omitempty"`
+	// Partial is set when some peer did not answer live: the listing
+	// is incomplete and Peers names the contributors (issue #971).
+	Partial bool           `json:"partial,omitempty"`
+	Peers   []PeerCoverage `json:"peers,omitempty"`
+}
+
+// PeerCoverage mirrors admin.PeerCoverage: one peer that answered an
+// aggregate fan-out, and whether its numbers came from the last-known
+// (stale) summary (issue #971).
+type PeerCoverage struct {
+	Name  string `json:"name"`
+	Stale bool   `json:"stale,omitempty"`
 }
 
 // KeysFind reports where a URL's cache object lives and what state it
@@ -94,20 +114,25 @@ func (c *Client) KeysFind(ctx context.Context, rawURL string, peer bool) (*KeysF
 // KeysTop lists the URL ring's most-recorded URL prefixes with their
 // cache-result breakdown: what the node is missing on. class filters
 // to one cache result ("", "miss", "stale", "revalidated", "bypass").
-func (c *Client) KeysTop(ctx context.Context, limit int, class string) (*KeysTopResult, error) {
-	return c.keysList(ctx, "top", limit, class)
+// With cluster=true the listing is the merge of every peer's ring
+// (issue #971); a peer that did not answer live marks it partial.
+func (c *Client) KeysTop(ctx context.Context, limit int, class string, cluster bool) (*KeysTopResult, error) {
+	return c.keysList(ctx, "top", limit, class, cluster)
 }
 
 // KeysRecent lists the URL ring's prefixes ordered by most recent
 // recorded request. Same parameters and semantics as KeysTop.
-func (c *Client) KeysRecent(ctx context.Context, limit int, class string) (*KeysTopResult, error) {
-	return c.keysList(ctx, "recent", limit, class)
+func (c *Client) KeysRecent(ctx context.Context, limit int, class string, cluster bool) (*KeysTopResult, error) {
+	return c.keysList(ctx, "recent", limit, class, cluster)
 }
 
-func (c *Client) keysList(ctx context.Context, kind string, limit int, class string) (*KeysTopResult, error) {
+func (c *Client) keysList(ctx context.Context, kind string, limit int, class string, cluster bool) (*KeysTopResult, error) {
 	path := fmt.Sprintf("/v1/keys/%s?limit=%d", kind, limit)
 	if class != "" {
 		path += "&class=" + url.QueryEscape(class)
+	}
+	if cluster {
+		path += "&cluster=1"
 	}
 	var out KeysTopResult
 	if err := c.get(ctx, path, &out); err != nil {

@@ -14,9 +14,10 @@ import (
 
 // keys command flags.
 const (
-	flagKeysLimit = "limit"
-	flagKeysClass = "class"
-	flagKeysPeer  = "peer"
+	flagKeysLimit   = "limit"
+	flagKeysClass   = "class"
+	flagKeysPeer    = "peer"
+	flagKeysCluster = "cluster"
 )
 
 func newKeysCmd() *cobra.Command {
@@ -67,13 +68,16 @@ func newKeysFindCmd() *cobra.Command {
 
 func newKeysTopCmd() *cobra.Command {
 	c := &cobra.Command{
-		Use:   "top [--limit N] [--class miss|stale|revalidated|bypass]",
+		Use:   "top [--limit N] [--class miss|stale|revalidated|bypass] [--cluster]",
 		Short: "Most-requested URL prefixes — what the node is missing on",
 		Long: "top lists the URL prefixes with the most recorded requests, with their " +
 			"cache-result breakdown, from the node's URL ring. The ring samples non-HIT " +
 			"requests (url_ring_sample_rate) and keeps the first three path segments " +
 			"per prefix, so the listing answers where the misses concentrate — not what " +
-			"is stored. Node-local: it reflects this pod's traffic only.",
+			"is stored. Node-local by default: it reflects this pod's traffic only. " +
+			"--cluster merges every peer's ring (one peer-metrics fan-out) so a " +
+			"load-balanced admin Service no longer yields a partial traffic view; " +
+			"peers that did not answer live mark the listing partial (issue #971).",
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			limit, err := cmd.Flags().GetInt(flagKeysLimit)
 			if err != nil {
@@ -83,7 +87,11 @@ func newKeysTopCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			res, err := adminClient(cmd).KeysTop(cmd.Context(), limit, class)
+			cluster, err := cmd.Flags().GetBool(flagKeysCluster)
+			if err != nil {
+				return err
+			}
+			res, err := adminClient(cmd).KeysTop(cmd.Context(), limit, class, cluster)
 			if err != nil {
 				return err
 			}
@@ -92,16 +100,18 @@ func newKeysTopCmd() *cobra.Command {
 	}
 	c.Flags().Int(flagKeysLimit, 20, "maximum prefixes to list (1..512)")
 	c.Flags().String(flagKeysClass, "", "keep only prefixes with traffic of one cache result: miss, stale, revalidated, bypass")
+	c.Flags().Bool(flagKeysCluster, false, "merge every peer's URL ring (one peer-metrics fan-out) instead of this pod's only; partial if a peer is stale or unreachable")
 	return c
 }
 
 func newKeysRecentCmd() *cobra.Command {
 	c := &cobra.Command{
-		Use:   "recent [--limit N] [--class miss|stale|revalidated|bypass]",
+		Use:   "recent [--limit N] [--class miss|stale|revalidated|bypass] [--cluster]",
 		Short: "Most recently active URL prefixes",
 		Long: "recent lists the URL prefixes by the time of their most recent recorded " +
 			"request, newest first, from the node's URL ring. Same sampling and " +
-			"node-local semantics as top — use it to see what just started missing.",
+			"node-local semantics as top — use it to see what just started missing. " +
+			"--cluster merges every peer's ring like top does (issue #971).",
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			limit, err := cmd.Flags().GetInt(flagKeysLimit)
 			if err != nil {
@@ -111,7 +121,11 @@ func newKeysRecentCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			res, err := adminClient(cmd).KeysRecent(cmd.Context(), limit, class)
+			cluster, err := cmd.Flags().GetBool(flagKeysCluster)
+			if err != nil {
+				return err
+			}
+			res, err := adminClient(cmd).KeysRecent(cmd.Context(), limit, class, cluster)
 			if err != nil {
 				return err
 			}
@@ -120,13 +134,18 @@ func newKeysRecentCmd() *cobra.Command {
 	}
 	c.Flags().Int(flagKeysLimit, 20, "maximum prefixes to list (1..512)")
 	c.Flags().String(flagKeysClass, "", "keep only prefixes with traffic of one cache result: miss, stale, revalidated, bypass")
+	c.Flags().Bool(flagKeysCluster, false, "merge every peer's URL ring (one peer-metrics fan-out) instead of this pod's only; partial if a peer is stale or unreachable")
 	return c
 }
 
 // renderKeysFind renders the find report: the derivation block, then
 // the local state, then the owner's answer when one was requested.
+// The answering node names itself first (issue #971).
 func renderKeysFind(res *bouineapi.KeysFindResult) string {
 	var b strings.Builder
+	if res.Node != "" {
+		fmt.Fprintf(&b, "node:         %s\n", res.Node)
+	}
 	fmt.Fprintf(&b, "url:          %s\n", res.URL)
 	fmt.Fprintf(&b, "key:          %s\n", res.KeyHex)
 	if res.Route != "" {
@@ -235,8 +254,13 @@ func keyStateFlags(st api.KeyState, variants int) []string {
 
 // renderKeysTop renders the ring listing as an aligned table with a
 // summary line. Sample rate 0 means every non-HIT request records.
+// The answering node names itself first (issue #971); a cluster
+// aggregate adds its coverage line.
 func renderKeysTop(res *bouineapi.KeysTopResult) string {
 	var b strings.Builder
+	if res.Node != "" {
+		fmt.Fprintf(&b, "node: %s\n", res.Node)
+	}
 	fmt.Fprintf(&b, "%s: %d prefixes", res.Kind, len(res.Entries))
 	if res.Class != "" {
 		fmt.Fprintf(&b, " (class %s)", res.Class)
@@ -247,6 +271,13 @@ func renderKeysTop(res *bouineapi.KeysTopResult) string {
 		b.WriteString(", ring sample rate: every non-HIT request")
 	}
 	b.WriteString(", non-HIT traffic view\n")
+	if res.Cluster {
+		fmt.Fprintf(&b, "cluster: merged over %d peers", len(res.Peers))
+		if res.Partial {
+			b.WriteString("  PARTIAL (stale or unreachable peers)")
+		}
+		b.WriteString("\n")
+	}
 	if len(res.Entries) == 0 {
 		return strings.TrimRight(b.String(), "\n")
 	}

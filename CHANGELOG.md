@@ -10,6 +10,32 @@ the curated, human-readable summary.
 
 ## [Unreleased]
 
+### Added
+
+- Read-only admin subcommands are now deterministic behind a load-balanced
+  admin Service (`kube://` remotes), where the answering pod is arbitrary
+  (#971):
+  - `bouine explain <url> --peer` shows the answering node's document next to
+    the ring owner's: in strong cluster mode a non-owner answering node
+    forwards to the owner over the new token-exempt peer RPC
+    `GET /v1/peer/explain?url=...` (older peers answer 404 and the caller
+    falls back to local, marked `partial`); `--peer` is a no-op when the
+    answering node is the owner, and `GET /v1/explain?url=...&peer=1`
+    exposes the same forwarding server-side. Explain documents now name the
+    answering node (`cluster.node`).
+  - `bouine keys top|recent --cluster` merges every peer's URL ring from one
+    `/v1/peer/metrics` fan-out (the per-peer payload now carries the
+    stale/revalidated/bypass/lastSeen columns and cumulative store stats);
+    peers that did not answer live are listed and mark the result `partial`.
+  - `bouine status --cluster` gains a `cache_cluster` section summing the
+    cumulative store stats across peers (the local `cache` section is
+    unchanged; ring-window counters are not mixed in); stale or
+    store-stats-less peers mark it `partial`.
+  - `bouine version` prints the answering node (`/version` now reports
+    `node`) and every peer's gossiped daemon version, warning on mismatch
+    during a rolling upgrade.
+  - `bouine keys find|top|recent` print the answering node name.
+
 ### Changed
 
 - **Migration note:** the CLI remotes/config file is renamed `remotes.yaml`

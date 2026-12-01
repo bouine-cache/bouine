@@ -102,6 +102,25 @@ func TestStatusNodeFlag(t *testing.T) {
 	assert.NotContains(t, stdout, "stale", "node-local mode carries no stale peer flag (issue #971)")
 }
 
+// TestStatusClusterFlagDeprecatedNoop pins the migration shim: the
+// released `--cluster` flag (#813) still parses as a deprecated no-op
+// and yields the default cluster view, instead of breaking scripts
+// with "unknown flag" (issue #971).
+func TestStatusClusterFlagDeprecatedNoop(t *testing.T) {
+	server := statusStub(t)
+	stdout, _, err := run(t, "status", "--server", server, "--cluster")
+	require.NoError(t, err, "the deprecated --cluster flag must not error")
+	assert.Contains(t, stdout, "stale", "--cluster yields the default cluster view")
+
+	// The flag is registered and marked deprecated (pflag prints the
+	// warning to the process stderr, outside the captured buffer).
+	c, _, err := Root().Find([]string{"status"})
+	require.NoError(t, err)
+	f := c.Flags().Lookup("cluster")
+	require.NotNil(t, f, "--cluster must stay registered")
+	assert.NotEmpty(t, f.Deprecated, "--cluster must be marked deprecated")
+}
+
 // TestStatusWatchAbortsInFlightFetchOnCancel pins the Ctrl-C contract:
 // a cancelled context aborts the in-flight fetch instead of hanging
 // until --interval elapses. Synchronization is channel-based; no

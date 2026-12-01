@@ -273,7 +273,10 @@ func renderKeysTop(res *bouineapi.KeysTopResult) string {
 		b.WriteString(", ring sample rate: every non-HIT request")
 	}
 	b.WriteString(", non-HIT traffic view\n")
-	if res.Cluster {
+	// The coverage line only makes sense when the merge actually
+	// covered more than this node; a standalone fan-out covers self
+	// only and the listing is the local ring.
+	if res.Cluster && len(res.Peers) > 1 {
 		fmt.Fprintf(&b, "cluster: merged over %d peers", len(res.Peers))
 		if res.Partial {
 			b.WriteString("  PARTIAL (stale or unreachable peers)")

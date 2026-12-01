@@ -7,20 +7,27 @@ import (
 	"github.com/bouine-cache/bouine/internal/observability"
 )
 
-// ClusterMetricsSnapshot performs one peer-metrics fan-out (the same
-// aggregator path as the dashboard pages) and returns the per-peer
-// results, including unreachable peers marked stale. It is the data
-// source for the default `bouine status` cluster view (issue #813,
-// #971): one round-trip across every peer's /v1/peer/metrics.
+// ClusterSnapshot performs one peer-metrics fan-out (the same
+// aggregator path as the dashboard pages) and returns both the merged
+// summary and the per-peer results, including unreachable peers marked
+// stale. It is the data source for the default `bouine status` cluster
+// view (issue #813, #971): one round-trip across every peer's
+// /v1/peer/metrics.
+func (h *Handler) ClusterSnapshot(ctx context.Context) (observability.MetricsSummary, []PeerResult) {
+	return h.agg.Collect(ctx)
+}
+
+// ClusterMetricsSnapshot is ClusterSnapshot without the merged
+// summary, for callers that only need the per-peer results.
 func (h *Handler) ClusterMetricsSnapshot(ctx context.Context) []PeerResult {
-	_, peers := h.agg.Collect(ctx)
+	_, peers := h.ClusterSnapshot(ctx)
 	return peers
 }
 
 // LocalInsightSnapshot evaluates the insight rules against
 // node-local data only (rings plus last-known peer health), with no
 // peer fan-out, so a node's status never depends on peer
-// reachability. Used by GET /v1/status default mode.
+// reachability. Used by GET /v1/status in node-local mode (node=1).
 func (h *Handler) LocalInsightSnapshot(ctx context.Context) []insights.Insight {
 	ins, _ := h.evaluateInsights(ctx, h.cfg.Rings.Summary(), h.localPeerResults())
 	return ins
@@ -29,7 +36,14 @@ func (h *Handler) LocalInsightSnapshot(ctx context.Context) []insights.Insight {
 // ClusterInsightSnapshot evaluates the rules after one peer fan-out
 // (the dashboard insights-page data path).
 func (h *Handler) ClusterInsightSnapshot(ctx context.Context) []insights.Insight {
-	merged, peers := h.agg.Collect(ctx)
+	merged, peers := h.ClusterSnapshot(ctx)
+	return h.ClusterInsights(ctx, merged, peers)
+}
+
+// ClusterInsights evaluates the rules against an already-collected
+// cluster snapshot, so a caller that fanned out once (GET /v1/status
+// in its default cluster view) does not pay a second round-trip.
+func (h *Handler) ClusterInsights(ctx context.Context, merged observability.MetricsSummary, peers []PeerResult) []insights.Insight {
 	ins, _ := h.evaluateInsights(ctx, merged, peers)
 	return ins
 }

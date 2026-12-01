@@ -1229,7 +1229,7 @@ func (s *Server) cacheCheck(ctx *fasthttp.RequestCtx) {
 		writeJSON(ctx, fasthttp.StatusBadRequest, map[string]string{"error": "missing url query parameter"})
 		return
 	}
-	result := s.cfg.CacheCheckFn(context.Background(), rawURL)
+	result := s.cfg.CacheCheckFn(ctx, rawURL)
 	writeJSON(ctx, fasthttp.StatusOK, result)
 }
 
@@ -1249,5 +1249,5 @@ func (s *Server) explain(ctx *fasthttp.RequestCtx) {
 	}
 	v := string(ctx.QueryArgs().Peek("node"))
 	node := v == "1" || v == "true"
-	writeJSON(ctx, fasthttp.StatusOK, s.cfg.ExplainFn(context.Background(), rawURL, node))
+	writeJSON(ctx, fasthttp.StatusOK, s.cfg.ExplainFn(ctx, rawURL, node))
 }

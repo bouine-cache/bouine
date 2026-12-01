@@ -21,6 +21,14 @@ the curated, human-readable summary.
   falling back to `127.0.0.1:9000`; the `127.0.0.1:9000` fallback still
   applies when there is no config file or no `current-remote`, and an
   explicit `--server` still wins (#962, b1bbebd1).
+- `bouine init`: the per-remote credential step now asks "How should
+  bouine authenticate to this remote?" with four choices that state the
+  consequence: environment variable (default `BOUINE_TOKEN_<NAME>`),
+  paste a token now (written to a 0600 file, default
+  `~/.config/bouine/<name>.token`, confirmed before overwriting), use an
+  existing token file (path only, nothing written), or no token. The
+  pasted-token input stays echo-off and the JSON report still names only
+  the credential source, never the value (#972, fc960930).
 
 ### Fixed
 

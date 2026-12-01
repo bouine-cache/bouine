@@ -10,6 +10,35 @@ the curated, human-readable summary.
 
 ## [Unreleased]
 
+### Changed
+
+- **Migration note:** the CLI remotes/config file is renamed `remotes.yaml`
+  → `config.yaml` (default `~/.config/bouine/config.yaml`, overridable with
+  `--config-file` / `$BOUINE_CONFIG_FILE`; if `config.yaml` is absent but
+  `remotes.yaml` exists, the old file is still read). When `--server` /
+  `$BOUINE_SERVER` is not set, admin subcommands now default to the config
+  file's `current-remote` (including `kube://` servers) instead of always
+  falling back to `127.0.0.1:9000`; the `127.0.0.1:9000` fallback still
+  applies when there is no config file or no `current-remote`, and an
+  explicit `--server` still wins (#962, b1bbebd1).
+
+### Fixed
+
+- A 304 revalidation that omits `Content-Type` no longer clobbers the stored
+  value: Content-Type is representation metadata (RFC 9111 §3.2) and is only
+  replaced when the 304 actually carries it. Previously a revalidated HTML
+  object could lose its stored Content-Type and be served as `text/plain`,
+  rendering the source instead of the page (#969, 695349a7).
+- `kube://` remotes: the kube-proxy REST client now sets
+  GroupVersion/APIPath/serializer so the transport builds (#961, 59d6b925);
+  the query string is split off before `AbsPath` and passed via `Param()`
+  so a `?url=...` suffix is no longer mangled into the path (e70997fb);
+  semver pre-release suffixes (`0.8.0-rc1`) now pass the version gate while
+  unversioned prerelease tags still fail closed (741f752f).
+- fasthttp bumped from v1.79.0 to v1.81.0 (b269f87a); golang Docker base
+  image tag refreshed (8ed432c7); anchore/sbom-action 0.24.3 → 0.24.4
+  (30018e3c).
+
 ### Added
 
 - `kube://` remotes now authenticate end-to-end: the CLI sends the admin

@@ -137,7 +137,7 @@ type Config struct {
 	// egress ranges when reachable via services/proxy). Empty means
 	// the header is never trusted: the API server owns Authorization
 	// and strips it, so kube:// remotes need these ranges configured.
-	ProxyPeerCIDRs    []string
+	ProxyPeerCIDRs     []string
 	IdleTimeout        time.Duration
 	RateLimitPerSecond int
 	MaxBodyBytes       int

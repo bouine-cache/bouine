@@ -154,9 +154,9 @@ func runInit(cmd *cobra.Command) error {
 	if err != nil {
 		return r.wrapCancel(err)
 	}
-	// Reject invalid combinations before anything is written or probed:
-	// persist-time validation would otherwise fire only after token
-	// files have been written.
+	// Reject invalid combinations before verification and before any
+	// token file is written; persist-time validation would otherwise
+	// fire only after token files exist.
 	if err := validateEntries(entries, pendings); err != nil {
 		return err
 	}
@@ -256,12 +256,19 @@ func (r *initRunner) buildEntries(cands []initCandidate, opts initOptions, nonIn
 	return entries, pendings, nil
 }
 
-// validateEntries rejects invalid combinations before anything is
-// written or probed: empty or duplicate remote names (which would only
-// fail at persist time, after token files are written) and duplicate
-// pasted token-file paths (one file cannot hold two remotes' tokens).
+// validateEntries rejects invalid combinations before verification and
+// before any token file is written; persist-time validation would
+// otherwise fire only after token files exist. It mirrors validateRemotes
+// plus the interactive-only rules: no empty selection, empty or
+// duplicate remote names, missing server, a context pinned to a
+// non-kube:// server, and token-file paths shared by two remotes (one
+// file cannot hold two remotes' tokens).
 func validateEntries(entries []remoteEntry, pendings []pendingTokenWrite) error {
+	if len(entries) == 0 {
+		return exitWith(ExitUsage, errors.New("no remotes selected"))
+	}
 	seenNames := make(map[string]bool, len(entries))
+	tokenFileOwner := make(map[string]string, len(entries))
 	for _, e := range entries {
 		if strings.TrimSpace(e.Name) == "" {
 			return exitWith(ExitUsage, errors.New("remote name must not be empty"))
@@ -270,6 +277,15 @@ func validateEntries(entries []remoteEntry, pendings []pendingTokenWrite) error 
 			return exitWith(ExitUsage, fmt.Errorf("duplicate remote name %q", e.Name))
 		}
 		seenNames[e.Name] = true
+		if e.Server == "" {
+			return exitWith(ExitUsage, fmt.Errorf("remote %q has no server", e.Name))
+		}
+		if e.Context != "" && !strings.HasPrefix(e.Server, "kube://") {
+			return exitWith(ExitUsage, fmt.Errorf("remote %q sets context but its server is not kube://", e.Name))
+		}
+		if e.TokenFile != "" {
+			tokenFileOwner[e.TokenFile] = e.Name
+		}
 	}
 	seenPaths := make(map[string]bool, len(pendings))
 	for _, p := range pendings {
@@ -277,6 +293,9 @@ func validateEntries(entries []remoteEntry, pendings []pendingTokenWrite) error 
 			return exitWith(ExitUsage, fmt.Errorf("token file %s chosen for more than one remote; use a distinct file per remote", p.path))
 		}
 		seenPaths[p.path] = true
+		if owner, ok := tokenFileOwner[p.path]; ok && owner != p.name {
+			return exitWith(ExitUsage, fmt.Errorf("token file %s chosen for both %q and %q; use a distinct file per remote", p.path, owner, p.name))
+		}
 	}
 	return nil
 }
@@ -352,6 +371,9 @@ func (r *initRunner) writePendingTokenFiles(pendings []pendingTokenWrite) error 
 // write and returns the current-remote that was set ("" when
 // --no-current).
 func (r *initRunner) persist(path string, entries []remoteEntry, results []initRemoteResult, opts initOptions) (string, error) {
+	if len(results) == 0 {
+		return "", exitWith(ExitUsage, errors.New("no remotes to persist"))
+	}
 	current := ""
 	if !opts.noCurrent {
 		current = results[0].Name
@@ -615,8 +637,20 @@ func (r *initRunner) scanSelectedContexts(kcPath string, contexts []string) []in
 func (r *initRunner) promptManualCandidate() (initCandidate, error) {
 	name, server := "local", defaultServer
 	err := huh.NewForm(huh.NewGroup(
-		huh.NewInput().Title("remote name").Value(&name),
-		huh.NewInput().Title("server (host:port, https://..., kube://<ns>/<svc>:<port>)").Value(&server),
+		huh.NewInput().Title("remote name").Value(&name).
+			Validate(func(s string) error {
+				if strings.TrimSpace(s) == "" {
+					return errors.New("name must not be empty")
+				}
+				return nil
+			}),
+		huh.NewInput().Title("server (host:port, https://..., kube://<ns>/<svc>:<port>)").Value(&server).
+			Validate(func(s string) error {
+				if strings.TrimSpace(s) == "" {
+					return errors.New("server must not be empty")
+				}
+				return nil
+			}),
 	)).WithProgramOptions(tea.WithContext(r.ctx)).Run()
 	if err != nil {
 		return initCandidate{}, err

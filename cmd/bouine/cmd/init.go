@@ -15,6 +15,8 @@ import (
 	"github.com/charmbracelet/huh"
 	"github.com/spf13/cobra"
 	"gopkg.in/yaml.v3"
+
+	"github.com/bouine-cache/bouine/pkg/bouineapi"
 )
 
 // Flags and env vars for `bouine init` (issue #967). In non-interactive
@@ -148,11 +150,11 @@ func runInit(cmd *cobra.Command) error {
 	if err != nil {
 		return r.wrapCancel(err)
 	}
-	entries, err := r.buildEntries(cands, opts, nonInteractive)
+	entries, pendings, err := r.buildEntries(cands, opts, nonInteractive)
 	if err != nil {
 		return r.wrapCancel(err)
 	}
-	results, failed := r.verifyAll(entries, opts.noVerify)
+	results, failed := r.verifyAll(entries, pendings, opts.noVerify)
 	if err := r.ctx.Err(); err != nil {
 		return r.wrapCancel(err)
 	}
@@ -163,6 +165,11 @@ func runInit(cmd *cobra.Command) error {
 	}
 	if failed > 0 && !opts.force {
 		return exitWith(ExitTransient, fmt.Errorf("%d of %d remotes failed verification; nothing written (use --force to write anyway)", failed, len(entries)))
+	}
+	// Pasted tokens are written only now, after the write was confirmed,
+	// so an abort above leaves every token file untouched (issue #972).
+	if err := r.writePendingTokenFiles(pendings); err != nil {
+		return r.wrapCancel(err)
 	}
 	current, err := r.persist(path, entries, results, opts)
 	if err != nil {
@@ -194,34 +201,56 @@ func (r *initRunner) gatherCandidates(opts initOptions, nonInteractive bool) ([]
 	return r.candidatesInteractive(opts)
 }
 
-// buildEntries turns candidates into remotes-file entries.
-func (r *initRunner) buildEntries(cands []initCandidate, opts initOptions, nonInteractive bool) ([]remoteEntry, error) {
+// pendingTokenWrite is a token pasted during the interactive prompts,
+// written to disk only after the remotes-file write is confirmed so an
+// aborted run never creates or overwrites a token file (issue #972).
+type pendingTokenWrite struct {
+	name  string
+	path  string
+	token string
+}
+
+// buildEntries turns candidates into remotes-file entries. Interactive
+// runs also return the pasted tokens waiting to be written; the
+// non-interactive path writes --token-file immediately (flag parity).
+func (r *initRunner) buildEntries(cands []initCandidate, opts initOptions, nonInteractive bool) ([]remoteEntry, []pendingTokenWrite, error) {
 	entries := make([]remoteEntry, 0, len(cands))
+	var pendings []pendingTokenWrite
 	for _, cand := range cands {
 		var entry remoteEntry
+		var pending *pendingTokenWrite
 		var err error
 		if nonInteractive {
 			entry, err = buildEntryNonInteractive(cand, opts)
 		} else {
-			entry, err = r.promptEntry(cand)
+			entry, pending, err = r.promptEntry(cand)
+			if pending != nil {
+				pendings = append(pendings, *pending)
+			}
 		}
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		entries = append(entries, entry)
 	}
-	return entries, nil
+	return entries, pendings, nil
 }
 
 // verifyAll probes every entry (GET /version + authenticated
 // /v1/status) and returns per-remote results plus the failure count.
-func (r *initRunner) verifyAll(entries []remoteEntry, noVerify bool) ([]initRemoteResult, int) {
+// A pasted token is verified directly instead of reading the token file,
+// which is written only after this step.
+func (r *initRunner) verifyAll(entries []remoteEntry, pendings []pendingTokenWrite, noVerify bool) ([]initRemoteResult, int) {
+	pasted := make(map[string]string, len(pendings))
+	for _, p := range pendings {
+		pasted[p.name] = p.token
+	}
 	results := make([]initRemoteResult, 0, len(entries))
 	failed := 0
 	for _, entry := range entries {
 		res := initRemoteResult{Name: entry.Name, Server: entry.Server, Labels: entry.Labels, Cred: credSource(entry), Verified: noVerify}
 		if !noVerify {
-			if err := verifyRemote(r.ctx, entry); err != nil {
+			if err := verifyRemote(r.ctx, entry, pasted[entry.Name]); err != nil {
 				res.Error = err.Error()
 				failed++
 			} else {
@@ -231,6 +260,47 @@ func (r *initRunner) verifyAll(entries []remoteEntry, noVerify bool) ([]initRemo
 		results = append(results, res)
 	}
 	return results, failed
+}
+
+// writePendingTokenFiles writes the tokens pasted during the prompts.
+// All overwrite confirms happen before any write, and the create path
+// uses O_EXCL, so a declined confirm (errAbortInit) leaves every token
+// file untouched and the "aborted, nothing written" message is true.
+func (r *initRunner) writePendingTokenFiles(pendings []pendingTokenWrite) error {
+	overwrite := make(map[string]bool, len(pendings))
+	for _, p := range pendings {
+		if _, err := os.Stat(p.path); errors.Is(err, os.ErrNotExist) {
+			continue
+		} else if err != nil {
+			return exitWith(ExitLocal, fmt.Errorf("stat token file %s: %w", p.path, err))
+		}
+		confirm := false
+		if err := huh.NewForm(huh.NewGroup(
+			huh.NewConfirm().
+				Title(fmt.Sprintf("Token file %s already exists. Overwrite it?", p.path)).
+				Affirmative("Yes, overwrite").
+				Negative("No, abort").
+				Value(&confirm),
+		)).WithProgramOptions(tea.WithContext(r.ctx)).Run(); err != nil {
+			return err
+		}
+		if !confirm {
+			return errAbortInit
+		}
+		overwrite[p.path] = true
+	}
+	for _, p := range pendings {
+		var err error
+		if overwrite[p.path] {
+			err = overwriteTokenFile(p.path, p.token)
+		} else {
+			err = createTokenFile(p.path, p.token)
+		}
+		if err != nil {
+			return exitWith(ExitLocal, err)
+		}
+	}
+	return nil
 }
 
 // persist upserts all entries into the remotes file with an atomic
@@ -538,9 +608,9 @@ func (r *initRunner) chooseCandidates(cands []initCandidate) ([]initCandidate, e
 
 // promptEntry asks name, labels and credential for one candidate via a
 // huh form. The credential select states the consequence of each choice
-// (issue #972); a pasted token is read with echo off and only written
-// to the 0600 file after an overwrite confirm when the file exists.
-func (r *initRunner) promptEntry(cand initCandidate) (remoteEntry, error) {
+// (issue #972); a pasted token is read with echo off and returned as a
+// pending write, not written here, so an aborted run touches no file.
+func (r *initRunner) promptEntry(cand initCandidate) (remoteEntry, *pendingTokenWrite, error) {
 	name := cand.Name
 	labelsStr := labelsString(cand.Labels)
 	if labelsStr == "{}" {
@@ -563,27 +633,25 @@ func (r *initRunner) promptEntry(cand initCandidate) (remoteEntry, error) {
 			}, &name).Value(&cred),
 	)).WithProgramOptions(tea.WithContext(r.ctx)).Run()
 	if err != nil {
-		return remoteEntry{}, err
+		return remoteEntry{}, nil, err
 	}
 	labels, err := parseLabels(labelsStr)
 	if err != nil {
-		return remoteEntry{}, exitWith(ExitUsage, err)
+		return remoteEntry{}, nil, exitWith(ExitUsage, err)
 	}
 	entry := remoteEntry{Name: name, Server: cand.Server, Labels: labels, Context: cand.Context}
 	switch cred {
 	case "file":
 		path, token, err := r.promptNewTokenFile(name)
 		if err != nil {
-			return remoteEntry{}, err
-		}
-		if err := r.writeTokenFileConfirmed(path, token); err != nil {
-			return remoteEntry{}, err
+			return remoteEntry{}, nil, err
 		}
 		entry.TokenFile = path
+		return entry, &pendingTokenWrite{name: name, path: path, token: token}, nil
 	case "file-existing":
 		path, err := r.promptExistingTokenFile()
 		if err != nil {
-			return remoteEntry{}, err
+			return remoteEntry{}, nil, err
 		}
 		warnIfTokenFileUnusable(r.errOut, path)
 		entry.TokenFile = path
@@ -593,35 +661,40 @@ func (r *initRunner) promptEntry(cand initCandidate) (remoteEntry, error) {
 			huh.NewInput().Title("env var holding the token").Value(&envName),
 		)).WithProgramOptions(tea.WithContext(r.ctx)).Run()
 		if err != nil {
-			return remoteEntry{}, err
+			return remoteEntry{}, nil, err
 		}
 		entry.TokenEnv = envName
 	}
-	return entry, nil
+	return entry, nil, nil
 }
 
 // promptNewTokenFile asks where to save a pasted token (the default path
 // is shown in the field and its description) and the token itself (echo
-// off). Nothing is written here; the caller confirms overwrites first
-// (issue #972).
+// off). Nothing is written here; the write is deferred until the user
+// confirms the remotes-file write (issue #972).
 func (r *initRunner) promptNewTokenFile(name string) (string, string, error) {
 	path := defaultTokenFilePath(name)
 	token := ""
 	err := huh.NewForm(huh.NewGroup(
-		huh.NewInput().Title("Where to save the token file?").Description("default: "+path).Value(&path),
-		huh.NewInput().Title("token (echo off)").EchoMode(huh.EchoModePassword).Value(&token),
+		huh.NewInput().Title("Where to save the token file?").Description("default: "+path).Value(&path).
+			Validate(func(s string) error {
+				if strings.TrimSpace(s) == "" {
+					return errors.New("path must not be empty")
+				}
+				return nil
+			}),
+		huh.NewInput().Title("token (echo off)").EchoMode(huh.EchoModePassword).Value(&token).
+			Validate(func(s string) error {
+				if strings.TrimSpace(s) == "" {
+					return errors.New("token must not be empty")
+				}
+				return nil
+			}),
 	)).WithProgramOptions(tea.WithContext(r.ctx)).Run()
 	if err != nil {
 		return "", "", err
 	}
-	path = expandHome(strings.TrimSpace(path))
-	if path == "" {
-		return "", "", exitWith(ExitUsage, errors.New("empty token file path"))
-	}
-	if strings.TrimSpace(token) == "" {
-		return "", "", exitWith(ExitUsage, errors.New("empty token"))
-	}
-	return path, strings.TrimSpace(token), nil
+	return normalizeTokenPath(path), strings.TrimSpace(token), nil
 }
 
 // promptExistingTokenFile asks for the path of an externally managed
@@ -630,46 +703,18 @@ func (r *initRunner) promptNewTokenFile(name string) (string, string, error) {
 func (r *initRunner) promptExistingTokenFile() (string, error) {
 	path := ""
 	err := huh.NewForm(huh.NewGroup(
-		huh.NewInput().Title("Path to the existing token file (nothing will be written)").Value(&path),
+		huh.NewInput().Title("Path to the existing token file (nothing will be written)").Value(&path).
+			Validate(func(s string) error {
+				if strings.TrimSpace(s) == "" {
+					return errors.New("path must not be empty")
+				}
+				return nil
+			}),
 	)).WithProgramOptions(tea.WithContext(r.ctx)).Run()
 	if err != nil {
 		return "", err
 	}
-	path = expandHome(strings.TrimSpace(path))
-	if path == "" {
-		return "", exitWith(ExitUsage, errors.New("empty token file path"))
-	}
-	return path, nil
-}
-
-// writeTokenFileConfirmed writes a pasted token to path, asking first
-// when the file already exists; writeTokenFile never truncates silently
-// anymore (issue #972).
-func (r *initRunner) writeTokenFileConfirmed(path, token string) error {
-	err := writeTokenFile(path, token, false)
-	if err == nil {
-		return nil
-	}
-	if !errors.Is(err, errTokenFileExists) {
-		return exitWith(ExitLocal, err)
-	}
-	overwrite := false
-	if err := huh.NewForm(huh.NewGroup(
-		huh.NewConfirm().
-			Title(fmt.Sprintf("Token file %s already exists. Overwrite it?", path)).
-			Affirmative("Yes, overwrite").
-			Negative("No, abort").
-			Value(&overwrite),
-	)).WithProgramOptions(tea.WithContext(r.ctx)).Run(); err != nil {
-		return err
-	}
-	if !overwrite {
-		return errAbortInit
-	}
-	if err := writeTokenFile(path, token, true); err != nil {
-		return exitWith(ExitLocal, err)
-	}
-	return nil
+	return normalizeTokenPath(path), nil
 }
 
 // warnIfTokenFileUnusable prints a non-fatal warning when an existing
@@ -694,6 +739,14 @@ func expandHome(path string) string {
 		}
 	}
 	return path
+}
+
+// normalizeTokenPath canonicalizes a typed token-file path so the string
+// passed to the token-file writer and the string stored in the remotes
+// file are identical: resolveToken runs os.ExpandEnv on the stored value
+// at use time, so env vars (and a leading ~) must be expanded up front.
+func normalizeTokenPath(path string) string {
+	return expandHome(os.ExpandEnv(strings.TrimSpace(path)))
 }
 
 // confirmWrite asks before touching the remotes file (interactive only).
@@ -733,7 +786,7 @@ func buildEntryNonInteractive(cand initCandidate, opts initOptions) (remoteEntry
 		}
 		// Non-interactive --token-file keeps its historical behavior:
 		// the file is (re)written from $BOUINE_TOKEN without prompting.
-		if err := writeTokenFile(opts.tokenFile, token, true); err != nil {
+		if err := overwriteTokenFile(opts.tokenFile, token); err != nil {
 			return remoteEntry{}, exitWith(ExitLocal, err)
 		}
 		entry.TokenFile = opts.tokenFile
@@ -747,11 +800,19 @@ func buildEntryNonInteractive(cand initCandidate, opts initOptions) (remoteEntry
 }
 
 // verifyRemote probes GET /version then an authenticated GET /v1/status
-// (the kube:// version gate runs inside clientForRemote).
-func verifyRemote(ctx context.Context, entry remoteEntry) error {
-	remote, err := entry.toRemote()
-	if err != nil {
-		return err
+// (the kube:// version gate runs inside clientForRemote). A pasted token
+// is used directly instead of reading the token file, which is written
+// only after verification.
+func verifyRemote(ctx context.Context, entry remoteEntry, pastedToken string) error {
+	var remote bouineapi.Remote
+	if pastedToken != "" {
+		remote = bouineapi.Remote{Name: entry.Name, Server: entry.Server, Token: pastedToken, Labels: entry.Labels, Context: entry.Context}
+	} else {
+		var err error
+		remote, err = entry.toRemote()
+		if err != nil {
+			return err
+		}
 	}
 	client, err := clientForRemote(ctx, remote)
 	if err != nil {

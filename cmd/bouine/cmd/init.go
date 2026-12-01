@@ -550,12 +550,17 @@ func (r *initRunner) promptEntry(cand initCandidate) (remoteEntry, error) {
 	err := huh.NewForm(huh.NewGroup(
 		huh.NewInput().Title("remote name").Value(&name),
 		huh.NewInput().Title("labels (k=v, comma-separated)").Value(&labelsStr),
-		huh.NewSelect[string]().Title("How should bouine authenticate to this remote?").Options(
-			huh.NewOption(fmt.Sprintf("environment variable (default %s), token stays in your shell", defaultTokenEnv(name)), "env"),
-			huh.NewOption(fmt.Sprintf("paste a token now (saved to %s at 0600)", defaultTokenFilePath(name)), "file"),
-			huh.NewOption("use an existing token file (path only, nothing written)", "file-existing"),
-			huh.NewOption("no token (local or unauthenticated admin only)", "none"),
-		).Value(&cred),
+		huh.NewSelect[string]().Title("How should bouine authenticate to this remote?").
+			// OptionsFunc tracks the name field: the default env var and
+			// token path in the labels follow a rename done above.
+			OptionsFunc(func() []huh.Option[string] {
+				return []huh.Option[string]{
+					huh.NewOption(fmt.Sprintf("environment variable (default %s), token stays in your shell", defaultTokenEnv(name)), "env"),
+					huh.NewOption(fmt.Sprintf("paste a token now (saved to %s at 0600)", defaultTokenFilePath(name)), "file"),
+					huh.NewOption("use an existing token file (path only, nothing written)", "file-existing"),
+					huh.NewOption("no token (local or unauthenticated admin only)", "none"),
+				}
+			}, &name).Value(&cred),
 	)).WithProgramOptions(tea.WithContext(r.ctx)).Run()
 	if err != nil {
 		return remoteEntry{}, err

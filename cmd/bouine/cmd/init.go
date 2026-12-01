@@ -537,7 +537,9 @@ func (r *initRunner) chooseCandidates(cands []initCandidate) ([]initCandidate, e
 }
 
 // promptEntry asks name, labels and credential for one candidate via a
-// huh form; the token is read with echo off when a token file is chosen.
+// huh form. The credential select states the consequence of each choice
+// (issue #972); a pasted token is read with echo off and only written
+// to the 0600 file after an overwrite confirm when the file exists.
 func (r *initRunner) promptEntry(cand initCandidate) (remoteEntry, error) {
 	name := cand.Name
 	labelsStr := labelsString(cand.Labels)
@@ -548,10 +550,11 @@ func (r *initRunner) promptEntry(cand initCandidate) (remoteEntry, error) {
 	err := huh.NewForm(huh.NewGroup(
 		huh.NewInput().Title("remote name").Value(&name),
 		huh.NewInput().Title("labels (k=v, comma-separated)").Value(&labelsStr),
-		huh.NewSelect[string]().Title("credential source").Options(
-			huh.NewOption("env var (BOUINE_TOKEN_<NAME>)", "env"),
-			huh.NewOption("token file (written at 0600)", "file"),
-			huh.NewOption("none", "none"),
+		huh.NewSelect[string]().Title("How should bouine authenticate to this remote?").Options(
+			huh.NewOption(fmt.Sprintf("environment variable (default %s), token stays in your shell", defaultTokenEnv(name)), "env"),
+			huh.NewOption(fmt.Sprintf("paste a token now (saved to %s at 0600)", defaultTokenFilePath(name)), "file"),
+			huh.NewOption("use an existing token file (path only, nothing written)", "file-existing"),
+			huh.NewOption("no token (local or unauthenticated admin only)", "none"),
 		).Value(&cred),
 	)).WithProgramOptions(tea.WithContext(r.ctx)).Run()
 	if err != nil {
@@ -564,13 +567,20 @@ func (r *initRunner) promptEntry(cand initCandidate) (remoteEntry, error) {
 	entry := remoteEntry{Name: name, Server: cand.Server, Labels: labels, Context: cand.Context}
 	switch cred {
 	case "file":
-		path, token, err := r.promptTokenFile(name)
+		path, token, err := r.promptNewTokenFile(name)
 		if err != nil {
 			return remoteEntry{}, err
 		}
-		if err := writeTokenFile(path, token); err != nil {
-			return remoteEntry{}, exitWith(ExitLocal, err)
+		if err := r.writeTokenFileConfirmed(path, token); err != nil {
+			return remoteEntry{}, err
 		}
+		entry.TokenFile = path
+	case "file-existing":
+		path, err := r.promptExistingTokenFile()
+		if err != nil {
+			return remoteEntry{}, err
+		}
+		warnIfTokenFileUnusable(r.errOut, path)
 		entry.TokenFile = path
 	case "env":
 		envName := defaultTokenEnv(name)
@@ -585,22 +595,100 @@ func (r *initRunner) promptEntry(cand initCandidate) (remoteEntry, error) {
 	return entry, nil
 }
 
-// promptTokenFile asks the token file path (defaulted) and the token
-// itself (echo off).
-func (r *initRunner) promptTokenFile(name string) (string, string, error) {
+// promptNewTokenFile asks where to save a pasted token (the default path
+// is shown in the field and its description) and the token itself (echo
+// off). Nothing is written here; the caller confirms overwrites first
+// (issue #972).
+func (r *initRunner) promptNewTokenFile(name string) (string, string, error) {
 	path := defaultTokenFilePath(name)
 	token := ""
 	err := huh.NewForm(huh.NewGroup(
-		huh.NewInput().Title("token file path").Value(&path),
-		huh.NewInput().Title("token").EchoMode(huh.EchoModePassword).Value(&token),
+		huh.NewInput().Title("Where to save the token file?").Description("default: "+path).Value(&path),
+		huh.NewInput().Title("token (echo off)").EchoMode(huh.EchoModePassword).Value(&token),
 	)).WithProgramOptions(tea.WithContext(r.ctx)).Run()
 	if err != nil {
 		return "", "", err
+	}
+	path = expandHome(strings.TrimSpace(path))
+	if path == "" {
+		return "", "", exitWith(ExitUsage, errors.New("empty token file path"))
 	}
 	if strings.TrimSpace(token) == "" {
 		return "", "", exitWith(ExitUsage, errors.New("empty token"))
 	}
 	return path, strings.TrimSpace(token), nil
+}
+
+// promptExistingTokenFile asks for the path of an externally managed
+// token file (secret manager, SOPS, 1Password...). Nothing is written;
+// only the path lands in the remotes file (issue #972).
+func (r *initRunner) promptExistingTokenFile() (string, error) {
+	path := ""
+	err := huh.NewForm(huh.NewGroup(
+		huh.NewInput().Title("Path to the existing token file (nothing will be written)").Value(&path),
+	)).WithProgramOptions(tea.WithContext(r.ctx)).Run()
+	if err != nil {
+		return "", err
+	}
+	path = expandHome(strings.TrimSpace(path))
+	if path == "" {
+		return "", exitWith(ExitUsage, errors.New("empty token file path"))
+	}
+	return path, nil
+}
+
+// writeTokenFileConfirmed writes a pasted token to path, asking first
+// when the file already exists; writeTokenFile never truncates silently
+// anymore (issue #972).
+func (r *initRunner) writeTokenFileConfirmed(path, token string) error {
+	err := writeTokenFile(path, token, false)
+	if err == nil {
+		return nil
+	}
+	if !errors.Is(err, errTokenFileExists) {
+		return exitWith(ExitLocal, err)
+	}
+	overwrite := false
+	if err := huh.NewForm(huh.NewGroup(
+		huh.NewConfirm().
+			Title(fmt.Sprintf("Token file %s already exists. Overwrite it?", path)).
+			Affirmative("Yes, overwrite").
+			Negative("No, abort").
+			Value(&overwrite),
+	)).WithProgramOptions(tea.WithContext(r.ctx)).Run(); err != nil {
+		return err
+	}
+	if !overwrite {
+		return errAbortInit
+	}
+	if err := writeTokenFile(path, token, true); err != nil {
+		return exitWith(ExitLocal, err)
+	}
+	return nil
+}
+
+// warnIfTokenFileUnusable prints a non-fatal warning when an existing
+// token file is missing or not mode 0600; resolveToken enforces both at
+// use time, so this only surfaces the mistake earlier.
+func warnIfTokenFileUnusable(w io.Writer, path string) {
+	fi, err := os.Stat(path) //nolint:gosec // operator-typed path, not derived from a request
+	switch {
+	case err != nil:
+		_, _ = fmt.Fprintf(w, "warning: token file %s is not readable yet: %v\n", path, err)
+	case fi.Mode().Perm() != 0o600:
+		_, _ = fmt.Fprintf(w, "warning: token file %s has mode %#o; it must be 0600 when the remote is used\n", path, fi.Mode().Perm())
+	}
+}
+
+// expandHome expands a leading "~/" to the user's home directory; the
+// remotes-file loader only runs os.ExpandEnv, which does not touch "~".
+func expandHome(path string) string {
+	if path == "~" || strings.HasPrefix(path, "~/") {
+		if home, err := os.UserHomeDir(); err == nil {
+			return filepath.Join(home, strings.TrimPrefix(path[1:], "/"))
+		}
+	}
+	return path
 }
 
 // confirmWrite asks before touching the remotes file (interactive only).
@@ -638,7 +726,9 @@ func buildEntryNonInteractive(cand initCandidate, opts initOptions) (remoteEntry
 		if token == "" {
 			return remoteEntry{}, exitWith(ExitUsage, fmt.Errorf("no token available: set $%s or $%s", envToken, defaultTokenEnv(cand.Name)))
 		}
-		if err := writeTokenFile(opts.tokenFile, token); err != nil {
+		// Non-interactive --token-file keeps its historical behavior:
+		// the file is (re)written from $BOUINE_TOKEN without prompting.
+		if err := writeTokenFile(opts.tokenFile, token, true); err != nil {
 			return remoteEntry{}, exitWith(ExitLocal, err)
 		}
 		entry.TokenFile = opts.tokenFile

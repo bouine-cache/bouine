@@ -154,21 +154,14 @@ func runInit(cmd *cobra.Command) error {
 	if err != nil {
 		return r.wrapCancel(err)
 	}
-	results, failed := r.verifyAll(entries, pendings, opts.noVerify)
-	if err := r.ctx.Err(); err != nil {
-		return r.wrapCancel(err)
+	// Reject invalid combinations before anything is written or probed:
+	// persist-time validation would otherwise fire only after token
+	// files have been written.
+	if err := validateEntries(entries, pendings); err != nil {
+		return err
 	}
-	if !nonInteractive {
-		if err := r.confirmWrite(path, failed > 0 && opts.force); err != nil {
-			return r.wrapCancel(err)
-		}
-	}
-	if failed > 0 && !opts.force {
-		return exitWith(ExitTransient, fmt.Errorf("%d of %d remotes failed verification; nothing written (use --force to write anyway)", failed, len(entries)))
-	}
-	// Pasted tokens are written only now, after the write was confirmed,
-	// so an abort above leaves every token file untouched (issue #972).
-	if err := r.writePendingTokenFiles(pendings); err != nil {
+	results, failed, err := r.verifyAndConfirm(path, entries, pendings, opts, nonInteractive)
+	if err != nil {
 		return r.wrapCancel(err)
 	}
 	current, err := r.persist(path, entries, results, opts)
@@ -177,6 +170,33 @@ func runInit(cmd *cobra.Command) error {
 	}
 	r.smokeTest(entries, results)
 	return r.report(cmd, path, current, results, failed)
+}
+
+// verifyAndConfirm verifies every entry, asks before writing
+// (interactive only), then writes the pasted token files. Pasted tokens
+// are written only after the write was confirmed, so an abort leaves
+// every token file untouched (issue #972). It returns the per-remote
+// results and the verification failure count.
+func (r *initRunner) verifyAndConfirm(path string, entries []remoteEntry, pendings []pendingTokenWrite, opts initOptions, nonInteractive bool) ([]initRemoteResult, int, error) {
+	results, failed := r.verifyAll(entries, pendings, opts.noVerify)
+	if err := r.ctx.Err(); err != nil {
+		return nil, 0, err
+	}
+	if !nonInteractive {
+		if err := r.confirmWrite(path, failed > 0 && opts.force); err != nil {
+			return nil, 0, err
+		}
+	}
+	if failed > 0 && !opts.force {
+		return nil, 0, exitWith(ExitTransient, fmt.Errorf("%d of %d remotes failed verification; nothing written (use --force to write anyway)", failed, len(entries)))
+	}
+	if err := r.writePendingTokenFiles(pendings); err != nil {
+		return nil, 0, err
+	}
+	if err := r.ctx.Err(); err != nil {
+		return nil, 0, err
+	}
+	return results, failed, nil
 }
 
 // wrapCancel maps user aborts to a clean exit 0 and signal cancellation
@@ -234,6 +254,31 @@ func (r *initRunner) buildEntries(cands []initCandidate, opts initOptions, nonIn
 		entries = append(entries, entry)
 	}
 	return entries, pendings, nil
+}
+
+// validateEntries rejects invalid combinations before anything is
+// written or probed: empty or duplicate remote names (which would only
+// fail at persist time, after token files are written) and duplicate
+// pasted token-file paths (one file cannot hold two remotes' tokens).
+func validateEntries(entries []remoteEntry, pendings []pendingTokenWrite) error {
+	seenNames := make(map[string]bool, len(entries))
+	for _, e := range entries {
+		if strings.TrimSpace(e.Name) == "" {
+			return exitWith(ExitUsage, errors.New("remote name must not be empty"))
+		}
+		if seenNames[e.Name] {
+			return exitWith(ExitUsage, fmt.Errorf("duplicate remote name %q", e.Name))
+		}
+		seenNames[e.Name] = true
+	}
+	seenPaths := make(map[string]bool, len(pendings))
+	for _, p := range pendings {
+		if seenPaths[p.path] {
+			return exitWith(ExitUsage, fmt.Errorf("token file %s chosen for more than one remote; use a distinct file per remote", p.path))
+		}
+		seenPaths[p.path] = true
+	}
+	return nil
 }
 
 // verifyAll probes every entry (GET /version + authenticated
@@ -616,21 +661,30 @@ func (r *initRunner) promptEntry(cand initCandidate) (remoteEntry, *pendingToken
 	if labelsStr == "{}" {
 		labelsStr = ""
 	}
-	cred := "env"
 	err := huh.NewForm(huh.NewGroup(
-		huh.NewInput().Title("remote name").Value(&name),
-		huh.NewInput().Title("labels (k=v, comma-separated)").Value(&labelsStr),
-		huh.NewSelect[string]().Title("How should bouine authenticate to this remote?").
-			// OptionsFunc tracks the name field: the default env var and
-			// token path in the labels follow a rename done above.
-			OptionsFunc(func() []huh.Option[string] {
-				return []huh.Option[string]{
-					huh.NewOption(fmt.Sprintf("environment variable (default %s), token stays in your shell", defaultTokenEnv(name)), "env"),
-					huh.NewOption(fmt.Sprintf("paste a token now (saved to %s at 0600)", defaultTokenFilePath(name)), "file"),
-					huh.NewOption("use an existing token file (path only, nothing written)", "file-existing"),
-					huh.NewOption("no token (local or unauthenticated admin only)", "none"),
+		huh.NewInput().Title("remote name").Value(&name).
+			Validate(func(s string) error {
+				if strings.TrimSpace(s) == "" {
+					return errors.New("name must not be empty")
 				}
-			}, &name).Value(&cred),
+				return nil
+			}),
+		huh.NewInput().Title("labels (k=v, comma-separated)").Value(&labelsStr),
+	)).WithProgramOptions(tea.WithContext(r.ctx)).Run()
+	if err != nil {
+		return remoteEntry{}, nil, err
+	}
+	// The credential options are computed once from the final name, in a
+	// second form: binding the live-edited name via OptionsFunc raced with
+	// the input field writing it on every keystroke.
+	cred := "env"
+	err = huh.NewForm(huh.NewGroup(
+		huh.NewSelect[string]().Title("How should bouine authenticate to this remote?").Options(
+			huh.NewOption(fmt.Sprintf("environment variable (default %s), token stays in your shell", defaultTokenEnv(name)), "env"),
+			huh.NewOption(fmt.Sprintf("paste a token now (saved to %s at 0600)", defaultTokenFilePath(name)), "file"),
+			huh.NewOption("use an existing token file (path only, nothing written)", "file-existing"),
+			huh.NewOption("no token (local or unauthenticated admin only)", "none"),
+		).Value(&cred),
 	)).WithProgramOptions(tea.WithContext(r.ctx)).Run()
 	if err != nil {
 		return remoteEntry{}, nil, err

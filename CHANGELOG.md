@@ -12,26 +12,28 @@ the curated, human-readable summary.
 
 ### Added
 
-- Read-only admin subcommands are now deterministic behind a load-balanced
-  admin Service (`kube://` remotes), where the answering pod is arbitrary
-  (#971):
-  - `bouine explain <url> --peer` shows the answering node's document next to
-    the ring owner's: in strong cluster mode a non-owner answering node
-    forwards to the owner over the new token-exempt peer RPC
-    `GET /v1/peer/explain?url=...` (older peers answer non-200 — 401 on a
-    token-protected peer — and the caller falls back to local, marked
-    `partial`); `--peer` is a no-op when the
-    answering node is the owner, and `GET /v1/explain?url=...&peer=1`
-    exposes the same forwarding server-side. Explain documents now name the
-    answering node (`cluster.node`).
-  - `bouine keys top|recent --cluster` merges every peer's URL ring from one
+- Read-only admin subcommands now target the cluster by default, so they are
+  deterministic behind a load-balanced admin Service (`kube://` remotes),
+  where the answering pod is arbitrary (#971); `--node` opts out to the
+  answering node only:
+  - `bouine explain <url>` (default) is the owner-targeted read: in strong
+    cluster mode a non-owner answering node forwards to the ring owner over
+    the new token-exempt peer RPC `GET /v1/peer/explain?url=...` (older peers
+    answer non-200 — 401 on a token-protected peer — and the caller falls
+    back to local, marked `partial`); the forwarding is a no-op when the
+    answering node is the owner, and `GET /v1/explain?url=...` exposes it
+    server-side while `node=1` serves the local document. Explain documents
+    name the node that produced them (`cluster.node`) and text output leads
+    with a `node:` attribution header.
+  - `bouine keys top|recent` (default) merge every peer's URL ring from one
     `/v1/peer/metrics` fan-out (the per-peer payload now carries the
     stale/revalidated/bypass/lastSeen columns and cumulative store stats);
     peers that did not answer live are listed and mark the result `partial`.
-  - `bouine status --cluster` gains a `cache_cluster` section summing the
-    cumulative store stats across peers (the local `cache` section is
-    unchanged; ring-window counters are not mixed in); stale or
-    store-stats-less peers mark it `partial`.
+  - `bouine status` (default) aggregates peer stats in one peer-metrics
+    round-trip and gains a `cache_cluster` section summing the cumulative
+    store stats across peers (the local `cache` section is unchanged; on a
+    standalone node the self-only aggregate is omitted; ring-window counters
+    are not mixed in); stale or store-stats-less peers mark it `partial`.
   - `bouine version` prints the answering node (`/version` now reports
     `node`) and every peer's gossiped daemon version, warning on mismatch
     during a rolling upgrade.
@@ -39,6 +41,15 @@ the curated, human-readable summary.
 
 ### Changed
 
+- **Migration note:** `bouine status` now aggregates peer stats by default
+  (#971); the previous `--cluster` flag is replaced by `--node` (node-local
+  report only), and `GET /v1/status` takes `node=1` instead of `cluster=1`
+  (the endpoint is Unstable, but the CLI flag was released in #813, so
+  scripts using `status --cluster` keep working unchanged — they now get
+  the default cluster view; use `status --node` for the old node-local
+  output). Same inversion for the #971 additions: `explain` and
+  `keys top|recent` are cluster-targeted by default with `--node` as the
+  node-local opt-out.
 - **Migration note:** the CLI remotes/config file is renamed `remotes.yaml`
   → `config.yaml` (default `~/.config/bouine/config.yaml`, overridable with
   `--config-file` / `$BOUINE_CONFIG_FILE`; if `config.yaml` is absent but

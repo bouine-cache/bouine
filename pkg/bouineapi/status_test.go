@@ -13,9 +13,9 @@ import (
 
 func TestClient_Status(t *testing.T) {
 	t.Parallel()
-	var gotCluster string
+	var gotNode string
 	srv := fasthttptest.NewServer(t, func(ctx *fasthttp.RequestCtx) {
-		gotCluster = string(ctx.QueryArgs().Peek("cluster"))
+		gotNode = string(ctx.QueryArgs().Peek("node"))
 		writeJSON(ctx, StatusReport{
 			Node: StatusNode{Name: "bouine-0", Version: "0.6.0", Ready: true, UptimeSec: 42},
 			Cache: StatusCache{
@@ -39,7 +39,7 @@ func TestClient_Status(t *testing.T) {
 	c := New("http://" + srv.Addr)
 	got, err := c.Status(context.Background(), false)
 	require.NoError(t, err, "Status")
-	assert.Equal(t, "", gotCluster, "no cluster param by default")
+	assert.Equal(t, "", gotNode, "no node param by default (cluster view, issue #971)")
 	require.Equal(t, "bouine-0", got.Node.Name)
 	require.True(t, got.Node.Ready)
 	assert.Equal(t, int64(42), got.Node.UptimeSec)
@@ -54,11 +54,11 @@ func TestClient_Status(t *testing.T) {
 	assert.Len(t, got.Insights, 1)
 }
 
-func TestClient_StatusCluster(t *testing.T) {
+func TestClient_StatusNode(t *testing.T) {
 	t.Parallel()
 	srv := fasthttptest.NewServer(t, func(ctx *fasthttp.RequestCtx) {
-		if string(ctx.QueryArgs().Peek("cluster")) != "1" {
-			ctx.Error("missing cluster=1", fasthttp.StatusBadRequest)
+		if string(ctx.QueryArgs().Peek("node")) != "1" {
+			ctx.Error("missing node=1", fasthttp.StatusBadRequest)
 			return
 		}
 		writeJSON(ctx, StatusReport{Node: StatusNode{Name: "bouine-0"}})
@@ -67,6 +67,6 @@ func TestClient_StatusCluster(t *testing.T) {
 
 	c := New("http://" + srv.Addr)
 	got, err := c.Status(context.Background(), true)
-	require.NoError(t, err, "Status cluster")
+	require.NoError(t, err, "Status node-local")
 	assert.Equal(t, "bouine-0", got.Node.Name)
 }

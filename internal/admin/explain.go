@@ -31,12 +31,11 @@ type ExplainResult struct {
 	Bans        []ExplainBan        `json:"bans"`
 	Cluster     ExplainCluster      `json:"cluster"`
 	Stored      ExplainStored       `json:"stored"`
-	// Partial marks a document that was requested owner-targeted
-	// (peer=true) but could not be answered from the owner: the
-	// document is this node's local view, not the authoritative one
-	// (cluster mode eventual, or the owner unreachable / too old to
-	// serve the peer explain RPC). Default (peer=false) is never
-	// partial. Issue #971.
+	// Partial marks a cluster-targeted (default) document that could
+	// not be answered from the ring owner: the document is the
+	// answering node's local view, not the authoritative one (the
+	// owner unreachable / too old to serve the peer explain RPC).
+	// Node-local (node=true) documents are never partial. Issue #971.
 	Partial bool `json:"partial,omitempty"`
 	// PeerError carries the owner-query failure when Partial is set;
 	// the local document is still served — a peer outage must not
@@ -144,9 +143,9 @@ type ExplainBan struct {
 // load-balanced admin Service the answering pod is arbitrary, so the
 // document must name it).
 type ExplainCluster struct {
-	// Node is the answering node's name. On a forwarded (peer=true)
-	// answer this is the owner, because the owner produced the
-	// document.
+	// Node is the node that produced the document. On a forwarded
+	// (cluster-default) answer this is the ring owner, because the
+	// owner produced the document.
 	Node      string `json:"node,omitempty"`
 	OwnerPeer string `json:"owner_peer,omitempty"`
 	Local     bool   `json:"local"`

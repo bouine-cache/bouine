@@ -85,9 +85,10 @@ type KeysFindResult struct {
 // ring's recorded traffic. The ring samples non-HIT requests
 // (url_ring_sample_rate) over URL prefixes, capped at the ring
 // capacity — a request-traffic view of what the node is missing on,
-// not a storage inventory. With cluster=true (issue #971) the listing
-// is the merge of every peer's ring instead, and Peers/Partial report
-// which nodes answered and which were stale or unreachable.
+// not a storage inventory. The default (issue #971) is the merge of
+// every peer's ring (cluster view), and Peers/Partial report which
+// nodes answered and which were stale or unreachable; node=true serves
+// this node's ring only.
 //
 // Unstable.
 //
@@ -108,7 +109,8 @@ type KeysTopResult struct {
 	Entries    []KeysTopEntry `json:"entries"`
 	// Node is the answering node's name (issue #971).
 	Node string `json:"node,omitempty"`
-	// Cluster marks a cluster-aggregated listing (cluster=true).
+	// Cluster marks a cluster-aggregated listing (the default;
+	// node=true serves the answering node's ring only).
 	Cluster bool `json:"cluster,omitempty"`
 	// Partial is set when some peer did not answer (or answered
 	// stale from its last-known summary): the listing is incomplete
@@ -172,9 +174,9 @@ func (s *Server) keysTop(ctx *fasthttp.RequestCtx, kind string) {
 		writeJSON(ctx, fasthttp.StatusBadRequest, map[string]string{"error": "class must be one of miss, stale, revalidated, bypass"})
 		return
 	}
-	v := string(ctx.QueryArgs().Peek("cluster"))
-	cluster := v == "1" || v == "true"
-	result := s.cfg.KeysTopFn(context.Background(), kind, class, limit, cluster)
+	v := string(ctx.QueryArgs().Peek("node"))
+	node := v == "1" || v == "true"
+	result := s.cfg.KeysTopFn(context.Background(), kind, class, limit, node)
 	s.recordOp("keys "+kind, class, "ok")
 	writeJSON(ctx, fasthttp.StatusOK, result)
 }

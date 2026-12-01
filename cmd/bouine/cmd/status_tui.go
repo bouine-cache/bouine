@@ -70,7 +70,7 @@ type statusTUI struct { //nolint:govet // fieldalignment: TUI state grouped by r
 	report  *bouineapi.StatusReport
 	prev    *bouineapi.StatusReport
 	fetchEr error
-	cluster bool
+	node    bool
 	pending bool
 	now     time.Time
 	width   int
@@ -78,12 +78,12 @@ type statusTUI struct { //nolint:govet // fieldalignment: TUI state grouped by r
 	cycle   time.Duration
 }
 
-func newStatusTUI(client *bouineapi.Client, ctx context.Context, r *lipgloss.Renderer, cluster bool, interval time.Duration) *statusTUI {
+func newStatusTUI(client *bouineapi.Client, ctx context.Context, r *lipgloss.Renderer, node bool, interval time.Duration) *statusTUI {
 	return &statusTUI{
 		client:  client,
 		ctx:     ctx,
 		palette: newTuiPalette(r),
-		cluster: cluster,
+		node:    node,
 		width:   80,
 		height:  24,
 		cycle:   interval,
@@ -99,9 +99,9 @@ func (m *statusTUI) fetch() tea.Cmd {
 		return nil
 	}
 	m.pending = true
-	client, ctx, cluster := m.client, m.ctx, m.cluster
+	client, ctx, node := m.client, m.ctx, m.node
 	return func() tea.Msg {
-		report, err := client.Status(ctx, cluster)
+		report, err := client.Status(ctx, node)
 		return statusMsg{report: report, err: err, at: time.Now()}
 	}
 }
@@ -136,7 +136,7 @@ func (m *statusTUI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		case "q", "esc", "ctrl+c":
 			return m, tea.Quit
 		case "c":
-			m.cluster = !m.cluster
+			m.node = !m.node
 			return m, m.fetch()
 		case "r":
 			return m, m.fetch()
@@ -154,7 +154,7 @@ func (m *statusTUI) View() string {
 	}
 	return renderStatusFrame(m.palette, m.report, m.prev, frameMeta{
 		interval: m.cycle,
-		cluster:  m.cluster,
+		node:     m.node,
 		keys:     true,
 		fetchEr:  m.fetchEr,
 		width:    m.width,
@@ -165,9 +165,9 @@ func (m *statusTUI) View() string {
 // command context (SIGINT via NotifyContext) quits the program, and
 // the SDK now honors cancellation mid-exchange, so a Ctrl-C during an
 // in-flight frame aborts promptly.
-func runStatusTUI(ctx context.Context, client *bouineapi.Client, cluster bool, interval time.Duration) error {
+func runStatusTUI(ctx context.Context, client *bouineapi.Client, node bool, interval time.Duration) error {
 	renderer := lipgloss.NewRenderer(os.Stdout)
-	prog := tea.NewProgram(newStatusTUI(client, ctx, renderer, cluster, interval), tea.WithAltScreen())
+	prog := tea.NewProgram(newStatusTUI(client, ctx, renderer, node, interval), tea.WithAltScreen())
 	ctxDone := make(chan struct{})
 	go func() {
 		select {

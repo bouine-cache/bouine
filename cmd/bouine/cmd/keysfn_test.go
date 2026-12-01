@@ -132,6 +132,8 @@ func TestKeysFindFn_ResolvesAndProbes(t *testing.T) {
 
 // TestKeysTopFn_ServesRing pins the top/recent provider against the
 // real URL ring: kind routing, breakdown, and the sample rate report.
+// With no dashboard handler wired, the default (node=false) falls
+// back to the local ring.
 func TestKeysTopFn_ServesRing(t *testing.T) {
 	t.Parallel()
 	e, rs := keysFixture(t)
@@ -187,10 +189,10 @@ func keysDashFixture(t *testing.T, rs *runState, peerSummary observability.Metri
 	return dash, peerSrv.Close
 }
 
-// TestKeysTopFn_ClusterMergesPeers pins the --cluster listing (issue
-// #971): the result equals the merge of the per-pod rings, including
-// the stale/bypass/lastSeen columns that URLStats() now carries, and
-// the peer coverage is reported.
+// TestKeysTopFn_ClusterMergesPeers pins the default cluster listing
+// (issue #971): the result equals the merge of the per-pod rings,
+// including the stale/bypass/lastSeen columns that URLStats() now
+// carries, and the peer coverage is reported.
 func TestKeysTopFn_ClusterMergesPeers(t *testing.T) {
 	t.Parallel()
 	e, rs := keysFixture(t)
@@ -206,7 +208,7 @@ func TestKeysTopFn_ClusterMergesPeers(t *testing.T) {
 	t.Cleanup(cleanup)
 
 	fn := e.keysTopFn(rs, dash)
-	res := fn(context.Background(), "top", "", 10, true)
+	res := fn(context.Background(), "top", "", 10, false)
 	assert.True(t, res.Cluster)
 	assert.False(t, res.Partial)
 	assert.Equal(t, "test-node", res.Node)
@@ -226,13 +228,14 @@ func TestKeysTopFn_ClusterMergesPeers(t *testing.T) {
 	assert.Equal(t, int64(3), byPrefix["/peer/only"].Requests, "a peer-only prefix appears")
 
 	// Class filter applies after the merge.
-	staleOnly := fn(context.Background(), "top", "stale", 10, true)
+	staleOnly := fn(context.Background(), "top", "stale", 10, false)
 	for _, en := range staleOnly.Entries {
 		assert.Positive(t, en.Stale, "class=stale keeps only prefixes with stale traffic")
 	}
 
-	// Local mode is unchanged by the cluster path existing.
-	local := fn(context.Background(), "top", "", 10, false)
+	// node=true is the node-local listing, unchanged by the cluster
+	// path existing.
+	local := fn(context.Background(), "top", "", 10, true)
 	assert.False(t, local.Cluster)
 	assert.Empty(t, local.Peers)
 	assert.Equal(t, int64(4), local.Entries[0].Requests)
@@ -260,7 +263,7 @@ func TestKeysTopFn_ClusterPartialOnUnreachablePeer(t *testing.T) {
 		Version:  "test",
 	})
 
-	res := e.keysTopFn(rs, dash)(context.Background(), "top", "", 10, true)
+	res := e.keysTopFn(rs, dash)(context.Background(), "top", "", 10, false)
 	assert.True(t, res.Cluster)
 	assert.True(t, res.Partial)
 	require.Len(t, res.Peers, 2)

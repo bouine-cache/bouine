@@ -125,21 +125,21 @@ func TestKeysTopEndpoint_Parameters(t *testing.T) {
 	t.Parallel()
 	var gotKind, gotClass string
 	var gotLimit int
-	var gotCluster bool
-	top := Config{KeysTopFn: func(_ context.Context, kind, class string, limit int, cluster bool) KeysTopResult {
-		gotKind, gotClass, gotLimit, gotCluster = kind, class, limit, cluster
+	var gotNode bool
+	top := Config{KeysTopFn: func(_ context.Context, kind, class string, limit int, node bool) KeysTopResult {
+		gotKind, gotClass, gotLimit, gotNode = kind, class, limit, node
 		return KeysTopResult{Kind: kind, Class: class, Limit: limit, SampleRate: 100,
 			Entries: []KeysTopEntry{{Prefix: "/a/one", Requests: 3, Misses: 3}}}
 	}}
 
-	// Defaults: limit 20, no class.
+	// Defaults: limit 20, no class, cluster view (node=false).
 	s := keysServer(t, top)
 	status, body := authedGet(t, s, "/v1/keys/top")
 	require.Equal(t, fasthttp.StatusOK, status, "body: %s", body)
 	assert.Equal(t, "top", gotKind)
 	assert.Equal(t, 20, gotLimit)
 	assert.Equal(t, "", gotClass)
-	assert.False(t, gotCluster)
+	assert.False(t, gotNode)
 
 	// /v1/keys/recent routes the same provider with kind=recent.
 	s = keysServer(t, top)
@@ -156,19 +156,20 @@ func TestKeysTopEndpoint_Parameters(t *testing.T) {
 	require.Len(t, got.Entries, 1)
 	assert.Equal(t, "/a/one", got.Entries[0].Prefix)
 
-	// cluster=1 reaches the provider (issue #971).
+	// node=1 reaches the provider as node-local (issue #971); the
+	// default (no param) is the cluster view.
 	s = keysServer(t, top)
-	status, body = authedGet(t, s, "/v1/keys/top?cluster=1")
+	status, body = authedGet(t, s, "/v1/keys/top?node=1")
 	require.Equal(t, fasthttp.StatusOK, status, "body: %s", body)
-	assert.True(t, gotCluster)
+	assert.True(t, gotNode)
 	s = keysServer(t, top)
-	status, _ = authedGet(t, s, "/v1/keys/top?cluster=true")
+	status, _ = authedGet(t, s, "/v1/keys/top?node=true")
 	require.Equal(t, fasthttp.StatusOK, status)
-	assert.True(t, gotCluster)
+	assert.True(t, gotNode)
 	s = keysServer(t, top)
-	status, _ = authedGet(t, s, "/v1/keys/recent?cluster=0")
+	status, _ = authedGet(t, s, "/v1/keys/recent?node=0")
 	require.Equal(t, fasthttp.StatusOK, status)
-	assert.False(t, gotCluster)
+	assert.False(t, gotNode)
 
 	// Out-of-range and non-numeric limits are 400s.
 	for _, q := range []string{"?limit=0", "?limit=-1", "?limit=513", "?limit=abc"} {

@@ -42,17 +42,19 @@ type Config struct {
 	CacheCheckFn func(ctx context.Context, rawURL string) CacheCheckResult
 	// ExplainFn builds the decision-tree document for GET /v1/explain
 	// (bouine explain, issue #814). Read-only: side-effect-free store
-	// reads only. With peer=true in strong cluster mode the answering
-	// node forwards to the ring owner when it is not the owner itself
-	// (issue #971). nil disables the endpoint.
-	ExplainFn func(ctx context.Context, rawURL string, peer bool) ExplainResult
+	// reads only. The default (node=false) is the cluster view: in
+	// strong cluster mode the answering node forwards to the ring
+	// owner when it is not the owner itself (issue #971); node=true
+	// serves the answering node's local document only. nil disables
+	// the endpoint.
+	ExplainFn func(ctx context.Context, rawURL string, node bool) ExplainResult
 	ConfigFn  func() any
 	StatsFn   func() api.Stats
 	// StatusFn builds the node-status document for GET /v1/status
-	// (bouine status, issue #813). cluster=true asks for the
-	// one-round-trip peer aggregation; the default is node-local data
-	// only. nil disables the endpoint.
-	StatusFn func(ctx context.Context, cluster bool) StatusReport
+	// (bouine status, issue #813). The default (node=false) asks for
+	// the one-round-trip peer aggregation (issue #971); node=true
+	// serves node-local data only. nil disables the endpoint.
+	StatusFn func(ctx context.Context, node bool) StatusReport
 	// HotKnobsFn serves GET /v1/config/hot (bouine config get/diff,
 	// issue #815). nil disables the endpoint.
 	HotKnobsFn func() []HotKnob
@@ -74,10 +76,10 @@ type Config struct {
 	// KeysTopFn serves GET /v1/keys/top and GET /v1/keys/recent
 	// (bouine keys top/recent, issue #816): the URL ring's recorded
 	// traffic, kind "top" (most requests) or "recent" (latest
-	// activity). With cluster=true (issue #971) the listing is the
-	// merge of every peer's ring from one peer-metrics fan-out.
-	// nil disables both endpoints.
-	KeysTopFn func(ctx context.Context, kind, class string, limit int, cluster bool) KeysTopResult
+	// activity). The default (node=false, issue #971) is the merge of
+	// every peer's ring from one peer-metrics fan-out; node=true
+	// serves this node's ring only. nil disables both endpoints.
+	KeysTopFn func(ctx context.Context, kind, class string, limit int, node bool) KeysTopResult
 	// PeerKeysFindHandler serves GET /v1/peer/keys/find: the peer
 	// side of the keys-query channel, answering another node's
 	// owner-state query for one key. nil (cluster disabled) leaves
@@ -648,7 +650,7 @@ func (s *Server) healthz(ctx *fasthttp.RequestCtx) {
 }
 
 func (s *Server) status(ctx *fasthttp.RequestCtx) {
-	v := string(ctx.QueryArgs().Peek("cluster"))
+	v := string(ctx.QueryArgs().Peek("node"))
 	writeJSON(ctx, fasthttp.StatusOK, s.cfg.StatusFn(ctx, v == "1" || v == "true"))
 }
 
@@ -1233,18 +1235,19 @@ func (s *Server) cacheCheck(ctx *fasthttp.RequestCtx) {
 
 // explain serves GET /v1/explain?url=... (issue #814): the full
 // decision tree for one URL, recomputed read-only. cachecheck stays
-// unchanged for back-compat; explain is additive. peer=1 (issue #971)
-// asks for the owner-targeted document: in strong cluster mode a
+// unchanged for back-compat; explain is additive. The default (issue
+// #971) is the owner-targeted document: in strong cluster mode a
 // non-owner forwards to the ring owner over the peer channel and
 // returns its document; otherwise the local document is served,
-// marked partial when the owner answer could not be fetched.
+// marked partial when the owner answer could not be fetched. node=1
+// asks for the answering node's local document only.
 func (s *Server) explain(ctx *fasthttp.RequestCtx) {
 	rawURL := string(ctx.QueryArgs().Peek("url"))
 	if rawURL == "" {
 		writeJSON(ctx, fasthttp.StatusBadRequest, map[string]string{"error": "missing url query parameter"})
 		return
 	}
-	v := string(ctx.QueryArgs().Peek("peer"))
-	peer := v == "1" || v == "true"
-	writeJSON(ctx, fasthttp.StatusOK, s.cfg.ExplainFn(context.Background(), rawURL, peer))
+	v := string(ctx.QueryArgs().Peek("node"))
+	node := v == "1" || v == "true"
+	writeJSON(ctx, fasthttp.StatusOK, s.cfg.ExplainFn(context.Background(), rawURL, node))
 }

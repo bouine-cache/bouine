@@ -14,7 +14,7 @@ import (
 // fullscreen TUI and the inline one-shot frame.
 type frameMeta struct {
 	fetchEr  error
-	cluster  bool
+	node     bool
 	keys     bool
 	interval time.Duration
 	width    int
@@ -37,12 +37,12 @@ func renderStatusFrame(p tuiPalette, r *bouineapi.StatusReport, prev *bouineapi.
 	b.WriteString(statusInsightsSection(p, r, width))
 	if meta.keys {
 		b.WriteString("\n" + p.dim.Render(strings.Repeat("─", width-2)) + "\n")
-		clusterState := "off"
-		if meta.cluster {
-			clusterState = "on"
+		nodeState := "off"
+		if meta.node {
+			nodeState = "on"
 		}
 		b.WriteString(p.dim.Render(fmt.Sprintf(
-			" q quit · r refresh · c cluster (%s) · Ctrl-C quit", clusterState)))
+			" q quit · r refresh · c node (%s) · Ctrl-C quit", nodeState)))
 	}
 	return b.String()
 }
@@ -55,8 +55,8 @@ func statusHeader(p tuiPalette, r *bouineapi.StatusReport, meta frameMeta, width
 	}
 	fmt.Fprintf(&b, " %s  %s  up %s  %s",
 		p.title.Render(r.Node.Name), r.Node.Version, formatUptime(r.Node.UptimeSec), ready)
-	if meta.cluster {
-		b.WriteString(p.dim.Render(fmt.Sprintf("  every %s · cluster on", meta.interval)))
+	if meta.node {
+		b.WriteString(p.dim.Render(fmt.Sprintf("  every %s · node on", meta.interval)))
 	} else if meta.interval > 0 {
 		b.WriteString(p.dim.Render(fmt.Sprintf("  every %s", meta.interval)))
 	}

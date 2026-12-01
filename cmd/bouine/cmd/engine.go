@@ -817,17 +817,18 @@ func (e *engine) adminPurgeFn(rs *runState, ctx context.Context) func(key api.Ke
 }
 
 // explainFn builds the admin explain closure (issue #814): the
-// decision-tree document for one URL, recomputed read-only. With
-// peer=true it routes through explainWithPeer (issue #971), which
-// forwards to the ring owner in strong cluster mode when this node is
-// not the owner. Split from swapAdminHandler to keep that builder
-// under the line budget.
-func explainFn(rs *runState) func(ctx context.Context, rawURL string, peer bool) admin.ExplainResult {
-	return func(ctx context.Context, rawURL string, peer bool) admin.ExplainResult {
-		if peer {
-			return explainWithPeer(ctx, rawURL, rs)
+// decision-tree document for one URL, recomputed read-only. The
+// default (node=false) routes through explainOwnerTargeted (issue
+// #971), which forwards to the ring owner in strong cluster mode when
+// this node is not the owner; node=true serves the local document.
+// Split from swapAdminHandler to keep that builder under the line
+// budget.
+func explainFn(rs *runState) func(ctx context.Context, rawURL string, node bool) admin.ExplainResult {
+	return func(ctx context.Context, rawURL string, node bool) admin.ExplainResult {
+		if node {
+			return explainURL(ctx, rawURL, rs)
 		}
-		return explainURL(ctx, rawURL, rs)
+		return explainOwnerTargeted(ctx, rawURL, rs)
 	}
 }
 

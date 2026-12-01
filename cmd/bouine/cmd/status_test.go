@@ -41,12 +41,14 @@ func statusFixture() bouineapi.StatusReport {
 	}
 }
 
-// statusStub serves the fixture at /v1/status.
+// statusStub serves the fixture at /v1/status. The default (no node
+// param, issue #971) is the cluster view, so the stub marks the peer
+// stale unless node=1 asks for the node-local report.
 func statusStub(t *testing.T) string {
 	t.Helper()
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		report := statusFixture()
-		if q := r.URL.Query().Get("cluster"); q == "1" || q == "true" {
+		if q := r.URL.Query().Get("node"); q != "1" && q != "true" {
 			report.Cluster.Peers[0].Stale = true
 		}
 		w.Header().Set("Content-Type", "application/json")
@@ -72,12 +74,13 @@ func TestStatusTextOutput(t *testing.T) {
 		"cluster\n    peer-fetch",
 		"insights",
 		"Hit rate is low",
+		"stale",
 	} {
 		assert.Contains(t, stdout, want)
 	}
+	assert.Contains(t, stdout, "100 req", "the default cluster view renders per-peer request counters")
 	assert.NotContains(t, stdout, "hop-limit", "dropped from the plain cluster line")
 	assert.NotContains(t, stdout, "pe:", "counter labels must be human-readable")
-	assert.NotContains(t, stdout, "stale", "local mode has no request counters")
 }
 
 func TestStatusJSONOutput(t *testing.T) {
@@ -92,12 +95,11 @@ func TestStatusJSONOutput(t *testing.T) {
 	require.Len(t, got.Insights, 1)
 }
 
-func TestStatusClusterFlag(t *testing.T) {
+func TestStatusNodeFlag(t *testing.T) {
 	server := statusStub(t)
-	stdout, _, err := run(t, "status", "--server", server, "--cluster")
+	stdout, _, err := run(t, "status", "--server", server, "--node")
 	require.NoError(t, err)
-	assert.Contains(t, stdout, "stale", "cluster mode renders the stale flag")
-	assert.True(t, strings.Contains(stdout, "100 req"), "cluster mode renders per-peer request counters")
+	assert.NotContains(t, stdout, "stale", "node-local mode carries no stale peer flag (issue #971)")
 }
 
 // TestStatusWatchAbortsInFlightFetchOnCancel pins the Ctrl-C contract:

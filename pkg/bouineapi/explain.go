@@ -30,7 +30,7 @@ type ExplainResult struct {
 	Bans        []ExplainBan        `json:"bans"`
 	Cluster     ExplainCluster      `json:"cluster"`
 	Stored      ExplainStored       `json:"stored"`
-	// Partial marks an owner-targeted (peer=true) document that
+	// Partial marks a cluster-targeted (default) document that
 	// could not be answered from the ring owner; it is the answering
 	// node's local view instead (issue #971).
 	Partial bool `json:"partial,omitempty"`
@@ -129,13 +129,15 @@ type ExplainCluster struct {
 
 // Explain fetches the decision-tree document for one URL (bouine
 // explain, issue #814). Read-only on the server: side-effect-free
-// store reads only. With peer=true in strong cluster mode a non-owner
-// answering node returns the ring owner's document; when the owner
-// cannot be reached the local document is returned with Partial set.
-func (c *Client) Explain(ctx context.Context, rawURL string, peer bool) (*ExplainResult, error) {
+// store reads only. The default (node=false) is the cluster view: in
+// strong cluster mode a non-owner answering node returns the ring
+// owner's document; when the owner cannot be reached the local
+// document is returned with Partial set. node=true asks for the
+// answering node's local document only.
+func (c *Client) Explain(ctx context.Context, rawURL string, node bool) (*ExplainResult, error) {
 	path := "/v1/explain?url=" + url.QueryEscape(rawURL)
-	if peer {
-		path += "&peer=1"
+	if node {
+		path += "&node=1"
 	}
 	var out ExplainResult
 	if err := c.get(ctx, path, &out); err != nil {

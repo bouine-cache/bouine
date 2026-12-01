@@ -52,27 +52,27 @@ func TestStatusEndpoint_ServesReport(t *testing.T) {
 	require.Len(t, got.Insights, 1)
 }
 
-func TestStatusEndpoint_ClusterParam(t *testing.T) {
+func TestStatusEndpoint_NodeParam(t *testing.T) {
 	t.Parallel()
 	cases := map[string]bool{
-		"/v1/status":              false,
-		"/v1/status?":             false,
-		"/v1/status?cluster":      false,
-		"/v1/status?cluster=0":    false,
-		"/v1/status?cluster=1":    true,
-		"/v1/status?cluster=true": true,
+		"/v1/status":           false,
+		"/v1/status?":          false,
+		"/v1/status?node":      false,
+		"/v1/status?node=0":    false,
+		"/v1/status?node=1":    true,
+		"/v1/status?node=true": true,
 	}
 	for path, want := range cases {
 		t.Run(path, func(t *testing.T) {
 			t.Parallel()
 			var got bool
-			s := statusServer(t, func(_ context.Context, cluster bool) StatusReport {
-				got = cluster
+			s := statusServer(t, func(_ context.Context, node bool) StatusReport {
+				got = node
 				return StatusReport{}
 			})
 			status, _ := authedGet(t, s, path)
 			require.Equal(t, fasthttp.StatusOK, status)
-			assert.Equal(t, want, got, "cluster flag for %q", path)
+			assert.Equal(t, want, got, "node flag for %q (false = default cluster view)", path)
 		})
 	}
 }

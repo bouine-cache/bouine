@@ -303,54 +303,30 @@ func firstLine(s string) string {
 	return strings.SplitN(s, "\n", 2)[0]
 }
 
-// TestRenderExplainPair_TwoNodes pins the --peer augmenting render
-// (issue #971): local and owner blocks with attribution headers when
-// the owner answer came from a different node.
-func TestRenderExplainPair_TwoNodes(t *testing.T) {
+// TestExplainNodeHeader pins the attribution header (issue #971): when
+// the document names the node that produced it — with the default
+// cluster read that is the ring owner, not necessarily the answering
+// pod — text output leads with the node/owner line, and a partial
+// fallback document marks PARTIAL with the peer error surfaced. A
+// document without a node name renders no header.
+func TestExplainNodeHeader(t *testing.T) {
 	t.Parallel()
-	local := &bouineapi.ExplainResult{
-		URL: "http://example.com/p", Verdict: "miss", CacheResult: "MISS", Reason: "not-stored",
-		Key:     bouineapi.ExplainKey{Hex: "aaaa"},
-		Cluster: bouineapi.ExplainCluster{Node: "bouine-0", OwnerPeer: "bouine-1 (10.0.0.1:9010)", Local: false},
-	}
-	owner := &bouineapi.ExplainResult{
-		URL: "http://example.com/p", Verdict: "hit", CacheResult: "HIT",
-		Key:     bouineapi.ExplainKey{Hex: "aaaa"},
-		Cluster: bouineapi.ExplainCluster{Node: "bouine-1", OwnerPeer: "bouine-1 (10.0.0.1:9010)", Local: true},
-		Stored:  bouineapi.ExplainStored{Present: true, Tier: "hot"},
-	}
-	out := renderExplainPair(local, owner)
-	assert.Contains(t, out, "node: bouine-0  owner: bouine-1 (10.0.0.1:9010)\n")
-	assert.Contains(t, out, "MISS · not stored")
-	assert.Contains(t, out, "node: bouine-1  owner: bouine-1 (10.0.0.1:9010)  (owner answer)\n")
-	assert.Contains(t, out, "HIT · fresh")
-	assert.NotContains(t, out, "PARTIAL")
-}
+	doc := explainFixtures()["hit"]
+	doc.Cluster.Node = "bouine-2"
+	var b strings.Builder
+	require.NoError(t, runExplainText(&b, doc, 0))
+	assert.True(t, strings.HasPrefix(b.String(), "node: bouine-2  owner: bouine-2 (10.0.0.2:9010)\n"),
+		"the document names its producer first, got:\n%s", b.String())
 
-// TestRenderExplainPair_SameNodeSingleBlock pins the no-op case:
-// when the answering node is the owner (or the owner query fell back
-// to local), one block is printed; a fallback is marked partial with
-// the peer error surfaced.
-func TestRenderExplainPair_SameNodeSingleBlock(t *testing.T) {
-	t.Parallel()
-	local := &bouineapi.ExplainResult{
-		URL: "http://example.com/p", Verdict: "hit", CacheResult: "HIT",
-		Key:     bouineapi.ExplainKey{Hex: "aaaa"},
-		Cluster: bouineapi.ExplainCluster{Node: "bouine-0", Local: true},
-		Stored:  bouineapi.ExplainStored{Present: true, Tier: "hot"},
-	}
-	// Owner query fell back to local: same node, partial.
-	fallback := *local
-	fallback.Partial = true
-	fallback.PeerError = "cluster: explain query: status 404 from 127.0.0.1:9001"
-	out := renderExplainPair(local, &fallback)
-	assert.Contains(t, out, "node: bouine-0\n")
-	assert.Contains(t, out, "owner answer unavailable, showing local (partial): cluster: explain query")
-	assert.Equal(t, 1, strings.Count(out, "HIT · fresh"), "a single block, not two")
+	partial := *doc
+	partial.Partial = true
+	partial.PeerError = "status 404"
+	b.Reset()
+	require.NoError(t, runExplainText(&b, &partial, 0))
+	assert.Contains(t, firstLine(b.String()), "PARTIAL (status 404)")
 
-	// Answering node is the owner: not partial, single block.
-	out = renderExplainPair(local, local)
-	assert.Contains(t, out, "node: bouine-0\n")
-	assert.NotContains(t, out, "PARTIAL")
-	assert.Equal(t, 1, strings.Count(out, "HIT · fresh"))
+	noNode := explainFixtures()["hit"]
+	b.Reset()
+	require.NoError(t, runExplainText(&b, noNode, 0))
+	assert.NotContains(t, b.String(), "node:", "no node name, no header")
 }

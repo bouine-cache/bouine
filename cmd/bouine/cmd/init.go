@@ -924,7 +924,9 @@ func verifyRemote(ctx context.Context, entry remoteEntry, pastedToken string) er
 	if _, err := client.Version(ctx); err != nil {
 		return fmt.Errorf("version probe: %w", err)
 	}
-	if _, err := client.Status(ctx, false); err != nil {
+	// Node-local probe: verifyRemote checks reachability, it must not
+	// pay a peer fan-out (issue #971 default is the cluster view).
+	if _, err := client.Status(ctx, true); err != nil {
 		return fmt.Errorf("status probe: %w", err)
 	}
 	return nil

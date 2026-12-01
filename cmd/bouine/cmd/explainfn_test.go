@@ -418,11 +418,11 @@ func nonOwnerURL(t *testing.T, c *cluster.Cluster) string {
 	return ""
 }
 
-// TestExplainWithPeer_ForwardsToOwner pins the reported bug's fix
-// (issue #971): on a non-owner in strong mode, peer=1 returns the
-// ring owner's document over the peer explain RPC — not the local
+// TestExplainOwnerTargeted_ForwardsToOwner pins the reported bug's fix
+// (issue #971): on a non-owner in strong mode the default read returns
+// the ring owner's document over the peer explain RPC — not the local
 // MISS · not stored.
-func TestExplainWithPeer_ForwardsToOwner(t *testing.T) {
+func TestExplainOwnerTargeted_ForwardsToOwner(t *testing.T) {
 	t.Parallel()
 	ownerDoc := admin.ExplainResult{
 		URL: "http://example.com/x", Verdict: "hit", CacheResult: "HIT",
@@ -438,7 +438,7 @@ func TestExplainWithPeer_ForwardsToOwner(t *testing.T) {
 	rs, c := explainPeerFixture(t, config.ClusterModeStrong, srv.Addr)
 	rawURL := nonOwnerURL(t, c)
 
-	res := explainWithPeer(context.Background(), rawURL, rs)
+	res := explainOwnerTargeted(context.Background(), rawURL, rs)
 	assert.False(t, res.Partial)
 	assert.Empty(t, res.PeerError)
 	assert.Equal(t, "hit", res.Verdict, "the owner's document is returned, not the local miss")
@@ -447,17 +447,17 @@ func TestExplainWithPeer_ForwardsToOwner(t *testing.T) {
 	assert.Equal(t, rawURL, res.URL)
 }
 
-// TestExplainWithPeer_OwnerUnreachableFallsBackPartial pins the
+// TestExplainOwnerTargeted_OwnerUnreachableFallsBackPartial pins the
 // partial-failure semantics (issue #971): a dead owner (or an older
 // peer answering 404 on the new RPC) falls back to the local document
 // marked partial, with the failure surfaced — never hidden, never
 // masking local state.
-func TestExplainWithPeer_OwnerUnreachableFallsBackPartial(t *testing.T) {
+func TestExplainOwnerTargeted_OwnerUnreachableFallsBackPartial(t *testing.T) {
 	t.Parallel()
 	rs, c := explainPeerFixture(t, config.ClusterModeStrong, "127.0.0.1:1")
 	rawURL := nonOwnerURL(t, c)
 
-	res := explainWithPeer(context.Background(), rawURL, rs)
+	res := explainOwnerTargeted(context.Background(), rawURL, rs)
 	assert.True(t, res.Partial)
 	assert.NotEmpty(t, res.PeerError)
 	assert.Equal(t, "bouine-0", res.Cluster.Node, "the fallback document is the local node's")
@@ -465,11 +465,11 @@ func TestExplainWithPeer_OwnerUnreachableFallsBackPartial(t *testing.T) {
 	assert.Equal(t, "not-stored", res.Reason)
 }
 
-// TestExplainWithPeer_OldPeerNon200FallsBackPartial pins the
+// TestExplainOwnerTargeted_OldPeerNon200FallsBackPartial pins the
 // rolling-upgrade path: an old peer without /v1/peer/explain answers
 // non-200 (401 on a token-protected peer, 404 when unauthenticated)
 // and the caller falls back to local, partial.
-func TestExplainWithPeer_OldPeerNon200FallsBackPartial(t *testing.T) {
+func TestExplainOwnerTargeted_OldPeerNon200FallsBackPartial(t *testing.T) {
 	t.Parallel()
 	srv := fasthttptest.NewServer(t, func(ctx *fasthttp.RequestCtx) {
 		ctx.SetStatusCode(fasthttp.StatusNotFound)
@@ -479,30 +479,31 @@ func TestExplainWithPeer_OldPeerNon200FallsBackPartial(t *testing.T) {
 	rs, c := explainPeerFixture(t, config.ClusterModeStrong, srv.Addr)
 	rawURL := nonOwnerURL(t, c)
 
-	res := explainWithPeer(context.Background(), rawURL, rs)
+	res := explainOwnerTargeted(context.Background(), rawURL, rs)
 	assert.True(t, res.Partial)
 	assert.Contains(t, res.PeerError, "status 404")
 	assert.Equal(t, "bouine-0", res.Cluster.Node)
 }
 
-// TestExplainWithPeer_EventualModeIsPartial pins that in eventual mode
-// there is no storage-affine owner, so peer=1 serves the local
-// document marked partial rather than pretending an owner answered.
-func TestExplainWithPeer_EventualModeIsPartial(t *testing.T) {
+// TestExplainOwnerTargeted_EventualModeIsLocal pins that in eventual
+// mode there is no storage-affine owner — every node caches
+// independently — so the default cluster read serves the local
+// document complete (not partial), named by the answering node.
+func TestExplainOwnerTargeted_EventualModeIsLocal(t *testing.T) {
 	t.Parallel()
 	rs, c := explainPeerFixture(t, config.ClusterModeEventual, "127.0.0.1:1")
 	rawURL := nonOwnerURL(t, c)
 
-	res := explainWithPeer(context.Background(), rawURL, rs)
-	assert.True(t, res.Partial)
+	res := explainOwnerTargeted(context.Background(), rawURL, rs)
+	assert.False(t, res.Partial)
 	assert.Empty(t, res.PeerError, "no owner query was attempted in eventual mode")
 	assert.Equal(t, "bouine-0", res.Cluster.Node)
 }
 
-// TestExplainWithPeer_LocalOwnerIsNoop pins that --peer is a no-op
-// when the answering node is the owner: the local document is served
-// complete (not partial), with no peer RPC.
-func TestExplainWithPeer_LocalOwnerIsNoop(t *testing.T) {
+// TestExplainOwnerTargeted_LocalOwnerIsNoop pins that the forwarding
+// is a no-op when the answering node is the owner: the local document
+// is served complete (not partial), with no peer RPC.
+func TestExplainOwnerTargeted_LocalOwnerIsNoop(t *testing.T) {
 	t.Parallel()
 	rs, c := explainPeerFixture(t, config.ClusterModeStrong, "127.0.0.1:1")
 	// Find a key the local node owns.
@@ -518,20 +519,20 @@ func TestExplainWithPeer_LocalOwnerIsNoop(t *testing.T) {
 	key := cache.BuildKeyFromURL(rawURL, nil)
 	require.NoError(t, rs.store.Put(context.Background(), key, explainObject(key, "/owned", 10*time.Minute, time.Hour, 0, 0).CloneForStorage(nil)))
 
-	res := explainWithPeer(context.Background(), rawURL, rs)
+	res := explainOwnerTargeted(context.Background(), rawURL, rs)
 	assert.False(t, res.Partial)
 	assert.Empty(t, res.PeerError)
 	assert.Equal(t, "hit", res.Verdict, "the local document is the authoritative one")
 	assert.Equal(t, "bouine-0", res.Cluster.Node)
 }
 
-// TestExplainWithPeer_Standalone pins the single-node behavior:
-// peer=1 without a cluster is the local document, complete.
-func TestExplainWithPeer_Standalone(t *testing.T) {
+// TestExplainOwnerTargeted_Standalone pins the single-node behavior:
+// the default read without a cluster is the local document, complete.
+func TestExplainOwnerTargeted_Standalone(t *testing.T) {
 	t.Parallel()
 	rs := explainTestState(t)
 	rs.rings = observability.NewRings("solo")
-	res := explainWithPeer(context.Background(), "http://example.com/solo", rs)
+	res := explainOwnerTargeted(context.Background(), "http://example.com/solo", rs)
 	assert.False(t, res.Partial)
 	assert.Equal(t, "miss", res.Verdict)
 	assert.Equal(t, "solo", res.Cluster.Node)

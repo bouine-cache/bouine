@@ -154,8 +154,33 @@ func TestInitNonInteractiveVerifyFailureWritesNothing(t *testing.T) {
 	assert.Contains(t, out, "dead: verification failed:")
 	assert.Contains(t, out, "connection refused")
 	assert.Contains(t, out, "is it running?", "the cause/remedy hint must print with the raw error")
+	assert.Contains(t, out, "remotes file:", "the per-remote report prints to stdout on the refusal too")
 	_, statErr := os.Stat(remotes)
 	assert.True(t, errors.Is(statErr, os.ErrNotExist), "nothing must be written without --force")
+}
+
+func TestInitNonInteractiveJSONRefusalPrintsReport(t *testing.T) {
+	t.Setenv("BOUINE_TOKEN_DEAD", "x")
+	var out, errOut bytes.Buffer
+	root := Root()
+	root.SetOut(&out)
+	root.SetErr(&errOut)
+	root.SetArgs([]string{"init", "--non-interactive", "--name", "dead",
+		"--server", "127.0.0.1:1", "--format", "json",
+		"--remotes-file", filepath.Join(t.TempDir(), "remotes.yaml")})
+	err := root.Execute()
+	require.Error(t, err)
+	assert.Equal(t, ExitTransient, ExitCode(err))
+
+	// --format json is the agent-safe contract: the report must be
+	// parseable on stdout even when nothing is written (exit 4).
+	var report initReport
+	require.NoError(t, json.Unmarshal(out.Bytes(), &report), "stdout:"+out.String())
+	require.Len(t, report.Remotes, 1)
+	assert.Equal(t, "dead", report.Remotes[0].Name)
+	assert.False(t, report.Remotes[0].Verified)
+	assert.NotEmpty(t, report.Remotes[0].Error)
+	assert.NotEmpty(t, report.Remotes[0].Hint, "the cause/remedy hint is part of the payload")
 }
 
 func TestInitNonInteractiveForceWritesDespiteFailure(t *testing.T) {

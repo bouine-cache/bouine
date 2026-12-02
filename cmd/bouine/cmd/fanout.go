@@ -28,7 +28,10 @@ func clientForRemote(ctx context.Context, r bouineapi.Remote) (*bouineapi.Client
 	c.BaseURL = r.Server
 	ver, err := c.Version(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("version probe via kube proxy: %w", err)
+		// The transport wrap already says "kube proxy ...", so this one
+		// only names the probe: "version probe via kube proxy: kube
+		// proxy GET ..." reads as noise.
+		return nil, fmt.Errorf("version probe: %w", err)
 	}
 	if !versionAtLeast(ver.Version) {
 		if daemonVersionKnown(ver.Version) {

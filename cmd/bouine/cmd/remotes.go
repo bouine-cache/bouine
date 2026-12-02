@@ -34,7 +34,8 @@ type remoteEntry struct {
 	Labels        map[string]string `yaml:"labels"`
 	Name          string            `yaml:"name"`
 	Server        string            `yaml:"server"`
-	Context       string            `yaml:"context,omitempty"` // kubeconfig context pin for kube:// servers
+	Context       string            `yaml:"context,omitempty"`    // kubeconfig context pin for kube:// servers
+	Kubeconfig    string            `yaml:"kubeconfig,omitempty"` // kubeconfig file pin for kube:// servers
 	TokenEnv      string            `yaml:"token-env"`
 	TokenFile     string            `yaml:"token-file"`
 	AllowInsecure bool              `yaml:"allow-insecure"`
@@ -126,6 +127,9 @@ func validateRemotes(rf *remotesFile, path string) error {
 		if r.Context != "" && !strings.HasPrefix(r.Server, "kube://") {
 			return fmt.Errorf("remotes file %s: remote %q sets context but its server is not kube://", path, r.Name)
 		}
+		if r.Kubeconfig != "" && !strings.HasPrefix(r.Server, "kube://") {
+			return fmt.Errorf("remotes file %s: remote %q sets kubeconfig but its server is not kube://", path, r.Name)
+		}
 	}
 	return nil
 }
@@ -164,7 +168,7 @@ func (r remoteEntry) toRemote() (bouineapi.Remote, error) {
 	if err != nil {
 		return bouineapi.Remote{}, err
 	}
-	return bouineapi.Remote{Name: r.Name, Server: r.Server, Token: token, Labels: r.Labels, Context: r.Context}, nil
+	return bouineapi.Remote{Name: r.Name, Server: r.Server, Token: token, Labels: r.Labels, Context: r.Context, Kubeconfig: r.Kubeconfig}, nil
 }
 
 // resolveRemotes applies the resolution matrix from issue #953:
@@ -266,7 +270,7 @@ func findRemoteEntry(name string, rf *remotesFile) *remoteEntry {
 func mustRemote(e remoteEntry) bouineapi.Remote {
 	r, err := e.toRemote()
 	if err != nil {
-		r = bouineapi.Remote{Name: e.Name, Server: e.Server, Labels: e.Labels, Context: e.Context}
+		r = bouineapi.Remote{Name: e.Name, Server: e.Server, Labels: e.Labels, Context: e.Context, Kubeconfig: e.Kubeconfig}
 	}
 	return r
 }

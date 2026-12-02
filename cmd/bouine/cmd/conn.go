@@ -93,7 +93,7 @@ func adminClient(cmd *cobra.Command) *bouineapi.Client {
 				if err == nil {
 					c := bouineapi.New(remote.Server).WithToken(remote.Token)
 					if strings.HasPrefix(remote.Server, "kube://") {
-						if tr, terr := newKubeTransport(remote.Server, remote.Context); terr == nil {
+						if tr, terr := newKubeTransport(remote.Server, remote.Context, remote.Kubeconfig); terr == nil {
 							c.Transport = tr
 							c.BaseURL = remote.Server
 						}

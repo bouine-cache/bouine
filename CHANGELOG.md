@@ -10,6 +10,19 @@ the curated, human-readable summary.
 
 ## [Unreleased]
 
+### Fixed
+
+- `bouine init` discovered `kube://` remotes from the kubeconfig file chosen
+  in the interactive flow (or passed to `--kubeconfig`), but verification and
+  every later admin command resolved the pinned context against the
+  *default* kubeconfig (`$KUBECONFIG`, then `~/.kube/config`) instead — so
+  a remote discovered from a custom file failed verification with an
+  unexplained "1 of 1 remotes failed verification" and could never be
+  reached afterwards. Remotes discovered from a non-default kubeconfig now
+  pin the file in the remotes entry (`kubeconfig:`) and the kube transport
+  resolves against it; a failed context pin names the kubeconfig that was
+  actually searched (#967).
+
 ### Added
 
 - Read-only admin subcommands now target the cluster by default, so they are

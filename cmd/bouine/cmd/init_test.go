@@ -224,3 +224,15 @@ func TestInitEntryCarriesDiscoveredContext(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "prod-eu", entry.Context)
 }
+
+func TestInitEntryCarriesDiscoveredKubeconfig(t *testing.T) {
+	cand := initCandidate{
+		Name:       "innerspace",
+		Server:     "kube://thylong-innerspace/bouine-admin:9000",
+		Context:    "default",
+		Kubeconfig: "/Users/x/infra/kubeconfig-innerspace.yaml",
+	}
+	entry, err := buildEntryNonInteractive(cand, initOptions{})
+	require.NoError(t, err)
+	assert.Equal(t, "/Users/x/infra/kubeconfig-innerspace.yaml", entry.Kubeconfig)
+}

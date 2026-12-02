@@ -100,8 +100,9 @@ more bouine deployments, local or in distant Kubernetes clusters.
 Interactive on a terminal: asks permission to read a kubeconfig (the
 suggested path is editable), lets you multi-select which contexts to
 scan (all preselected, quick keys a/n/i, / filter), discovers bouine
-Services and proposes kube://<ns>/<svc>:<port> remotes, verifies each
-one before writing, and writes the file atomically.
+Services and proposes kube://<ns>/<svc>:<port> remotes (each pinned to
+the kubeconfig context — and file, when non-default — it was discovered
+from), verifies each one before writing, and writes the file atomically.
 
 Non-interactive (--non-interactive, any init flag given, or no TTY):
 flags and BOUINE_INIT_* env vars only, never prompts, --format json
@@ -116,7 +117,7 @@ remote by name. See issue #967.`,
 	f := c.Flags()
 	f.Bool(flagInitNonInteractive, false, "never prompt; flags/env only (implied when stdin is not a TTY)")
 	f.String(flagInitName, "", "remote name for a manual --server entry (env "+envInitName+")")
-	f.String(flagInitKubeconfig, "", "kubeconfig file to scan (env "+envInitKubeconfig+"; default $KUBECONFIG or ~/.kube/config)")
+	f.String(flagInitKubeconfig, "", "kubeconfig file to scan; a non-default path is pinned on the discovered kube:// remotes (env "+envInitKubeconfig+"; default $KUBECONFIG or ~/.kube/config)")
 	f.Bool(flagInitScanKubeconfig, false, "scan all contexts of the kubeconfig for bouine services")
 	f.String(flagInitContext, "", "comma-separated kubeconfig contexts to scan (env "+envInitContexts+")")
 	f.String(flagInitLabels, "", "labels for the new remote(s), k=v comma-separated (env "+envInitLabels+")")
@@ -282,6 +283,9 @@ func validateEntries(entries []remoteEntry, pendings []pendingTokenWrite) error 
 		}
 		if e.Context != "" && !strings.HasPrefix(e.Server, "kube://") {
 			return exitWith(ExitUsage, fmt.Errorf("remote %q sets context but its server is not kube://", e.Name))
+		}
+		if e.Kubeconfig != "" && !strings.HasPrefix(e.Server, "kube://") {
+			return exitWith(ExitUsage, fmt.Errorf("remote %q sets kubeconfig but its server is not kube://", e.Name))
 		}
 		if e.TokenFile != "" {
 			tokenFileOwner[e.TokenFile] = e.Name
@@ -730,7 +734,7 @@ func (r *initRunner) promptEntry(cand initCandidate) (remoteEntry, *pendingToken
 	if err != nil {
 		return remoteEntry{}, nil, exitWith(ExitUsage, err)
 	}
-	entry := remoteEntry{Name: name, Server: cand.Server, Labels: labels, Context: cand.Context}
+	entry := remoteEntry{Name: name, Server: cand.Server, Labels: labels, Context: cand.Context, Kubeconfig: cand.Kubeconfig}
 	switch cred {
 	case "file":
 		path, token, err := r.promptNewTokenFile(name)
@@ -878,7 +882,7 @@ func (r *initRunner) confirmWrite(path string, partial bool) error {
 // $BOUINE_TOKEN_<NAME> and written to the file at 0600; the value never
 // lands in the remotes file or in output.
 func buildEntryNonInteractive(cand initCandidate, opts initOptions) (remoteEntry, error) {
-	entry := remoteEntry{Name: cand.Name, Server: cand.Server, Labels: cand.Labels, Context: cand.Context}
+	entry := remoteEntry{Name: cand.Name, Server: cand.Server, Labels: cand.Labels, Context: cand.Context, Kubeconfig: cand.Kubeconfig}
 	if opts.tokenFile != "" {
 		token := os.Getenv(envToken)
 		if token == "" {
@@ -909,7 +913,7 @@ func buildEntryNonInteractive(cand initCandidate, opts initOptions) (remoteEntry
 func verifyRemote(ctx context.Context, entry remoteEntry, pastedToken string) error {
 	var remote bouineapi.Remote
 	if pastedToken != "" {
-		remote = bouineapi.Remote{Name: entry.Name, Server: entry.Server, Token: pastedToken, Labels: entry.Labels, Context: entry.Context}
+		remote = bouineapi.Remote{Name: entry.Name, Server: entry.Server, Token: pastedToken, Labels: entry.Labels, Context: entry.Context, Kubeconfig: entry.Kubeconfig}
 	} else {
 		var err error
 		remote, err = entry.toRemote()

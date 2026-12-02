@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"net/url"
+	"os"
 	"strings"
 
 	"k8s.io/apimachinery/pkg/runtime"
@@ -51,16 +52,22 @@ func parseKubeServer(server string) (ns, svc string, port int, err error) {
 	return nsPart, svc, p, nil
 }
 
-// newKubeTransport builds the transport for kube://<ns>/<svc>:<port>
-// using the default kubeconfig loading rules. When contextName is
-// non-empty it pins the API client to that kubeconfig context instead
-// of the current one, and fails early if the context does not exist.
-func newKubeTransport(server, contextName string) (*kubeTransport, error) {
+// newKubeTransport builds the transport for kube://<ns>/<svc>:<port>.
+// kubeconfigPath, when non-empty, pins the kubeconfig file the transport
+// resolves to the one the remote was discovered from; otherwise the
+// default loading rules apply ($KUBECONFIG or ~/.kube/config). When
+// contextName is non-empty it pins the API client to that kubeconfig
+// context instead of the current one, and fails early if the context
+// does not exist.
+func newKubeTransport(server, contextName, kubeconfigPath string) (*kubeTransport, error) {
 	ns, svc, port, err := parseKubeServer(server)
 	if err != nil {
 		return nil, err
 	}
 	loading := clientcmd.NewDefaultClientConfigLoadingRules()
+	if kubeconfigPath != "" {
+		loading.ExplicitPath = kubeconfigPath
+	}
 	overrides := &clientcmd.ConfigOverrides{}
 	if contextName != "" {
 		raw, err := clientcmd.NewNonInteractiveDeferredLoadingClientConfig(loading, nil).RawConfig()
@@ -68,7 +75,7 @@ func newKubeTransport(server, contextName string) (*kubeTransport, error) {
 			return nil, fmt.Errorf("load kubeconfig: %w", err)
 		}
 		if _, ok := raw.Contexts[contextName]; !ok {
-			return nil, fmt.Errorf("kubeconfig context %q not found", contextName)
+			return nil, fmt.Errorf("kubeconfig context %q not found in %s", contextName, kubeconfigSearchPath(kubeconfigPath))
 		}
 		overrides.CurrentContext = contextName
 	}
@@ -87,6 +94,20 @@ func newKubeTransport(server, contextName string) (*kubeTransport, error) {
 		basePath: fmt.Sprintf("/api/v1/namespaces/%s/services/%s:%d/proxy", ns, svc, port),
 		client:   rc,
 	}, nil
+}
+
+// kubeconfigSearchPath names the kubeconfig a context pin is resolved
+// against, so a failed pin points at the file that was actually searched
+// instead of leaving the operator to guess between an explicit pin and
+// the default loading rules.
+func kubeconfigSearchPath(kubeconfigPath string) string {
+	if kubeconfigPath != "" {
+		return kubeconfigPath
+	}
+	if k := os.Getenv("KUBECONFIG"); k != "" {
+		return "$KUBECONFIG (" + k + ")"
+	}
+	return "~/.kube/config"
 }
 
 // Do implements bouineapi.RoundTripper.

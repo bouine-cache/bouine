@@ -116,3 +116,39 @@ users: []
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "no contexts")
 }
+
+func TestKubeconfigPin(t *testing.T) {
+	t.Setenv("KUBECONFIG", "")
+	home, err := os.UserHomeDir()
+	require.NoError(t, err)
+
+	// default resolution: nothing pinned, later commands keep resolving
+	// through the live loading rules
+	assert.Empty(t, kubeconfigPin(""))
+	assert.Empty(t, kubeconfigPin(filepath.Join(home, ".kube", "config")))
+
+	// custom file: pinned, ~ expanded and absolutized
+	assert.Equal(t, "/abs/kubeconfig-innerspace.yaml", kubeconfigPin("/abs/kubeconfig-innerspace.yaml"))
+	assert.Equal(t, filepath.Join(home, "infra", "kubeconfig-innerspace.yaml"), kubeconfigPin("~/infra/kubeconfig-innerspace.yaml"))
+
+	// $KUBECONFIG first entry is the default resolution: no pin
+	t.Setenv("KUBECONFIG", "/first:/second")
+	assert.Empty(t, kubeconfigPin("/first"))
+	assert.Equal(t, "/second", kubeconfigPin("/second"))
+}
+
+func TestServiceCandidatesForPathPinsKubeconfig(t *testing.T) {
+	t.Setenv("KUBECONFIG", "")
+	cands := serviceCandidatesForPath("/abs/kubeconfig-innerspace.yaml", "default",
+		[]initSvc{{namespace: "thylong-innerspace", name: "bouine-admin", port: 9000}})
+	require.Len(t, cands, 1)
+	assert.Equal(t, "innerspace", cands[0].Name)
+	assert.Equal(t, "default", cands[0].Context)
+	assert.Equal(t, "/abs/kubeconfig-innerspace.yaml", cands[0].Kubeconfig)
+
+	// the default kubeconfig is not pinned
+	cands = serviceCandidatesForPath(defaultKubeconfigPath(), "default",
+		[]initSvc{{namespace: "thylong-innerspace", name: "bouine-admin", port: 9000}})
+	require.Len(t, cands, 1)
+	assert.Empty(t, cands[0].Kubeconfig)
+}

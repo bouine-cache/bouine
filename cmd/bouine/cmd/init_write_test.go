@@ -239,6 +239,10 @@ func TestValidateEntries(t *testing.T) {
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "not kube://")
 
+	err = validateEntries([]remoteEntry{{Name: "a", Server: "https://x", Kubeconfig: "/kc"}}, nil)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "not kube://")
+
 	pendings := []pendingTokenWrite{{name: "a", path: "/t/x.token", token: "t1"}, {name: "b", path: "/t/x.token", token: "t2"}}
 	err = validateEntries(entries, pendings)
 	require.Error(t, err)

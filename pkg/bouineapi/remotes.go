@@ -20,6 +20,12 @@ type Remote struct {
 	// overriding the kubeconfig's current-context at request time.
 	// Empty means "use the current context" (previous behavior).
 	Context string
+	// Kubeconfig pins a kube:// server to one kubeconfig file instead
+	// of the default loading rules ($KUBECONFIG, then ~/.kube/config),
+	// so Context resolves against the file the remote was discovered
+	// from. Empty means "use the default loading rules" (previous
+	// behavior).
+	Kubeconfig string
 	// AllowInsecure permits plaintext http:// writes to non-loopback
 	// servers. Off by default; loopback remotes are always allowed.
 	AllowInsecure bool

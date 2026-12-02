@@ -333,9 +333,20 @@ func TestValidateRemotes_ContextRequiresKubeServer(t *testing.T) {
 	require.NoError(t, validateRemotes(rf, "test"))
 }
 
+func TestValidateRemotes_KubeconfigRequiresKubeServer(t *testing.T) {
+	rf := &remotesFile{Remotes: []remoteEntry{{Name: "a", Server: "10.0.0.1:9000", Kubeconfig: "/kc"}}}
+	err := validateRemotes(rf, "test")
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "kubeconfig but its server is not kube://")
+
+	rf = &remotesFile{Remotes: []remoteEntry{{Name: "a", Server: "kube://cache/bouine-admin:9000", Context: "prod-eu", Kubeconfig: "/kc"}}}
+	require.NoError(t, validateRemotes(rf, "test"))
+}
+
 func TestToRemote_CarriesContext(t *testing.T) {
-	e := remoteEntry{Name: "a", Server: "kube://cache/bouine-admin:9000", Context: "prod-eu"}
+	e := remoteEntry{Name: "a", Server: "kube://cache/bouine-admin:9000", Context: "prod-eu", Kubeconfig: "/kc"}
 	r, err := e.toRemote()
 	require.NoError(t, err)
 	assert.Equal(t, "prod-eu", r.Context)
+	assert.Equal(t, "/kc", r.Kubeconfig)
 }

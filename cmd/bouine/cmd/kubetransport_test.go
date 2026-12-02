@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -9,29 +10,34 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func writeTestKubeconfig(t *testing.T, dir string) string {
+func writeNamedKubeconfig(t *testing.T, dir, ctxName string) string {
 	t.Helper()
-	kc := `apiVersion: v1
+	kc := fmt.Sprintf(`apiVersion: v1
 kind: Config
 clusters:
 - cluster:
     server: https://127.0.0.1:6443
     insecure-skip-tls-verify: true
-  name: test
+  name: %s
 contexts:
 - context:
-    cluster: test
-    user: test
-  name: test
-current-context: test
+    cluster: %s
+    user: %s
+  name: %s
+current-context: %s
 users:
-- name: test
+- name: %s
   user:
     token: abc
-`
+`, ctxName, ctxName, ctxName, ctxName, ctxName, ctxName)
 	path := filepath.Join(dir, "kubeconfig")
 	require.NoError(t, os.WriteFile(path, []byte(kc), 0o600))
 	return path
+}
+
+func writeTestKubeconfig(t *testing.T, dir string) string {
+	t.Helper()
+	return writeNamedKubeconfig(t, dir, "test")
 }
 
 func TestNewKubeTransport_BuildsRESTClient(t *testing.T) {
@@ -39,7 +45,7 @@ func TestNewKubeTransport_BuildsRESTClient(t *testing.T) {
 	kc := writeTestKubeconfig(t, dir)
 	t.Setenv("KUBECONFIG", kc)
 
-	tr, err := newKubeTransport("kube://thylong-innerspace/bouine-admin:9000", "")
+	tr, err := newKubeTransport("kube://thylong-innerspace/bouine-admin:9000", "", "")
 	require.NoError(t, err)
 	require.NotNil(t, tr.client)
 	assert.Equal(t, "/api/v1/namespaces/thylong-innerspace/services/bouine-admin:9000/proxy", tr.basePath)
@@ -49,20 +55,45 @@ func TestNewKubeTransport_InvalidServer(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("KUBECONFIG", writeTestKubeconfig(t, dir))
 
-	_, err := newKubeTransport("http://127.0.0.1:9000", "")
+	_, err := newKubeTransport("http://127.0.0.1:9000", "", "")
 	require.Error(t, err)
 }
 
 func TestNewKubeTransportUnknownContext(t *testing.T) {
 	t.Setenv("KUBECONFIG", writeTestKubeconfig(t, t.TempDir()))
-	_, err := newKubeTransport("kube://cache/bouine-admin:9000", "no-such-ctx")
+	_, err := newKubeTransport("kube://cache/bouine-admin:9000", "no-such-ctx", "")
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), `context "no-such-ctx" not found`)
 }
 
 func TestNewKubeTransportKnownContext(t *testing.T) {
 	t.Setenv("KUBECONFIG", writeTestKubeconfig(t, t.TempDir()))
-	tr, err := newKubeTransport("kube://cache/bouine-admin:9000", "test")
+	tr, err := newKubeTransport("kube://cache/bouine-admin:9000", "test", "")
 	require.NoError(t, err)
 	assert.Contains(t, tr.basePath, "/namespaces/cache/services/bouine-admin:9000/proxy")
+}
+
+func TestNewKubeTransport_ExplicitKubeconfigResolvesContext(t *testing.T) {
+	// The remote was discovered from a custom kubeconfig whose context
+	// does not exist in $KUBECONFIG: the pin must win over the default
+	// loading rules (issue #967).
+	custom := writeNamedKubeconfig(t, t.TempDir(), "innerspace")
+	other := writeNamedKubeconfig(t, t.TempDir(), "docker-desktop")
+	t.Setenv("KUBECONFIG", other)
+
+	tr, err := newKubeTransport("kube://ns/bouine-admin:9000", "innerspace", custom)
+	require.NoError(t, err)
+	require.NotNil(t, tr.client)
+
+	_, err = newKubeTransport("kube://ns/bouine-admin:9000", "innerspace", "")
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), `context "innerspace" not found in $KUBECONFIG (`+other+`)`)
+}
+
+func TestNewKubeTransport_UnknownContextNamesSearchedKubeconfig(t *testing.T) {
+	t.Setenv("KUBECONFIG", writeTestKubeconfig(t, t.TempDir()))
+	other := writeNamedKubeconfig(t, t.TempDir(), "elsewhere")
+	_, err := newKubeTransport("kube://ns/bouine-admin:9000", "no-such-ctx", other)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), `context "no-such-ctx" not found in `+other)
 }

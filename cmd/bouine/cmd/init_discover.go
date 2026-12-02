@@ -33,11 +33,12 @@ const (
 
 // initCandidate is one discovered (or manually entered) remote proposal.
 type initCandidate struct {
-	Name    string
-	Server  string
-	Context string // kubeconfig context for kube:// candidates, "" otherwise
-	Labels  map[string]string
-	Source  string // human-readable origin: kubecontext name, "local", "manual"
+	Name       string
+	Server     string
+	Context    string // kubeconfig context for kube:// candidates, "" otherwise
+	Kubeconfig string // kubeconfig file the kube:// candidate was discovered from, "" otherwise
+	Labels     map[string]string
+	Source     string // human-readable origin: kubecontext name, "local", "manual"
 }
 
 // defaultKubeconfigPath suggests $KUBECONFIG (first entry) or
@@ -169,25 +170,53 @@ func kubeconfigStem(path string) string {
 	return sanitizeRemoteName(stem)
 }
 
+// kubeconfigPin returns the kubeconfig path to persist on a kube://
+// remote discovered from kubeconfigPath: the normalized path when the
+// scan used a specific file, "" when it is the default resolution
+// ($KUBECONFIG first entry or ~/.kube/config) so default setups keep
+// resolving through the live loading rules instead of a frozen absolute
+// path (issue #967).
+func kubeconfigPin(kubeconfigPath string) string {
+	if kubeconfigPath == "" || kubeconfigPath == defaultKubeconfigPath() {
+		return ""
+	}
+	return normalizeKubeconfigPath(kubeconfigPath)
+}
+
+// normalizeKubeconfigPath canonicalizes a typed kubeconfig path: ~ is
+// expanded and the result is absolutized, because the kube transport
+// resolves the stored path from the cwd of whatever command runs later,
+// not the init cwd.
+func normalizeKubeconfigPath(path string) string {
+	path = expandHome(strings.TrimSpace(path))
+	if abs, err := filepath.Abs(path); err == nil {
+		return abs
+	}
+	return path
+}
+
 // serviceCandidates converts discovered admin Services into remote
 // proposals, one per (context, service). The remote name prefers the
 // kubeconfig-derived friendly name over the bare context name
 // (context "default" + file kubeconfig-innerspace.yaml -> "innerspace").
 func serviceCandidates(contextName string, svcs []initSvc) []initCandidate {
-	return serviceCandidatesNamed(contextName, friendlyContextName("", contextName), svcs)
+	return serviceCandidatesNamed(contextName, friendlyContextName("", contextName), "", svcs)
 }
 
 // serviceCandidatesForPath is serviceCandidates with the kubeconfig path
-// available, so the file stem can seed the friendly remote name.
+// available, so the file stem can seed the friendly remote name and the
+// kubeconfig pin can be stored on kube:// candidates (issue #967: a
+// remote discovered from a non-default kubeconfig must keep resolving
+// against that file, not the default loading rules).
 func serviceCandidatesForPath(kubeconfigPath, contextName string, svcs []initSvc) []initCandidate {
-	return serviceCandidatesNamed(contextName, friendlyContextName(kubeconfigPath, contextName), svcs)
+	return serviceCandidatesNamed(contextName, friendlyContextName(kubeconfigPath, contextName), kubeconfigPin(kubeconfigPath), svcs)
 }
 
 // serviceCandidatesNamed is serviceCandidates with an explicit friendly
-// name. svcs are pre-filtered to admin-port services, so the count is the
-// admin-service count; suffix by service name only when more than one
-// admin service was found.
-func serviceCandidatesNamed(contextName, friendlyName string, svcs []initSvc) []initCandidate {
+// name and kubeconfig pin. svcs are pre-filtered to admin-port services, so
+// the count is the admin-service count; suffix by service name only when
+// more than one admin service was found.
+func serviceCandidatesNamed(contextName, friendlyName, kubeconfig string, svcs []initSvc) []initCandidate {
 	var out []initCandidate
 	for _, svc := range svcs {
 		name := friendlyName
@@ -198,11 +227,12 @@ func serviceCandidatesNamed(contextName, friendlyName string, svcs []initSvc) []
 			name = sanitizeRemoteName(name + "-" + svc.name)
 		}
 		out = append(out, initCandidate{
-			Name:    name,
-			Server:  fmt.Sprintf("kube://%s/%s:%d", svc.namespace, svc.name, svc.port),
-			Context: contextName,
-			Labels:  map[string]string{"context": contextName},
-			Source:  "kubeconfig context " + contextName,
+			Name:       name,
+			Server:     fmt.Sprintf("kube://%s/%s:%d", svc.namespace, svc.name, svc.port),
+			Context:    contextName,
+			Kubeconfig: kubeconfig,
+			Labels:     map[string]string{"context": contextName},
+			Source:     "kubeconfig context " + contextName,
 		})
 	}
 	return out

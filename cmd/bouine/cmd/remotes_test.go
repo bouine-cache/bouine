@@ -81,6 +81,14 @@ func TestResolveToken_TokenFilePerms(t *testing.T) {
 	require.ErrorContains(t, err, "not set")
 }
 
+func TestResolveToken_MissingFileNamesThePath(t *testing.T) {
+	missing := filepath.Join(t.TempDir(), "missing.token")
+	_, err := remoteEntry{Name: "x", TokenFile: missing}.resolveToken()
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "token file "+missing+" is missing")
+	assert.NotContains(t, err.Error(), "stat token file", "the path must not appear twice in one message")
+}
+
 func TestResolveRemotes_Conflicts(t *testing.T) {
 	rf := writeRemotes(t, `
 current-remote: edge
@@ -245,6 +253,15 @@ func TestVersionAtLeast(t *testing.T) {
 	assert.False(t, versionAtLeast("v0.6.7"))
 	assert.False(t, versionAtLeast("pre-0.8.0"))
 	assert.False(t, versionAtLeast("pre-pr-968-e5d97255c3a1"))
+
+	// the gate must tell an unparseable version from a too-old one:
+	// "predates the services/proxy support" would be a lie for a
+	// custom build tag
+	assert.True(t, daemonVersionKnown("dev"))
+	assert.True(t, daemonVersionKnown("0.6.9"))
+	assert.True(t, daemonVersionKnown("v0.8.0-rc1"))
+	assert.False(t, daemonVersionKnown("pre-bouine-2025"))
+	assert.False(t, daemonVersionKnown(""))
 }
 
 func TestConfigFilePath_PrefersConfigYaml(t *testing.T) {

@@ -148,7 +148,10 @@ func (r remoteEntry) resolveToken() (string, error) {
 		p := os.ExpandEnv(r.TokenFile)
 		fi, err := os.Stat(p)
 		if err != nil {
-			return "", fmt.Errorf("remote %q: stat token file: %w", r.Name, err)
+			if errors.Is(err, os.ErrNotExist) {
+				return "", fmt.Errorf("remote %q: token file %s is missing", r.Name, p)
+			}
+			return "", fmt.Errorf("remote %q: token file %s: %w", r.Name, p, err)
 		}
 		if fi.Mode().Perm() != 0o600 {
 			return "", fmt.Errorf("remote %q: token file %s must be mode 0600, got %o", r.Name, p, fi.Mode().Perm())

@@ -1,10 +1,19 @@
-name: Changelog Promote
+name: Changelog Release Verify
 
-# Promotes the [Unreleased] section in CHANGELOG.md into a versioned
-# section after a successful release, then opens a PR against main.
+# Verifies that a released tag carries its own CHANGELOG.md section.
 #
-# Triggered after the Release workflow completes successfully on a tag,
-# so the GitHub Release assets are already published.
+# History: this workflow (previously "Changelog Promote",
+# ADR-0062) used to cut [Unreleased] into a versioned section after the
+# Release workflow completed and open a PR against main. That design
+# never worked: the organization policy forbids GitHub Actions from
+# creating pull requests, the bot commit carried no DCO sign-off, and
+# the tag-cut branch conflicted with main whenever a changelog entry
+# landed after the tag. ADR-0079 moves the cut into the release-prepare
+# PR — the release captain runs
+# `python3 scripts/changelog-promote.py X.Y.Z` alongside the chart
+# bump — and this workflow now enforces the invariant instead: a tree
+# tagged vX.Y.Z must already contain its `## [X.Y.Z]` section and a
+# fresh `## [Unreleased]`.
 
 on:
   workflow_run:
@@ -12,64 +21,46 @@ on:
     types: [completed]
     branches: [v*.*.*]
   workflow_dispatch:
+    inputs:
+      tag:
+        description: "Tag to verify (e.g. v0.7.3)"
+        required: true
+        type: string
 
 permissions:
-  contents: write
-  pull-requests: write
+  contents: read
 
 jobs:
-  promote-changelog:
-    name: Promote CHANGELOG.md
+  verify-release-changelog:
+    name: Tag carries its CHANGELOG section
     runs-on: ubuntu-latest
     if: ${{ github.event.workflow_run.conclusion == 'success' || github.event_name == 'workflow_dispatch' }}
     steps:
-      - name: Get release tag
+      - name: Resolve tag
         id: tag
         run: |
           if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-            echo "tag=${GITHUB_REF_NAME}" >> "$GITHUB_OUTPUT"
+            echo "tag=${{ inputs.tag }}" >> "$GITHUB_OUTPUT"
           else
-            tag="${{ github.event.workflow_run.head_branch }}"
-            echo "tag=${tag}" >> "$GITHUB_OUTPUT"
+            echo "tag=${{ github.event.workflow_run.head_branch }}" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Extract version
-        id: ver
-        env:
-          TAG: ${{ steps.tag.outputs.tag }}
-        run: echo "version=${TAG#v}" >> "$GITHUB_OUTPUT"
-
-      - name: Checkout
-        uses: actions/checkout@v7
+      - uses: actions/checkout@v7
         with:
           ref: ${{ steps.tag.outputs.tag }}
-          fetch-depth: 0
-          token: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Run changelog-promote
+      - name: The tagged tree must carry its CHANGELOG section
         env:
-          VERSION: ${{ steps.ver.outputs.version }}
-        run: python3 scripts/changelog-promote.py "$VERSION"
-
-      - name: Create PR
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          VERSION: ${{ steps.ver.outputs.version }}
+          TAG: ${{ steps.tag.outputs.tag }}
         run: |
           set -euo pipefail
-          branch="docs/changelog-${VERSION}"
-          git config user.name "$GITHUB_ACTOR"
-          git config user.email "$GITHUB_ACTOR@users.noreply.github.com"
-          git checkout -B "$branch"
-          git add CHANGELOG.md
-          if git diff --cached --quiet; then
-            echo "No changes to CHANGELOG.md -- skipping PR"
-            exit 0
+          version="${TAG#v}"
+          if ! grep -q "^## \[${version}\] " CHANGELOG.md; then
+            echo "::error::The ${TAG} tree has no '## [${version}]' CHANGELOG.md section. The release-prepare PR must run scripts/changelog-promote.py ${version} before tagging (ADR-0079)."
+            exit 1
           fi
-          git commit -m "docs: promote CHANGELOG to v${VERSION}"
-          git push --force origin "$branch"
-          gh pr create \
-            --title "docs: promote CHANGELOG to v${VERSION}" \
-            --body "$(printf 'Automated CHANGELOG.md promotion for release v%s.\n\nCut the [Unreleased] section into a versioned section and added a fresh [Unreleased].' "$VERSION")" \
-            --base main \
-            --head "$branch"
+          if ! grep -q "^## \[Unreleased\]" CHANGELOG.md; then
+            echo "::error::The ${TAG} tree has no fresh '## [Unreleased]' section above [${version}]."
+            exit 1
+          fi
+          echo "CHANGELOG carries its [${version}] section and a fresh [Unreleased] — OK."

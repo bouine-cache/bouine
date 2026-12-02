@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 """changelog-promote -- cut the [Unreleased] section into a versioned section.
 
-Usage:
-    changelog-promote.py <version> [date]
+Run in the release-prepare PR, alongside the chart bump, before the
+tag is cut (ADR-0079):
+
+    python3 scripts/changelog-promote.py <version> [date]
 
     version: X.Y.Z (without 'v' prefix)
     date:    YYYY-MM-DD (defaults to today UTC)

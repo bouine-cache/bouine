@@ -8,6 +8,7 @@ Release notes for tagged versions are also generated from
 [Conventional Commits](https://www.conventionalcommits.org/); this file is
 the curated, human-readable summary.
 
+
 ## [Unreleased]
 
 ### Fixed
@@ -54,6 +55,21 @@ the curated, human-readable summary.
   silently dropping them (a server change still drops them: pins of the
   old cluster would be wrong).
 
+### Changed
+
+- CLI fatal errors (unknown command, bad flags, failed runs) are now
+  rendered as a styled, human-readable block on an interactive terminal:
+  a bold red `✖` mark (cargo-style — the severity is carried by the
+  mark alone, the message is bold in the default foreground), Cobra's
+  "Did you mean this?" suggestions realigned to spaces, and a dim
+  `Run 'bouine --help' for usage.` hint on usage-class errors.
+  Non-terminal stderr (pipes, files, log shippers) keeps the single
+  structured JSON line, byte-compatible with the previous format, and
+  exit codes (#967) are unchanged; colors degrade with `NO_COLOR` and
+  terminal capability.
+
+## [0.7.2] - 2026-12-01
+
 ### Added
 
 - Read-only admin subcommands now target the cluster by default, so they are
@@ -87,16 +103,6 @@ the curated, human-readable summary.
 
 ### Changed
 
-- CLI fatal errors (unknown command, bad flags, failed runs) are now
-  rendered as a styled, human-readable block on an interactive terminal:
-  a bold red `✖` mark (cargo-style — the severity is carried by the
-  mark alone, the message is bold in the default foreground), Cobra's
-  "Did you mean this?" suggestions realigned to spaces, and a dim
-  `Run 'bouine --help' for usage.` hint on usage-class errors.
-  Non-terminal stderr (pipes, files, log shippers) keeps the single
-  structured JSON line, byte-compatible with the previous format, and
-  exit codes (#967) are unchanged; colors degrade with `NO_COLOR` and
-  terminal capability.
 - **Migration note:** `bouine status` now aggregates peer stats by default
   (#971); `--node` gives the old node-local report, and `GET /v1/status`
   takes `node=1` instead of `cluster=1` (the endpoint is Unstable). The
@@ -109,6 +115,19 @@ the curated, human-readable summary.
   `Client.KeysRecent` now take `node bool` (true = node-local) instead of
   `cluster`/`peer bool` — the boolean polarity is inverted, so SDK
   consumers passing `true` must flip the meaning.
+- `bouine init`: the per-remote credential step now asks "How should
+  bouine authenticate to this remote?" with four choices that state the
+  consequence: environment variable (default `BOUINE_TOKEN_<NAME>`),
+  paste a token now (written to a 0600 file, default
+  `~/.config/bouine/<name>.token`, confirmed before overwriting), use an
+  existing token file (path only, nothing written), or no token. The
+  pasted-token input stays echo-off and the JSON report still names only
+  the credential source, never the value (#972, fc960930).
+
+## [0.7.1] - 2026-12-01
+
+### Changed
+
 - **Migration note:** the CLI remotes/config file is renamed `remotes.yaml`
   → `config.yaml` (default `~/.config/bouine/config.yaml`, overridable with
   `--config-file` / `$BOUINE_CONFIG_FILE`; if `config.yaml` is absent but
@@ -118,14 +137,6 @@ the curated, human-readable summary.
   falling back to `127.0.0.1:9000`; the `127.0.0.1:9000` fallback still
   applies when there is no config file or no `current-remote`, and an
   explicit `--server` still wins (#962, b1bbebd1).
-- `bouine init`: the per-remote credential step now asks "How should
-  bouine authenticate to this remote?" with four choices that state the
-  consequence: environment variable (default `BOUINE_TOKEN_<NAME>`),
-  paste a token now (written to a 0600 file, default
-  `~/.config/bouine/<name>.token`, confirmed before overwriting), use an
-  existing token file (path only, nothing written), or no token. The
-  pasted-token input stays echo-off and the JSON report still names only
-  the credential source, never the value (#972, fc960930).
 
 ### Fixed
 
@@ -162,9 +173,6 @@ the curated, human-readable summary.
   candidates instead of being ignored.
 - `--server` can now be combined with `--remote`/`-l` as an extra
   ad-hoc target in the fan-out (previously rejected as a conflict).
-
-### Added
-
 - `bouine init` (alias `onboard`, issue #967): guided, agent-safe
   onboarding of the remotes file. Interactive mode (huh forms,
   ADR-0078) asks whether to read a kubeconfig — a picker whose third
@@ -180,11 +188,14 @@ the curated, human-readable summary.
   without secrets, and uses semantic exit codes (0/2/4/5/64/130).
   Writes are atomic (flock, validation, 0600 temp + fsync + rename,
   `.bak` backup); re-runs upsert by name.
-
 - `kube://` remotes accept an optional `context: <name>` field pinning the
   API-server hop to that kubeconfig context at request time, so
   `bouine --remote <name>` no longer depends on `kubectl config
   current-context` (issue #967).
+
+## [0.7.0] - 2026-11-28
+
+### Added
 
 - CLI named remotes and multi-target fan-out (issue #953, ADR-0076):
   a user-scoped remotes file (`--remotes-file`, `$BOUINE_REMOTES_FILE`,
@@ -197,7 +208,6 @@ the curated, human-readable summary.
   API through the Kubernetes API-server `services/proxy` subresource
   (ADR-0077) instead of `kubectl port-forward`; the daemon strips one
   leading `/proxy` path segment on the admin listener.
-
 - Hot config reload phase 2 (behind `experimental.config_reload`,
   default off): the route table and upstream pool targets now swap
   live, in one atomic snapshot, behind a single atomic pointer on the
@@ -217,6 +227,19 @@ the curated, human-readable summary.
   (#951, ADR-0075). `POST /v1/config/reload` and `bouine config reload`
   now only reload the daemon's boot config file: a differing `path` /
   `--file` is rejected with 400 (#951 decision 5).
+- Opt-in per-route fill-path edge compression (`cache.compression`,
+  ADR-0075): on a cacheable miss whose origin response is identity-encoded
+  and eligible, bouine compresses the body (gzip/zstd/br, latency-tuned
+  levels) to the negotiated `Accept-Encoding` bucket and stores that
+  variant. Bodies up to `max_size` (default and hard cap 1 MiB) are
+  compressed in streaming chunks; the cache-hit path is unchanged
+  (allocs/op == 0, existing gate budgets untouched). Never compresses
+  client-state, authorized, SSE, or disallowed content-type responses.
+  Cacheable fills on compression-enabled routes are stamped
+  `Vary: Accept-Encoding` (even when the origin sends no Vary), so each
+  AE bucket gets its own variant and identity clients never receive
+  encoded bytes. `compression.enabled` + `key.verbatim_encoding: true`
+  is rejected by validation.
 
 ### Changed
 
@@ -225,7 +248,6 @@ the curated, human-readable summary.
   full match predicate). Configs with colliding derived route names,
   which previously merged silently into one Prometheus `route` label,
   now fail validation — rename one of the routes (#951 decision 12).
-
 - Config validation now emits non-fatal warnings (`Config.Warnings`,
   surfaced by `bouine serve`, `bouine config validate`, and config reload
   logs): a `stayin_alive` route whose origin pool has neither
@@ -259,9 +281,6 @@ the curated, human-readable summary.
   now document the two caveats: targets boot healthy (cold-start
   window before the first ejection), and soft purge hard-deletes
   entries with `swr=0`+`sie=0` even on stayin_alive routes (#938).
-
-### Changed
-
 - The Info-level "stayin-alive: serving stale" logs are now sampled per
   route (first event, then 1-in-1024 via a single atomic counter, zero
   allocations on the serve path, #935). Stale-serve volume remains fully
@@ -281,6 +300,8 @@ the curated, human-readable summary.
   (#947). Skips are counted in `api.Stats.GraceEvictSkips` and exported
   as `bouine_hot_store_grace_evict_skips_total`. ADR-0051 amended.
 
+## [0.6.7] - 2026-11-20
+
 ### Fixed
 
 - Background refreshes (`refresh_before_expiry`) now carry the triggering
@@ -294,6 +315,21 @@ the curated, human-readable summary.
   returned 500s to clients).
 - fasthttp bumped from v1.78.0 to v1.79.0, pulling the transitive
   klauspost/compress v1.20.3 → v1.20.4 update (96be62f3).
+- Background refreshes (`refresh_before_expiry`) now carry the
+  triggering client's Host header and TLS flag. The refresh registry
+  stored only the origin-form URL, so the replayed fetch presented an
+  empty Host and the pool dial's absolute-URI rewrite made fasthttp
+  refill it from the pool target — silently bypassing
+  `connect.preserve_host` on every background refresh, and advertising
+  `x-forwarded-proto: http` for HTTPS clients (2026-11-19 production
+  incident: an origin that derives its behaviour from the request Host
+  header received the internal pool hostname instead and returned 500s
+  to clients; the config change that exposed the bug was reverted
+  pending this fix).
+  Default (non-preserve-host) pools keep sending the pool target,
+  byte-for-byte what the equivalent foreground fetch sends.
+
+## [0.6.6] - 2026-11-17
 
 ### Changed
 
@@ -321,19 +357,11 @@ the curated, human-readable summary.
   surrogate reverse index tombstones any tag exceeding 64k keys and
   serves it by scan instead, so a runaway tag cannot make refreshes
   silently partial.
-- Opt-in per-route fill-path edge compression (`cache.compression`,
-  ADR-0075): on a cacheable miss whose origin response is identity-encoded
-  and eligible, bouine compresses the body (gzip/zstd/br, latency-tuned
-  levels) to the negotiated `Accept-Encoding` bucket and stores that
-  variant. Bodies up to `max_size` (default and hard cap 1 MiB) are
-  compressed in streaming chunks; the cache-hit path is unchanged
-  (allocs/op == 0, existing gate budgets untouched). Never compresses
-  client-state, authorized, SSE, or disallowed content-type responses.
-  Cacheable fills on compression-enabled routes are stamped
-  `Vary: Accept-Encoding` (even when the origin sends no Vary), so each
-  AE bucket gets its own variant and identity clients never receive
-  encoded bytes. `compression.enabled` + `key.verbatim_encoding: true`
-  is rejected by validation.
+
+## [0.6.5] - 2026-11-03
+
+### Added
+
 - `cache.enabled: false` is now honored on proxied (pool) routes
   (ADR-0074): the route becomes a pure reverse proxy — every safe-method
   request takes the BYPASS path decided once at boot (no store lookup,
@@ -347,19 +375,6 @@ the curated, human-readable summary.
 
 ### Fixed
 
-- Background refreshes (`refresh_before_expiry`) now carry the
-  triggering client's Host header and TLS flag. The refresh registry
-  stored only the origin-form URL, so the replayed fetch presented an
-  empty Host and the pool dial's absolute-URI rewrite made fasthttp
-  refill it from the pool target — silently bypassing
-  `connect.preserve_host` on every background refresh, and advertising
-  `x-forwarded-proto: http` for HTTPS clients (2026-11-19 production
-  incident: an origin that derives its behaviour from the request Host
-  header received the internal pool hostname instead and returned 500s
-  to clients; the config change that exposed the bug was reverted
-  pending this fix).
-  Default (non-preserve-host) pools keep sending the pool target,
-  byte-for-byte what the equivalent foreground fetch sends.
 - Active health probes no longer reuse pooled keep-alive connections:
   each probe now sends `Connection: close` and dials fresh. A probe
   connection is idle for a full `health.active.interval` between probes,
@@ -4252,7 +4267,13 @@ First public release. A horizontally-scalable, observability-first HTTP/1.1
 - Data-plane authentication and per-route rate limiting.
 - AI traffic-analysis insights.
 
-[Unreleased]: https://github.com/bouine-cache/bouine/compare/v0.6.4...HEAD
+[Unreleased]: https://github.com/bouine-cache/bouine/compare/v0.7.2...HEAD
+[0.7.2]: https://github.com/bouine-cache/bouine/releases/tag/v0.7.2
+[0.7.1]: https://github.com/bouine-cache/bouine/releases/tag/v0.7.1
+[0.7.0]: https://github.com/bouine-cache/bouine/releases/tag/v0.7.0
+[0.6.7]: https://github.com/bouine-cache/bouine/releases/tag/v0.6.7
+[0.6.6]: https://github.com/bouine-cache/bouine/releases/tag/v0.6.6
+[0.6.5]: https://github.com/bouine-cache/bouine/releases/tag/v0.6.5
 [0.6.4]: https://github.com/bouine-cache/bouine/releases/tag/v0.6.4
 [0.6.3]: https://github.com/bouine-cache/bouine/releases/tag/v0.6.3
 [0.6.2]: https://github.com/bouine-cache/bouine/releases/tag/v0.6.2

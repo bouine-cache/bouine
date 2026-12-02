@@ -63,6 +63,16 @@ the curated, human-readable summary.
 
 ### Changed
 
+- CLI fatal errors (unknown command, bad flags, failed runs) are now
+  rendered as a styled, human-readable block on an interactive terminal:
+  a bold red `✖` mark (cargo-style — the severity is carried by the
+  mark alone, the message is bold in the default foreground), Cobra's
+  "Did you mean this?" suggestions realigned to spaces, and a dim
+  `Run 'bouine --help' for usage.` hint on usage-class errors.
+  Non-terminal stderr (pipes, files, log shippers) keeps the single
+  structured JSON line, byte-compatible with the previous format, and
+  exit codes (#967) are unchanged; colors degrade with `NO_COLOR` and
+  terminal capability.
 - **Migration note:** `bouine status` now aggregates peer stats by default
   (#971); `--node` gives the old node-local report, and `GET /v1/status`
   takes `node=1` instead of `cluster=1` (the endpoint is Unstable). The

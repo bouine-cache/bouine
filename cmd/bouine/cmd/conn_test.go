@@ -84,7 +84,8 @@ func TestAdminClientEnvWiring(t *testing.T) {
 	t.Setenv("BOUINE_TOKEN", "env-secret")
 
 	root := Root()
-	client := adminClient(root)
+	client, err := adminClient(root)
+	require.NoError(t, err)
 	assert.Equal(t, "http://env.example:9000", client.BaseURL)
 	assert.Equal(t, "env-secret", client.Token)
 }
@@ -100,7 +101,8 @@ func TestAdminClientFlagOverridesEnv(t *testing.T) {
 	// persistent flags during Execute.
 	require.NoError(t, root.PersistentFlags().Set("server", "flag.example:9000"))
 	require.NoError(t, root.PersistentFlags().Set("token", "flag-secret"))
-	client := adminClient(purge)
+	client, err := adminClient(purge)
+	require.NoError(t, err)
 	assert.Equal(t, "http://flag.example:9000", client.BaseURL)
 	assert.Equal(t, "flag-secret", client.Token)
 }

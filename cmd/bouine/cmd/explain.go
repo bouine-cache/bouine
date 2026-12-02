@@ -54,7 +54,10 @@ func newExplainCmd() *cobra.Command {
 			// contract as status.
 			ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt)
 			defer stop()
-			client := adminClient(cmd)
+			client, err := adminClient(cmd)
+			if err != nil {
+				return err
+			}
 			doc, err := client.Explain(ctx, args[0], node)
 			if err != nil {
 				return err

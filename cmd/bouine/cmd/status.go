@@ -57,7 +57,10 @@ func runStatus(ctx context.Context, cmd *cobra.Command, node, watch bool, interv
 	if err != nil {
 		return err
 	}
-	client := adminClient(cmd)
+	client, err := adminClient(cmd)
+	if err != nil {
+		return err
+	}
 	// Terminal routing (issue #813): on a TTY, a one-shot prints the
 	// styled frame inline and --watch runs the fullscreen alternate-
 	// screen TUI. Piped output and --format json keep the line-based

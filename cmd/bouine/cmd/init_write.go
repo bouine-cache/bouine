@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"golang.org/x/sys/unix"
 	"gopkg.in/yaml.v3"
@@ -25,6 +26,14 @@ func upsertRemoteEntry(data []byte, entry remoteEntry, currentRemote string) ([]
 	root := mapping(&node)
 	if root == nil {
 		return nil, errors.New("remotes file root is not a mapping")
+	}
+
+	// An upsert that does not re-pin keeps the existing pins: a manual
+	// --server re-run (labels, credential) must not silently drop the
+	// kubeconfig context/file a discovery run pinned, or the remote
+	// resolves against the default kubeconfig again (issue #967).
+	if seq := mappingValue(root, "remotes"); seq != nil && seq.Kind == yaml.SequenceNode {
+		entry = mergePinsOnUpsert(seq, entry)
 	}
 
 	entryData, err := yaml.Marshal(entry)
@@ -68,6 +77,31 @@ func upsertRemoteEntry(data []byte, entry remoteEntry, currentRemote string) ([]
 		setMappingValue(root, "current-remote", currentRemote)
 	}
 	return yaml.Marshal(&node)
+}
+
+// mergePinsOnUpsert carries the existing entry's kubeconfig context
+// and file pins into an upsert that does not set them itself.
+// Repointing the server drops them: pins of another cluster would be
+// wrong. Non-kube:// servers keep nothing (validateRemotes rejects pins
+// on them anyway).
+func mergePinsOnUpsert(seq *yaml.Node, entry remoteEntry) remoteEntry {
+	for _, item := range seq.Content {
+		name := mappingValue(item, "name")
+		if name == nil || name.Value != entry.Name {
+			continue
+		}
+		var old remoteEntry
+		if err := item.Decode(&old); err == nil && old.Server == entry.Server && strings.HasPrefix(entry.Server, "kube://") {
+			if entry.Context == "" {
+				entry.Context = old.Context
+			}
+			if entry.Kubeconfig == "" {
+				entry.Kubeconfig = old.Kubeconfig
+			}
+		}
+		return entry
+	}
+	return entry
 }
 
 // mappingValue returns the value node for key in a mapping node, or nil.

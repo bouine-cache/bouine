@@ -84,7 +84,11 @@ func newConfigGetCmd() *cobra.Command {
 			"value, so scripts can read it: $(bouine config get cluster.ban_ttl).",
 		Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			knobs, err := adminClient(cmd).HotConfig(cmd.Context())
+			client, err := adminClient(cmd)
+			if err != nil {
+				return err
+			}
+			knobs, err := client.HotConfig(cmd.Context())
 			if err != nil {
 				return err
 			}
@@ -135,7 +139,11 @@ func newConfigSetCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			res, err := adminClient(cmd).HotSet(cmd.Context(), args[0], args[1], dryRun)
+			client, err := adminClient(cmd)
+			if err != nil {
+				return err
+			}
+			res, err := client.HotSet(cmd.Context(), args[0], args[1], dryRun)
 			if err != nil {
 				return err
 			}
@@ -219,7 +227,11 @@ func newConfigReloadCmd() *cobra.Command {
 			if file != "" {
 				return fmt.Errorf("--%s is deprecated: the daemon only reloads its own boot config file; edit that file in place and run 'bouine config reload' (issue #951 decision 5)", flagFile)
 			}
-			res, err := adminClient(cmd).ConfigReload(cmd.Context(), "")
+			client, err := adminClient(cmd)
+			if err != nil {
+				return err
+			}
+			res, err := client.ConfigReload(cmd.Context(), "")
 			if err != nil {
 				return err
 			}
@@ -255,7 +267,11 @@ func renderConfigReload(res *bouineapi.ConfigReloadResult) string {
 }
 
 func runConfigRuntimeDiff(cmd *cobra.Command) error {
-	knobs, err := adminClient(cmd).HotConfig(cmd.Context())
+	client, err := adminClient(cmd)
+	if err != nil {
+		return err
+	}
+	knobs, err := client.HotConfig(cmd.Context())
 	if err != nil {
 		return err
 	}

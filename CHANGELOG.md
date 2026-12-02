@@ -22,6 +22,13 @@ the curated, human-readable summary.
   pin the file in the remotes entry (`kubeconfig:`) and the kube transport
   resolves against it; a failed context pin names the kubeconfig that was
   actually searched (#967).
+- A current-remote that exists but cannot be used (unresolvable token
+  reference, unusable kube:// transport) is now an error in every admin
+  command instead of a silent fall-back to the local daemon, which would
+  query the wrong deployment; and a manual `--server` re-init of an
+  existing remote keeps its pinned kubeconfig context/file instead of
+  silently dropping them (a server change still drops them: pins of the
+  old cluster would be wrong).
 
 ### Added
 

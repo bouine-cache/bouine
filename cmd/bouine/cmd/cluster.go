@@ -22,7 +22,11 @@ func newClusterPeersCmd() *cobra.Command {
 		Short: "List live cluster peers",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			peers, err := adminClient(cmd).Peers(cmd.Context())
+			client, err := adminClient(cmd)
+			if err != nil {
+				return err
+			}
+			peers, err := client.Peers(cmd.Context())
 			if err != nil {
 				return fmt.Errorf("cluster peers: %w", err)
 			}

@@ -84,30 +84,45 @@ func flagOrEnv(cmd *cobra.Command, name, env, def string) string {
 // config file's current-remote is used; with no config file it falls
 // back to the local default 127.0.0.1:9000. The token is attached as
 // the bearer credential only.
-func adminClient(cmd *cobra.Command) *bouineapi.Client {
+//
+// A current-remote that exists but cannot be used (unresolvable token
+// reference, unusable kube:// transport) is an error, never a silent
+// fall-back to the local daemon: querying the wrong deployment is
+// worse than failing loudly.
+func adminClient(cmd *cobra.Command) (*bouineapi.Client, error) {
 	serverSet := lookupFlag(cmd, flagServer) != nil && lookupFlag(cmd, flagServer).Changed || os.Getenv(envServer) != ""
 	if !serverSet {
-		if rf, err := loadRemotesFile(configFilePath(cmd)); err == nil && rf.CurrentRemote != "" {
-			if r := findRemoteEntry(rf.CurrentRemote, rf); r != nil {
-				remote, err := r.toRemote()
-				if err == nil {
-					c := bouineapi.New(remote.Server).WithToken(remote.Token)
-					if strings.HasPrefix(remote.Server, "kube://") {
-						if tr, terr := newKubeTransport(remote.Server, remote.Context, remote.Kubeconfig); terr == nil {
-							c.Transport = tr
-							c.BaseURL = remote.Server
-						}
-					}
-					return c
-				}
+		path := configFilePath(cmd)
+		rf, err := loadRemotesFile(path)
+		if err != nil {
+			return nil, fmt.Errorf("read remotes file: %w", err)
+		}
+		if rf.CurrentRemote != "" {
+			entry := findRemoteEntry(rf.CurrentRemote, rf)
+			if entry == nil {
+				return nil, fmt.Errorf("current-remote %q not found in %s", rf.CurrentRemote, path)
 			}
+			remote, err := entry.toRemote()
+			if err != nil {
+				return nil, err
+			}
+			c := bouineapi.New(remote.Server).WithToken(remote.Token)
+			if strings.HasPrefix(remote.Server, "kube://") {
+				tr, err := newKubeTransport(remote.Server, remote.Context, remote.Kubeconfig)
+				if err != nil {
+					return nil, err
+				}
+				c.Transport = tr
+				c.BaseURL = remote.Server
+			}
+			return c, nil
 		}
 	}
 	client := bouineapi.New("http://" + flagOrEnv(cmd, flagServer, envServer, defaultServer))
 	if token := flagOrEnv(cmd, flagToken, envToken, ""); token != "" {
 		client = client.WithToken(token)
 	}
-	return client
+	return client, nil
 }
 
 // outputFormat returns the requested output format, rejecting

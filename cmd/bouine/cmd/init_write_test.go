@@ -54,6 +54,49 @@ remotes:
 	assert.Equal(t, "old", rf.CurrentRemote)
 }
 
+func TestUpsertRemoteEntryPreservesExistingPins(t *testing.T) {
+	pinned := []byte(`current-remote: innerspace
+remotes:
+  - name: innerspace
+    server: kube://thylong-innerspace/bouine-admin:9000
+    context: default
+    kubeconfig: /infra/kubeconfig-innerspace.yaml
+    token-file: /x/.config/bouine/innerspace.token
+`)
+	// A manual --server re-run (labels, credential) carries no pins: it
+	// must not silently drop what the discovery run pinned (#967).
+	out, err := upsertRemoteEntry(pinned, remoteEntry{
+		Name: "innerspace", Server: "kube://thylong-innerspace/bouine-admin:9000", TokenEnv: "BOUINE_TOKEN_INNERSPACE",
+	}, "")
+	require.NoError(t, err)
+	rf, err := loadRemotesFile(writeTemp(t, out))
+	require.NoError(t, err)
+	require.Len(t, rf.Remotes, 1)
+	assert.Equal(t, "default", rf.Remotes[0].Context, "same-server upsert keeps the context pin")
+	assert.Equal(t, "/infra/kubeconfig-innerspace.yaml", rf.Remotes[0].Kubeconfig, "same-server upsert keeps the kubeconfig pin")
+
+	// A discovery re-run that sets new pins wins.
+	out, err = upsertRemoteEntry(out, remoteEntry{
+		Name: "innerspace", Server: "kube://thylong-innerspace/bouine-admin:9000",
+		Context: "other", Kubeconfig: "/new/kc.yaml", TokenEnv: "BOUINE_TOKEN_INNERSPACE",
+	}, "")
+	require.NoError(t, err)
+	rf, err = loadRemotesFile(writeTemp(t, out))
+	require.NoError(t, err)
+	assert.Equal(t, "other", rf.Remotes[0].Context)
+	assert.Equal(t, "/new/kc.yaml", rf.Remotes[0].Kubeconfig)
+
+	// Repointing the server drops the stale pins of another cluster.
+	out, err = upsertRemoteEntry(out, remoteEntry{
+		Name: "innerspace", Server: "kube://other-ns/bouine-admin:9000", TokenEnv: "BOUINE_TOKEN_INNERSPACE",
+	}, "")
+	require.NoError(t, err)
+	rf, err = loadRemotesFile(writeTemp(t, out))
+	require.NoError(t, err)
+	assert.Empty(t, rf.Remotes[0].Context)
+	assert.Empty(t, rf.Remotes[0].Kubeconfig)
+}
+
 func TestUpsertRemoteEntryIdempotent(t *testing.T) {
 	entry := remoteEntry{Name: "a", Server: "127.0.0.1:9000"}
 	data, err := upsertRemoteEntry(nil, entry, "a")

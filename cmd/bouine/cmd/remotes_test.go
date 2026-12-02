@@ -305,7 +305,8 @@ remotes:
 	addGlobalFlags(cmd)
 	require.NoError(t, cmd.ParseFlags([]string{}))
 
-	c := adminClient(cmd)
+	c, err := adminClient(cmd)
+	require.NoError(t, err)
 	assert.Equal(t, "http://10.0.0.5:9000", c.BaseURL)
 	assert.Equal(t, token, c.Token)
 }
@@ -319,8 +320,59 @@ func TestAdminClient_FallsBackToDefaultWithoutConfig(t *testing.T) {
 	addGlobalFlags(cmd)
 	require.NoError(t, cmd.ParseFlags([]string{}))
 
-	c := adminClient(cmd)
+	c, err := adminClient(cmd)
+	require.NoError(t, err)
 	assert.Equal(t, "http://"+defaultServer, c.BaseURL)
+}
+
+func TestAdminClient_UnusableCurrentRemoteIsAnError(t *testing.T) {
+	buildCmd := func(cfg string) *cobra.Command {
+		t.Helper()
+		cfgDir := t.TempDir()
+		bouineDir := filepath.Join(cfgDir, "bouine")
+		require.NoError(t, os.MkdirAll(bouineDir, 0o755))
+		require.NoError(t, os.WriteFile(filepath.Join(bouineDir, "config.yaml"), []byte(cfg), 0o600))
+		t.Setenv("XDG_CONFIG_HOME", cfgDir)
+		t.Setenv("BOUINE_SERVER", "")
+		cmd := &cobra.Command{}
+		addGlobalFlags(cmd)
+		require.NoError(t, cmd.ParseFlags([]string{}))
+		return cmd
+	}
+
+	// kube:// remote whose pinned kubeconfig is missing: the transport
+	// error must surface, not silently degrade to a fasthttp client
+	// that would fail with "unsupported protocol \"kube\"".
+	_, err := adminClient(buildCmd(`current-remote: prod
+remotes:
+  - name: prod
+    server: kube://cache/bouine-admin:9000
+    context: default
+    kubeconfig: /no/such/kubeconfig.yaml
+`))
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "/no/such/kubeconfig.yaml")
+
+	// Unresolvable token reference: no silent fall-back to the local
+	// daemon, which would query the wrong deployment.
+	_, err = adminClient(buildCmd(`current-remote: prod
+remotes:
+  - name: prod
+    server: 10.0.0.5:9000
+    token-env: BOUINE_TOKEN_MISSING_XYZ
+`))
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "BOUINE_TOKEN_MISSING_XYZ")
+
+	// current-remote naming a nonexistent entry: same honesty as
+	// findRemote on the fan-out path.
+	_, err = adminClient(buildCmd(`current-remote: ghost
+remotes:
+  - name: prod
+    server: 10.0.0.5:9000
+`))
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), `current-remote "ghost" not found`)
 }
 
 func TestValidateRemotes_ContextRequiresKubeServer(t *testing.T) {

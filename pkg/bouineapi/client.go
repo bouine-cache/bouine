@@ -288,8 +288,7 @@ func (c *Client) exchange(ctx context.Context, method, path string, body []byte,
 			return r.err
 		}
 		if r.status < 200 || r.status >= 300 {
-			return fmt.Errorf("bouineapi: %s %s: status %d: %s",
-				method, path, r.status, sanitizeErrorBody(r.body))
+			return statusError(method, path, r.status, r.body)
 		}
 		if out != nil && len(r.body) > 0 {
 			return jsonv2.Unmarshal(r.body, out)
@@ -309,8 +308,7 @@ func (c *Client) exchangeViaTransport(ctx context.Context, method, path string, 
 		return err
 	}
 	if status < 200 || status >= 300 {
-		return fmt.Errorf("bouineapi: %s %s: status %d: %s",
-			method, path, status, sanitizeErrorBody(respBody))
+		return statusError(method, path, status, respBody)
 	}
 	if out != nil && len(respBody) > 0 {
 		return jsonv2.Unmarshal(respBody, out)
@@ -322,6 +320,15 @@ func (c *Client) setAuth(req *fasthttp.Request) {
 	if c.Token != "" {
 		req.Header.Set(header.Authorization, "Bearer "+c.Token)
 	}
+}
+
+// statusError renders a non-2xx response. The query string is stripped
+// from the path: parameters like ?node=1 are SDK plumbing the caller
+// never typed, and they made 401s read like URL trouble.
+func statusError(method, path string, status int, body []byte) error {
+	base, _, _ := strings.Cut(path, "?")
+	return fmt.Errorf("bouineapi: %s %s: status %d: %s",
+		method, base, status, sanitizeErrorBody(body))
 }
 
 // sanitizeErrorBody truncates the body to maxErrorBody bytes and strips

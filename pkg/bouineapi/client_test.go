@@ -24,6 +24,25 @@ func writeJSON(ctx *fasthttp.RequestCtx, v any) {
 	_, _ = ctx.Write(data)
 }
 
+type stubTransport struct {
+	status int
+	body   []byte
+}
+
+func (s *stubTransport) Do(_ context.Context, _, _ string, _ []byte, _ string) (int, []byte, error) {
+	return s.status, s.body, nil
+}
+
+func TestClient_StatusErrorStripsQuery(t *testing.T) {
+	t.Parallel()
+	c := New("kube://prod/bouine-admin:9000")
+	c.Transport = &stubTransport{status: 401, body: []byte("unauthorized")}
+	_, err := c.Status(context.Background(), true)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "bouineapi: GET /v1/status: status 401: unauthorized")
+	assert.NotContains(t, err.Error(), "node=1", "?node=1 is SDK plumbing and must not leak into errors")
+}
+
 func TestClient_Healthz(t *testing.T) {
 	t.Parallel()
 	srv := fasthttptest.NewServer(t, func(ctx *fasthttp.RequestCtx) {

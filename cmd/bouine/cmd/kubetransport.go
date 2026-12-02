@@ -8,6 +8,7 @@ import (
 	"os"
 	"strings"
 
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/runtime/serializer"
@@ -85,7 +86,15 @@ func newKubeTransport(server, contextName, kubeconfigPath string) (*kubeTranspor
 	}
 	cfg.GroupVersion = &schema.GroupVersion{Group: "", Version: "v1"}
 	cfg.APIPath = "/api"
-	cfg.NegotiatedSerializer = serializer.WithoutConversionCodecFactory{CodecFactory: serializer.NewCodecFactory(runtime.NewScheme())}
+	// The scheme must know the apimachinery meta types (Status among
+	// them): with an empty scheme the API server's JSON error bodies
+	// cannot be decoded, and every services/proxy failure (an RBAC 403,
+	// a service-not-found 404) collapses into client-go's per-code
+	// generic strings ("unknown", "the server could not find the
+	// requested resource"), discarding the actual message.
+	scheme := runtime.NewScheme()
+	metav1.AddToGroupVersion(scheme, schema.GroupVersion{Group: "", Version: "v1"})
+	cfg.NegotiatedSerializer = serializer.WithoutConversionCodecFactory{CodecFactory: serializer.NewCodecFactory(scheme)}
 	rc, err := rest.RESTClientFor(cfg)
 	if err != nil {
 		return nil, fmt.Errorf("build API-server client: %w", err)
@@ -153,10 +162,16 @@ func (t *kubeTransport) Do(ctx context.Context, method, path string, body []byte
 	res := req.Do(ctx)
 	raw, err := res.Raw()
 	if err != nil {
+		// res.Error() enriches the failure by decoding the API
+		// server's JSON Status body (the RBAC sentence, the Service
+		// name); Raw()'s error alone is the generic per-code message
+		// ("unknown", "the server could not find the requested
+		// resource"). The wrap uses the base path: the query string is
+		// an SDK detail (?node=1), not something the operator typed.
 		if result := res.Error(); result != nil {
-			return 0, nil, fmt.Errorf("kube proxy %s %s: %w", method, path, result)
+			return 0, nil, fmt.Errorf("kube proxy %s %s: %w", method, base, result)
 		}
-		return 0, nil, fmt.Errorf("kube proxy %s %s: %w", method, path, err)
+		return 0, nil, fmt.Errorf("kube proxy %s %s: %w", method, base, err)
 	}
 	var status int
 	res.StatusCode(&status)

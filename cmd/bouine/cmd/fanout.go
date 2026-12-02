@@ -28,12 +28,32 @@ func clientForRemote(ctx context.Context, r bouineapi.Remote) (*bouineapi.Client
 	c.BaseURL = r.Server
 	ver, err := c.Version(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("remote %q: version probe via kube proxy: %w", r.Name, err)
+		return nil, fmt.Errorf("version probe via kube proxy: %w", err)
 	}
 	if !versionAtLeast(ver.Version) {
-		return nil, fmt.Errorf("remote %q: daemon %s predates the services/proxy support (needs >= %s)", r.Name, ver.Version, kubeProxyMinVersion)
+		if daemonVersionKnown(ver.Version) {
+			return nil, fmt.Errorf("daemon %s predates the services/proxy support (needs >= %s)", ver.Version, kubeProxyMinVersion)
+		}
+		return nil, fmt.Errorf("daemon version %q not recognized (kube:// needs >= %s)", ver.Version, kubeProxyMinVersion)
 	}
 	return c, nil
+}
+
+// daemonVersionKnown reports whether v is recognizable as a version at
+// all ("dev" or a numeric dot-separated form, after the same stripping
+// versionAtLeast applies). It tells a genuinely too-old daemon from an
+// unparseable one: "predates the services/proxy support" would be a lie
+// for a custom build tag like "pre-bouine-2025".
+func daemonVersionKnown(v string) bool {
+	if v == "dev" {
+		return true
+	}
+	v = strings.TrimPrefix(v, "v")
+	if i := strings.IndexAny(v, "-+"); i >= 0 {
+		v = v[:i]
+	}
+	first, _, _ := strings.Cut(v, ".")
+	return first != "" && first[0] >= '0' && first[0] <= '9'
 }
 
 // versionAtLeast reports whether v >= min by semver-ish comparison of

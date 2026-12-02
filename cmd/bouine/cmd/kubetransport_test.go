@@ -1,13 +1,18 @@
 package cmd
 
 import (
+	"context"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/bouine-cache/bouine/pkg/bouineapi"
 )
 
 func writeNamedKubeconfig(t *testing.T, dir, ctxName string) string {
@@ -96,4 +101,86 @@ func TestNewKubeTransport_UnknownContextNamesSearchedKubeconfig(t *testing.T) {
 	_, err := newKubeTransport("kube://ns/bouine-admin:9000", "no-such-ctx", other)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), `context "no-such-ctx" not found in `+other)
+}
+
+// writeKubeconfigForServer writes a minimal kubeconfig pointing at
+// serverURL and returns its path.
+func writeKubeconfigForServer(t *testing.T, serverURL string) string {
+	t.Helper()
+	kc := fmt.Sprintf(`apiVersion: v1
+kind: Config
+clusters:
+- cluster:
+    server: %s
+  name: test
+contexts:
+- context:
+    cluster: test
+    user: test
+  name: test
+current-context: test
+users:
+- name: test
+  user:
+    token: abc
+`, serverURL)
+	path := filepath.Join(t.TempDir(), "kubeconfig")
+	require.NoError(t, os.WriteFile(path, []byte(kc), 0o600))
+	return path
+}
+
+func TestKubeTransport_DecodesAPIServerStatusBody(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = w.Write([]byte(`{"kind":"Status","apiVersion":"v1","metadata":{},"status":"Failure","message":"services \"bouine-admin:9000\" is forbidden: User \"ops\" cannot get path \"services/proxy\"","reason":"Forbidden","code":403}`))
+	}))
+	t.Cleanup(srv.Close)
+
+	tr, err := newKubeTransport("kube://prod/bouine-admin:9000", "", writeKubeconfigForServer(t, srv.URL))
+	require.NoError(t, err)
+
+	_, _, err = tr.Do(context.Background(), "GET", "/version", nil, "")
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "is forbidden", "the API server's message must surface")
+	assert.NotContains(t, err.Error(), "unknown", "undecodable bodies collapse to the useless \"unknown\"")
+	assert.Contains(t, err.Error(), "kube proxy GET /version:")
+}
+
+func TestKubeTransport_ErrorStripsQueryString(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusNotFound)
+		_, _ = w.Write([]byte(`{"kind":"Status","apiVersion":"v1","metadata":{},"status":"Failure","message":"services \"bouine:9000\" not found","reason":"NotFound","code":404}`))
+	}))
+	t.Cleanup(srv.Close)
+
+	tr, err := newKubeTransport("kube://prod/bouine:9000", "", writeKubeconfigForServer(t, srv.URL))
+	require.NoError(t, err)
+
+	_, _, err = tr.Do(context.Background(), "GET", "/v1/status?node=1", nil, "")
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), `services "bouine:9000" not found`)
+	assert.NotContains(t, err.Error(), "node=1", "?node=1 is SDK plumbing and must not leak into errors")
+}
+
+func TestClientForRemoteVersionGate(t *testing.T) {
+	for _, tc := range []struct {
+		version string
+		want    string
+	}{
+		{"0.6.9", "predates the services/proxy support"},
+		{"pre-bouine-2025", "not recognized"},
+	} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = fmt.Fprintf(w, `{"version":%q,"commit":"abc","date":"today"}`, tc.version)
+		}))
+		kc := writeKubeconfigForServer(t, srv.URL)
+		t.Cleanup(srv.Close)
+
+		_, err := clientForRemote(context.Background(), bouineapi.Remote{Name: "prod", Server: "kube://prod/bouine-admin:9000", Kubeconfig: kc})
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), tc.want)
+	}
 }

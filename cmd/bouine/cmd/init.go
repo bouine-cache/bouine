@@ -67,6 +67,7 @@ type initRemoteResult struct {
 	Labels map[string]string `json:"labels,omitempty"`
 	Cred   string            `json:"cred"`
 	Error  string            `json:"error,omitempty"`
+	Hint   string            `json:"hint,omitempty"`
 
 	Verified bool `json:"verified"`
 	Peers    int  `json:"peers,omitempty"`
@@ -183,13 +184,20 @@ func (r *initRunner) verifyAndConfirm(path string, entries []remoteEntry, pendin
 	if err := r.ctx.Err(); err != nil {
 		return nil, 0, err
 	}
-	if !nonInteractive {
-		if err := r.confirmWrite(path, failed > 0 && opts.force); err != nil {
-			return nil, 0, err
+	// Reasons print before any write decision: a bare "N remotes failed"
+	// count is undiagnosable, and the interactive "write anyway?" must
+	// not be asked before the user can see why verification failed.
+	r.printVerificationFailures(results, failed)
+	if nonInteractive {
+		if failed > 0 && !opts.force {
+			return nil, 0, exitWith(ExitTransient, fmt.Errorf("%d of %d remotes failed verification; nothing written (use --force to write anyway)", failed, len(entries)))
 		}
-	}
-	if failed > 0 && !opts.force {
-		return nil, 0, exitWith(ExitTransient, fmt.Errorf("%d of %d remotes failed verification; nothing written (use --force to write anyway)", failed, len(entries)))
+	} else if err := r.confirmWrite(path, failed > 0); err != nil {
+		// Interactive: the confirm IS the force. Answering "write anyway?"
+		// proceeds even without --force; the flag stays the
+		// non-interactive escape hatch (it could not be answered on a
+		// pipe anyway).
+		return nil, 0, err
 	}
 	if err := r.writePendingTokenFiles(pendings); err != nil {
 		return nil, 0, err
@@ -320,6 +328,7 @@ func (r *initRunner) verifyAll(entries []remoteEntry, pendings []pendingTokenWri
 		if !noVerify {
 			if err := verifyRemote(r.ctx, entry, pasted[entry.Name]); err != nil {
 				res.Error = err.Error()
+				res.Hint = verificationHint(entry.Server, err)
 				failed++
 			} else {
 				res.Verified = true
@@ -328,6 +337,21 @@ func (r *initRunner) verifyAll(entries []remoteEntry, pendings []pendingTokenWri
 		results = append(results, res)
 	}
 	return results, failed
+}
+
+// printVerificationFailures prints one line per failed remote to
+// stderr before the write decision, so a refusal or the "write
+// anyway?" question never hides the per-remote cause behind a count.
+func (r *initRunner) printVerificationFailures(results []initRemoteResult, failed int) {
+	if failed == 0 {
+		return
+	}
+	for _, res := range results {
+		if res.Verified {
+			continue
+		}
+		_, _ = fmt.Fprintf(r.errOut, "%s: verification failed: %s\n", res.Name, failText(res))
+	}
 }
 
 // writePendingTokenFiles writes the tokens pasted during the prompts.
@@ -438,9 +462,14 @@ func (r *initRunner) report(cmd *cobra.Command, path, current string, results []
 	for _, res := range results {
 		status := "OK"
 		if !res.Verified {
-			status = "FAIL: " + res.Error
+			status = "FAIL: " + failText(res)
 		} else if res.Peers > 0 {
 			status = fmt.Sprintf("OK (%d peers)", res.Peers)
+		} else if res.Error != "" {
+			// The smoke test (cluster peers) failed on a verified remote:
+			// the remote answers but the peer probe did not. Plain "OK"
+			// would hide that (the JSON error carries it, text did not).
+			status = "OK (peers unreachable: " + res.Error + ")"
 		}
 		_, _ = fmt.Fprintf(&sb, "%s\t%s\t%s\t%s\n", res.Name, res.Server, res.Cred, status)
 	}
@@ -925,8 +954,13 @@ func verifyRemote(ctx context.Context, entry remoteEntry, pastedToken string) er
 	if err != nil {
 		return err
 	}
-	if _, err := client.Version(ctx); err != nil {
-		return fmt.Errorf("version probe: %w", err)
+	// kube:// remotes were already probed and version-gated inside
+	// clientForRemote; probing /version again would only wrap the same
+	// failure in a second prefix.
+	if !strings.HasPrefix(entry.Server, "kube://") {
+		if _, err := client.Version(ctx); err != nil {
+			return fmt.Errorf("version probe: %w", err)
+		}
 	}
 	// Node-local probe: verifyRemote checks reachability, it must not
 	// pay a peer fan-out (issue #971 default is the cluster view).

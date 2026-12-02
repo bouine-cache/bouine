@@ -12,6 +12,27 @@ the curated, human-readable summary.
 
 ### Fixed
 
+- `bouine init` verification failures are now diagnosable and the write
+  confirmation no longer lies (#967 follow-up):
+  - the per-remote reason prints (raw error plus a cause/remedy hint,
+    e.g. "connection refused (cannot reach the daemon, is it running?)")
+    before the refusal or the "write anyway?" question, instead of a bare
+    "1 of 1 remotes failed verification";
+  - interactively answering "Yes, write anyway" now actually writes;
+    previously the flag check overrode the confirmation and told a TTY
+    user to "use --force". The hint stays non-interactive-only;
+  - a failed cluster-peers smoke test on a verified remote no longer
+    prints plain `OK` in the text report.
+- `kube://` remotes: the kube transport now registers the apimachinery
+  meta types, so the API server's JSON error bodies decode. RBAC denials
+  surface as `services "bouine:9000" is forbidden: ...` instead of the
+  useless `unknown`, service-not-found 404s name the Service, and
+  `?node=1`-style SDK query parameters no longer leak into error strings
+  (kube transport and SDK wraps).
+- The kube-proxy version gate distinguishes an unparseable daemon version
+  (`daemon version "pre-bouine-2025" not recognized`) from a genuinely
+  too-old one, and a missing token file reports `token file /path is
+  missing` instead of duplicating "stat" and the path.
 - `bouine init` discovered `kube://` remotes from the kubeconfig file chosen
   in the interactive flow (or passed to `--kubeconfig`), but verification and
   every later admin command resolved the pinned context against the

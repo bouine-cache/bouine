@@ -146,10 +146,14 @@ func TestInitNonInteractiveVerifyFailureWritesNothing(t *testing.T) {
 	t.Setenv("BOUINE_TOKEN_DEAD", "x")
 	remotes := filepath.Join(t.TempDir(), "remotes.yaml")
 	// nothing listens on this port
-	_, err := runInitCmd(t, "init", "--non-interactive", "--name", "dead",
+	out, err := runInitCmd(t, "init", "--non-interactive", "--name", "dead",
 		"--server", "127.0.0.1:1", "--remotes-file", remotes)
 	require.Error(t, err)
 	assert.Equal(t, ExitTransient, ExitCode(err))
+	// the refusal must say why, not just count
+	assert.Contains(t, out, "dead: verification failed:")
+	assert.Contains(t, out, "connection refused")
+	assert.Contains(t, out, "is it running?", "the cause/remedy hint must print with the raw error")
 	_, statErr := os.Stat(remotes)
 	assert.True(t, errors.Is(statErr, os.ErrNotExist), "nothing must be written without --force")
 }
@@ -216,6 +220,18 @@ func TestInitRegisteredWithAlias(t *testing.T) {
 	c, _, err := root.Find([]string{"onboard"})
 	require.NoError(t, err)
 	assert.Equal(t, "init", c.Name())
+}
+
+func TestInitReportPeersFailureOnVerifiedRemote(t *testing.T) {
+	var buf bytes.Buffer
+	root := Root()
+	root.SetOut(&buf)
+	root.SetErr(&buf)
+	r := &initRunner{cmd: root, out: &buf, errOut: &buf}
+	results := []initRemoteResult{{Name: "a", Server: "kube://c/s:9000", Cred: "env:X", Verified: true, Error: "peers probe failed"}}
+	require.NoError(t, r.report(root, "/tmp/remotes.yaml", "a", results, 0))
+	assert.Contains(t, buf.String(), "OK (peers unreachable: peers probe failed)",
+		"a failed smoke test on a verified remote must not print plain OK")
 }
 
 func TestInitEntryCarriesDiscoveredContext(t *testing.T) {

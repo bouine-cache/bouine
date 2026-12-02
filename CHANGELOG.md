@@ -18,6 +18,9 @@ the curated, human-readable summary.
     e.g. "connection refused (cannot reach the daemon, is it running?)")
     before the refusal or the "write anyway?" question, instead of a bare
     "1 of 1 remotes failed verification";
+  - the per-remote report prints to stdout on the refusal path too
+    (honoring `--format`), so `--format json` consumers keep a parseable
+    payload on exit code 4 instead of prose on stderr only;
   - interactively answering "Yes, write anyway" now actually writes;
     previously the flag check overrode the confirmation and told a TTY
     user to "use --force". The hint stays non-interactive-only;

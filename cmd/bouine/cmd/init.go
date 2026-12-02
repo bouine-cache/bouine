@@ -190,6 +190,13 @@ func (r *initRunner) verifyAndConfirm(path string, entries []remoteEntry, pendin
 	r.printVerificationFailures(results, failed)
 	if nonInteractive {
 		if failed > 0 && !opts.force {
+			// The report prints to stdout before the refusal, honoring
+			// --format: `--format json` is the agent-safe contract, and
+			// the per-remote error/hint payload is the only structured
+			// diagnosis of the refusal (issue #967).
+			if err := r.reportRefusal(path, results); err != nil {
+				return nil, 0, err
+			}
 			return nil, 0, exitWith(ExitTransient, fmt.Errorf("%d of %d remotes failed verification; nothing written (use --force to write anyway)", failed, len(entries)))
 		}
 	} else if err := r.confirmWrite(path, failed > 0); err != nil {
@@ -435,6 +442,24 @@ func (r *initRunner) persist(path string, entries []remoteEntry, results []initR
 		return "", exitWith(ExitLocal, err)
 	}
 	return current, nil
+}
+
+// reportRefusal prints the per-remote results when nothing is
+// written (the non-interactive refusal), honoring --format: the JSON
+// report is the machine-readable payload on exit code 4, and text
+// consumers get the same summary the post-write report prints.
+func (r *initRunner) reportRefusal(path string, results []initRemoteResult) error {
+	report := initReport{File: path, Remotes: results}
+	var sb strings.Builder
+	_, _ = fmt.Fprintf(&sb, "remotes file: %s\n", path)
+	for _, res := range results {
+		status := "OK"
+		if !res.Verified {
+			status = "FAIL: " + failText(res)
+		}
+		_, _ = fmt.Fprintf(&sb, "%s\t%s\t%s\t%s\n", res.Name, res.Server, res.Cred, status)
+	}
+	return printResult(r.cmd, strings.TrimRight(sb.String(), "\n"), report)
 }
 
 // smokeTest runs the post-write smoke test (cluster peers) per verified

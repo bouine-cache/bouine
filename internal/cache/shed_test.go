@@ -393,7 +393,10 @@ func TestCollapsedFetchResultNeverAliasesPooledResponse(t *testing.T) {
 	require.NoError(t, res.Err)
 	require.Nil(t, res.Header.fastHdr, "flight results must not alias the pooled response")
 	require.Equal(t, "owned-body", string(res.Body))
-	require.NotEmpty(t, res.Header.hdr.Get(header.ContentType))
+	require.NotEmpty(t, res.Header.hdr.Get(header.CacheControl),
+		"the origin's real headers must survive the conversion")
+	require.Empty(t, res.Header.hdr.Get(header.ContentType),
+		"origin200 sends no Content-Type, so only fasthttp's fabricated default could be here")
 
 	// Simulate two callers of one shared flight result: each detach must
 	// yield an independent Map — a write through one must not leak into

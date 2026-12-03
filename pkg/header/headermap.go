@@ -151,6 +151,28 @@ func internValue(s string) string {
 	return unique.Make(s).Value()
 }
 
+// FromFastHTTPFetched converts a *fasthttp.ResponseHeader of a FETCHED,
+// fully-received origin response into a Map. It first enables
+// fasthttp's no-default-content-type flag: fasthttp fabricates a
+// Content-Type ("text/plain; charset=utf-8") for parsed responses that
+// carried none — its serving-side wire default — and that fabricated
+// value must never enter the map. This map feeds RFC 9111 §3.2 storage
+// and 304 merging, which update stored headers by presence, and a 304
+// never carries Content-Type (RFC 9110 §15.4.5 omits representation
+// metadata): the fabricated default used to defeat MergeHeaders304's
+// presence guard and overwrite every revalidated object's Content-Type
+// with text/plain, so browsers rendered stored HTML as plain text.
+//
+// Only call this on a response whose header is quiescent — after the
+// fetch completed, with no concurrent reader or streaming body. Mutating
+// a header that fasthttp's connection machinery still owns races with
+// it (the cache-tests interim run hangs the harness otherwise); use
+// plain FromFastHTTP for live or shared headers.
+func FromFastHTTPFetched(h *fasthttp.ResponseHeader) Map {
+	h.SetNoDefaultContentType(true)
+	return FromFastHTTP(h)
+}
+
 // FromFastHTTP converts a *fasthttp.ResponseHeader into a Map.
 // Multi-value headers are joined with ", " per RFC 9110 §5.2.
 // Entries are sorted by canonical key for deterministic output.

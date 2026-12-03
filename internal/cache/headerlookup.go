@@ -24,6 +24,11 @@ func fromHeaderMap(h header.Map) headerLookup {
 // ResponseHeader.CopyTo (bulk struct copy) instead of per-header
 // SetCanonical, and defers the FromFastHTTP conversion to ToMap()
 // until buildObject actually needs the header.Map.
+//
+// The wrapped header is LIVE: fasthttp's connection machinery may still
+// be streaming the body and touching the header concurrently, so this
+// lookup must not mutate it (not even fasthttp's no-default-content-type
+// flag — see FromFastHTTPFetched for why the fetch sites set it instead).
 func fromFastHTTPHeader(h *fasthttp.ResponseHeader) headerLookup {
 	return headerLookup{fastHdr: h}
 }

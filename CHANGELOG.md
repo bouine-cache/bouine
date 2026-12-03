@@ -11,6 +11,21 @@ the curated, human-readable summary.
 
 ## [Unreleased]
 
+### Fixed
+
+- Revalidation no longer corrupts the stored `Content-Type` to
+  `text/plain`. fasthttp fabricates `Content-Type: text/plain;
+  charset=utf-8` when parsing a response that carried none — its
+  serving-side wire default — and a revalidation 304 never carries a
+  `Content-Type` (RFC 9110 §15.4.5 omits representation metadata). The
+  fabricated value defeated the 304-merge presence guard and overwrote
+  the stored `Content-Type` on every conditional revalidation, so
+  browsers rendered revalidated HTML pages as plain text — and every
+  hard refresh (request `Cache-Control: no-cache`) re-corrupted the
+  object, so repeated refreshes never healed. Origin-fetch conversions
+  now suppress the fabricated default, so caches store and merge only
+  headers the origin actually sent.
+
 ## [0.7.3] - 2026-12-02
 
 ### Fixed

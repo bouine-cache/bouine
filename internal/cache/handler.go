@@ -2942,7 +2942,7 @@ func (h *Handler) doFetchBg(ctx context.Context, req *fasthttp.Request) (res fet
 		return fetchResult{Err: fmt.Errorf("upstream response exceeds %d bytes", h.maxResponseBytes)}
 	}
 
-	hdrMap := header.FromFastHTTP(&resp.Header)
+	hdrMap := header.FromFastHTTPFetched(&resp.Header)
 
 	statusCode := resp.StatusCode()
 	// Exact-size copy: the body may be stored in the cache (background
@@ -4213,7 +4213,7 @@ func (h *Handler) maybeStorePostResponseFast(ctx *fasthttp.RequestCtx, getRI Req
 	}
 	body := make([]byte, len(resp.Body()))
 	copy(body, resp.Body())
-	hdr := header.FromFastHTTP(&resp.Header)
+	hdr := header.FromFastHTTPFetched(&resp.Header)
 	res := fetchResult{
 		StatusCode: resp.StatusCode(),
 		Header:     fromHeaderMap(hdr),
@@ -4523,7 +4523,7 @@ func (h *Handler) doRefillFetch(ctx context.Context, req *fasthttp.Request) (res
 		fasthttp.ReleaseResponse(resp)
 		return fetchResult{Err: fmt.Errorf("upstream response exceeds %d bytes", h.maxResponseBytes)}
 	}
-	hdrMap := header.FromFastHTTP(&resp.Header)
+	hdrMap := header.FromFastHTTPFetched(&resp.Header)
 	statusCode := resp.StatusCode()
 	// Exact-size copy: the body may be stored in the cache, and the hot
 	// tier pins slice slack for the object's lifetime.
@@ -4642,7 +4642,7 @@ func (h *Handler) doFetchFast(ctx *fasthttp.RequestCtx) (res fetchResult) {
 	// requests — one parsing origin headers into it while the other
 	// iterated All() in FromFastHTTP, panicking with "index out of range"
 	// on the miss path). The conversion cost is miss-path only.
-	hdrMap := header.FromFastHTTP(&resp.Header)
+	hdrMap := header.FromFastHTTPFetched(&resp.Header)
 	fasthttp.ReleaseResponse(resp)
 
 	return fetchResult{
@@ -4727,7 +4727,7 @@ func (h *Handler) runUpstream(ctx *fasthttp.RequestCtx, upstreamCtx *fasthttp.Re
 // Exact-size body copy: the result is shared with singleflight
 // followers and may be stored, so it must not alias the scratch ctx.
 func upstreamFetchResult(ctx *fasthttp.RequestCtx) fetchResult {
-	hdrMap := header.FromFastHTTP(&ctx.Response.Header)
+	hdrMap := header.FromFastHTTPFetched(&ctx.Response.Header)
 	statusCode := ctx.Response.StatusCode()
 	bodyCopy := make([]byte, len(ctx.Response.Body()))
 	copy(bodyCopy, ctx.Response.Body())

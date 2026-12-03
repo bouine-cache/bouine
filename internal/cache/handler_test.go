@@ -105,6 +105,57 @@ func TestHandler_NoCacheWithETag_RevalidatesOnUse(t *testing.T) {
 		"the revalidation must carry the stored validator")
 }
 
+// TestHandler_Revalidate_304WithoutContentType_KeepsStoredContentType
+// pins the 304-merge corruption fixed alongside FromFastHTTP's
+// no-default-content-type rule: fasthttp fabricates Content-Type
+// "text/plain; charset=utf-8" when a response carries none, a
+// revalidation 304 never carries one (RFC 9110 §15.4.5 omits
+// representation metadata), and the fabricated value used to defeat
+// MergeHeaders304's presence guard and overwrite the stored
+// Content-Type. Every hard refresh (request no-cache) re-corrupted
+// the object, so browsers rendered the HTML body as plain text and
+// repeated refreshes never healed it.
+func TestHandler_Revalidate_304WithoutContentType_KeepsStoredContentType(t *testing.T) {
+	t.Parallel()
+	const lm = "Wed, 02 Dec 2026 21:55:57 GMT"
+	upstream := func(ctx *fasthttp.RequestCtx) {
+		if len(ctx.Request.Header.Peek(header.IfModifiedSince)) > 0 {
+			// A conformant 304: validator and Date, no Content-Type.
+			ctx.Response.Header.Set(header.LastModified, lm)
+			ctx.SetStatusCode(fasthttp.StatusNotModified)
+			return
+		}
+		ctx.Response.Header.Set(header.ContentType, "text/html; charset=utf-8")
+		ctx.Response.Header.Set(header.LastModified, lm)
+		ctx.SetStatusCode(200)
+		_, _ = ctx.WriteString("<html>body</html>")
+	}
+	h := testHandler(t, upstream)
+
+	rr := testCtx("GET", "http://example.com/hr")
+	h.ServeRequest(rr)
+	require.Equal(t, 200, respCode(rr))
+	require.Equal(t, "MISS", respHeader(rr, header.XCache))
+	require.Equal(t, "text/html; charset=utf-8", respHeader(rr, header.ContentType))
+
+	// Hard refresh: request no-cache revalidates against the stored
+	// Last-Modified (evaluate dispatches Revalidate) and the origin
+	// answers 304 without Content-Type.
+	cr := testCtxWithHeader("GET", "http://example.com/hr", header.CacheControl, "no-cache")
+	h.ServeRequest(cr)
+	require.Equal(t, 200, respCode(cr))
+	require.Equal(t, "REVALIDATED", respHeader(cr, header.XCache))
+	require.Equal(t, "text/html; charset=utf-8", respHeader(cr, header.ContentType),
+		"the 304 merge must keep the stored Content-Type, not fasthttp's fabricated text/plain")
+
+	// The corruption used to persist into every later hit.
+	hr := testCtx("GET", "http://example.com/hr")
+	h.ServeRequest(hr)
+	require.Equal(t, "HIT", respHeader(hr, header.XCache))
+	require.Equal(t, "text/html; charset=utf-8", respHeader(hr, header.ContentType),
+		"the stored object must keep its Content-Type across revalidation")
+}
+
 // varyMissUpstream serves a Vary: Abc origin that returns 200 to plain
 // requests and answers a conditional request per notModified: 304 when
 // the received If-None-Match list contains the stored ETag (true), or a

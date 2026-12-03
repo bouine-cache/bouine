@@ -1,6 +1,7 @@
 package header
 
 import (
+	"bufio"
 	"encoding/json"
 	"strings"
 	"testing"
@@ -55,6 +56,37 @@ func TestMap_FromFastHTTP(t *testing.T) {
 func TestMap_FromFastHTTP_Nil(t *testing.T) {
 	hm := FromFastHTTP(nil)
 	assert.Equal(t, 0, hm.Len())
+}
+
+// TestMap_FromFastHTTPFetched_NoDefaultContentType pins the boundary
+// rule the 304-merge corruption fix rests on: fasthttp fabricates a
+// Content-Type ("text/plain; charset=utf-8") for parsed responses that
+// carried none — its serving-side wire default — and a 304 never carries
+// Content-Type (RFC 9110 §15.4.5 omits representation metadata). The
+// fabricated value used to defeat MergeHeaders304's presence guard and
+// overwrite the stored Content-Type of every revalidated object, so
+// browsers rendered stored HTML as plain text. FromFastHTTPFetched must
+// surface only headers the response actually carried; plain
+// FromFastHTTP stays a pure converter and keeps whatever the header
+// reports.
+func TestMap_FromFastHTTPFetched_NoDefaultContentType(t *testing.T) {
+	raw := "HTTP/1.1 304 Not Modified\r\n" +
+		"Last-Modified: Wed, 02 Dec 2026 21:55:57 GMT\r\n" +
+		"Date: Wed, 02 Dec 2026 21:58:15 GMT\r\n\r\n"
+	rh := &fasthttp.ResponseHeader{}
+	require.NoError(t, rh.Read(bufio.NewReader(strings.NewReader(raw))))
+	hm := FromFastHTTPFetched(rh)
+	assert.Equal(t, "", hm.Get("Content-Type"),
+		"the fabricated fasthttp default must not enter the map")
+	assert.True(t, hm.Has("Last-Modified"),
+		"real headers on the 304 must still convert")
+
+	// An explicitly sent Content-Type — even text/plain — must survive:
+	// the fix suppresses the fabrication, not the header.
+	explicit := &fasthttp.ResponseHeader{}
+	explicit.Set("Content-Type", "text/plain; charset=utf-8")
+	em := FromFastHTTPFetched(explicit)
+	assert.Equal(t, "text/plain; charset=utf-8", em.Get("Content-Type"))
 }
 
 func TestMap_Clone(t *testing.T) {

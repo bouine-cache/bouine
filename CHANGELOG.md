@@ -19,12 +19,18 @@ the curated, human-readable summary.
   Cloudflare (the unmappable side is counted in
   `bouine_cloudflare_purge_skipped_total` as before) — previously the
   whole propagation was dropped when either side used an unmappable
-  regex. Path bans ending in `.*` (e.g. `^/api/v1/.*`, the common
-  spelling of "this prefix and everything below it") now map to the
-  equivalent Cloudflare prefix purge instead of being skipped as
-  "contains metacharacters". Failed compound bans also land in the
-  retry queue per kind (prefix and host items are both re-sent;
-  previously only tags were re-queued and the rest were lost).
+  regex. Anchored path bans ending in `.*` (e.g. `^/api/v1/.*`, the
+  common spelling of "this prefix and everything below it") now map
+  to the equivalent Cloudflare prefix purge instead of being skipped
+  as "contains metacharacters"; the unanchored spelling stays
+  skipped, because the ban engine matches it by search (it also bans
+  `/x/api/y`) and a prefix purge would silently under-cover it.
+  Failed compound bans also land in the retry queue per kind (prefix
+  and host items are both re-sent; previously only tags were
+  re-queued and the rest were lost). Items enqueued after the retry
+  queue closes during shutdown are now dropped and counted in
+  `bouine_cloudflare_dlq_dropped_total` instead of parking as
+  pending depth the dead worker would never drain.
 
 ## [0.7.4] - 2026-12-03
 

@@ -72,6 +72,28 @@ func TestRetryQueue_DropWhenFull(t *testing.T) {
 	require.Equal(t, int64(1), drops.Load())
 }
 
+// TestRetryQueue_DropAfterClose pins that items enqueued after Close
+// are dropped and counted, not parked as depth the dead worker would
+// never drain. In-flight async propagations can fail during shutdown
+// after the propagator already closed the queue.
+func TestRetryQueue_DropAfterClose(t *testing.T) {
+	t.Parallel()
+	var drops atomic.Int64
+	rq := cf.NewRetryQueue(context.Background(), cf.RetryQueueConfig{
+		MaxQueueSize: 100,
+		MaxRetries:   3,
+		BaseDelay:    10 * time.Second,
+	}, func(ctx context.Context, kind cf.BatchKind, value string) error { return nil }, cf.RetryQueueMetrics{
+		OnDrop: func(kind cf.BatchKind) { drops.Add(1) },
+	})
+	rq.Close()
+
+	rq.Enqueue(cf.KindURLs, "https://example.com/late")
+
+	require.Equal(t, 0, rq.Len(), "a late item must not park as pending depth")
+	require.Equal(t, int64(1), drops.Load(), "the late item must be counted as dropped")
+}
+
 func TestRetryQueue_ExpireAfterMaxRetries(t *testing.T) {
 	t.Parallel()
 	var expired atomic.Int64

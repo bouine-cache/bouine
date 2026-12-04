@@ -64,6 +64,10 @@ type RetryQueue struct {
 	cfg       RetryQueueConfig
 	wg        sync.WaitGroup
 	mu        sync.Mutex
+	// closed is set under mu by Close. Enqueue drops (with OnDrop)
+	// afterwards: the retry worker is gone, so a stored item would only
+	// park as fake pending depth.
+	closed bool
 }
 
 // NewRetryQueue creates a RetryQueue. The retry goroutine starts immediately.
@@ -141,10 +145,19 @@ func itemKey(kind BatchKind, value string) string {
 // in the queue, the retry count is not incremented (the item keeps its
 // original attempts count). If the queue is full, the item is dropped.
 // If the item has already exceeded MaxRetries, it is expired (dropped).
+// After Close the item is dropped as well: nothing would ever retry it.
 func (rq *RetryQueue) Enqueue(kind BatchKind, value string) {
 	key := itemKey(kind, value)
 
 	rq.mu.Lock()
+
+	if rq.closed {
+		rq.mu.Unlock()
+		if rq.onDrop != nil {
+			rq.onDrop(kind)
+		}
+		return
+	}
 
 	if _, ok := rq.items[key]; ok {
 		rq.mu.Unlock()
@@ -186,8 +199,12 @@ func (rq *RetryQueue) Len() int {
 	return len(rq.items)
 }
 
-// Close stops the retry goroutine.
+// Close stops the retry goroutine. Items enqueued afterwards are
+// dropped (counted via OnDrop); they could never be retried.
 func (rq *RetryQueue) Close() {
+	rq.mu.Lock()
+	rq.closed = true
+	rq.mu.Unlock()
 	rq.cancel()
 	rq.wg.Wait()
 }

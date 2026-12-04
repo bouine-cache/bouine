@@ -3,8 +3,10 @@ package h1parser
 import (
 	"bufio"
 	"net"
+	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -181,13 +183,9 @@ func TestHandleFallThrough_ExpectBodyCap(t *testing.T) {
 		t.Parallel()
 
 		got := serveFallThrough(t, fallThroughCase{
-			maxBody: 8,
-			headers: []api.RawHeader{rawHeader("Expect", "100-continue"), rawHeader("Content-Length", "4")},
-			onContinue: func(t *testing.T, client net.Conn) {
-				if _, err := client.Write([]byte("1234")); err != nil {
-					t.Fatalf("write body: %v", err)
-				}
-			},
+			maxBody:         8,
+			headers:         []api.RawHeader{rawHeader("Expect", "100-continue"), rawHeader("Content-Length", "4")},
+			onContinue:      sendBody("1234"),
 			wantStatus:      fasthttp.StatusOK,
 			wantHandlerBody: "1234",
 		}, false)
@@ -195,15 +193,65 @@ func TestHandleFallThrough_ExpectBodyCap(t *testing.T) {
 	})
 }
 
+// TestHandleFallThrough_ContinueWriteFailure pins that a request whose
+// 100 Continue cannot be written closes without reaching the fallback.
+func TestHandleFallThrough_ContinueWriteFailure(t *testing.T) {
+	t.Parallel()
+
+	clientConn, serverConn := net.Pipe()
+	_ = clientConn.Close()
+	defer serverConn.Close()
+	called := atomic.Bool{}
+	parser := New(nil, func(ctx *fasthttp.RequestCtx) { called.Store(true) })
+	req := &api.RawRequest{
+		Method:      "POST",
+		Path:        "/upload",
+		HTTPVersion: "HTTP/1.1",
+		Host:        "example.com",
+		NHeaders:    2,
+	}
+	req.Headers[0] = rawHeader("Expect", "100-continue")
+	req.Headers[1] = rawHeader("Content-Length", "4")
+
+	closes, _, err := parser.handleFallThrough(serverConn, req, nil)
+	assert.True(t, closes)
+	assert.NoError(t, err)
+	assert.False(t, called.Load())
+}
+
+// sendBody returns the client action that sends body once invited.
+func sendBody(body string) func(*testing.T, net.Conn) {
+	return func(t *testing.T, client net.Conn) {
+		t.Helper()
+		if _, err := client.Write([]byte(body)); err != nil {
+			t.Fatalf("write body: %v", err)
+		}
+	}
+}
+
 // TestHandleFallThroughRaw_BodyCap pins the cap on the oversize-header
 // path, which re-reads the request with the same limit.
 func TestHandleFallThroughRaw_BodyCap(t *testing.T) {
 	t.Parallel()
 
+	// malformedChunkedRequest is an oversize-header request whose body
+	// is not valid chunked framing.
+	malformedChunkedRequest := func() []byte {
+		return []byte("POST /upload HTTP/1.1\r\nHost: example.com\r\nX-Pad: " +
+			strings.Repeat("p", 20*1024) + "\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\nZZ\r\n")
+	}
+
 	oversizeRequest := func(body string) []byte {
 		return []byte("POST /upload HTTP/1.1\r\nHost: example.com\r\nX-Pad: " +
 			strings.Repeat("p", 20*1024) + "\r\nContent-Length: " +
 			strconv.Itoa(len(body)) + "\r\nConnection: close\r\n\r\n" + body)
+	}
+
+	// expectRequest is the same request waiting for 100 Continue.
+	expectRequest := func(contentLength int) []byte {
+		return []byte("POST /upload HTTP/1.1\r\nHost: example.com\r\nX-Pad: " +
+			strings.Repeat("p", 20*1024) + "\r\nExpect: 100-continue\r\nContent-Length: " +
+			strconv.Itoa(contentLength) + "\r\nConnection: close\r\n\r\n")
 	}
 
 	tests := []fallThroughCase{
@@ -220,6 +268,26 @@ func TestHandleFallThroughRaw_BodyCap(t *testing.T) {
 			head:       oversizeRequest("123456789"),
 			wantStatus: fasthttp.StatusRequestEntityTooLarge,
 		},
+		{
+			name:       "over cap refused before 100 Continue",
+			maxBody:    8,
+			head:       expectRequest(9),
+			wantStatus: fasthttp.StatusRequestEntityTooLarge,
+		},
+		{
+			name:            "within cap continues then serves",
+			maxBody:         8,
+			head:            expectRequest(4),
+			onContinue:      sendBody("1234"),
+			wantStatus:      fasthttp.StatusOK,
+			wantHandlerBody: "1234",
+		},
+		{
+			name:       "malformed body gets 400",
+			maxBody:    8,
+			head:       malformedChunkedRequest(),
+			wantStatus: fasthttp.StatusBadRequest,
+		},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -230,15 +298,25 @@ func TestHandleFallThroughRaw_BodyCap(t *testing.T) {
 	}
 }
 
-// deadlineConn records the last read deadline set on the connection.
-type deadlineConn struct {
+// deadlineLog records every read deadline set on a connection.
+type deadlineLog struct {
 	net.Conn
-	readDeadline time.Time
+	mu        sync.Mutex
+	deadlines []time.Time
 }
 
-func (c *deadlineConn) SetReadDeadline(deadline time.Time) error {
-	c.readDeadline = deadline
+func (c *deadlineLog) SetReadDeadline(deadline time.Time) error {
+	c.mu.Lock()
+	c.deadlines = append(c.deadlines, deadline)
+	c.mu.Unlock()
 	return c.Conn.SetReadDeadline(deadline)
+}
+
+// all returns the read deadlines in the order they were set.
+func (c *deadlineLog) all() []time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return slices.Clone(c.deadlines)
 }
 
 func parsedPost(contentLength int) *api.RawRequest {
@@ -320,14 +398,14 @@ func TestFallThrough_BodyReadDeadline(t *testing.T) {
 
 			clientConn, serverConn := dialTCPPair(t)
 			defer clientConn.Close()
-			recorder := &deadlineConn{Conn: serverConn}
+			recorder := &deadlineLog{Conn: serverConn}
 			parser := New(nil, func(ctx *fasthttp.RequestCtx) {
 				ctx.SetStatusCode(fasthttp.StatusOK)
 			}, WithNowFunc(func() time.Time { return fixed }), WithReadTimeout(tc.timeout))
 
 			tc.run(parser, recorder)
 
-			assert.Equal(t, tc.want, recorder.readDeadline)
+			assert.Equal(t, tc.want, recorder.all()[len(recorder.all())-1])
 		})
 	}
 }
@@ -373,42 +451,51 @@ func TestHandleFallThrough_StalledBodyIsCutOff(t *testing.T) {
 	assert.False(t, called.Load(), "fallback must not run")
 }
 
-// TestServe_KeepAliveAfterBodyDeadlineExpiry pins that a read deadline
-// expiring while the fallback handler runs does not poison the next
-// request on the same connection: the deadline is re-armed afterwards.
-func TestServe_KeepAliveAfterBodyDeadlineExpiry(t *testing.T) {
+// TestServe_BodyDeadlineReplacedBeforeNextRequest pins that the read
+// deadline armed for a body never reaches the next request on the same
+// connection: the parser re-arms its idle deadline after the response.
+func TestServe_BodyDeadlineReplacedBeforeNextRequest(t *testing.T) {
 	t.Parallel()
 
-	parser := New(nil, func(ctx *fasthttp.RequestCtx) {
-		ctx.SetBody(ctx.Path())
-		ctx.SetStatusCode(fasthttp.StatusOK)
-	}, WithReadTimeout(time.Nanosecond))
 	clientConn, serverConn := dialTCPPair(t)
 	defer clientConn.Close()
+	recorder := &deadlineLog{Conn: serverConn}
+	// A wired fast path routes misses through the parser's own re-arm.
+	parser := New(&mockFastPathHandler{}, func(ctx *fasthttp.RequestCtx) {
+		ctx.SetStatusCode(fasthttp.StatusOK)
+	}, WithReadTimeout(time.Second), WithIdleReadTimeout(24*time.Hour))
 
 	served := make(chan struct{})
 	go func() {
 		defer close(served)
-		_ = parser.Serve(serverConn)
+		_ = parser.Serve(recorder)
 	}()
-
-	pipelined := "GET /first HTTP/1.1\r\nHost: example.com\r\n\r\n" +
-		"GET /second HTTP/1.1\r\nHost: example.com\r\nConnection: close\r\n\r\n"
-	_, err := clientConn.Write([]byte(pipelined))
-	if err != nil {
-		t.Fatalf("write: %v", err)
-	}
 
 	_ = clientConn.SetReadDeadline(time.Now().Add(5 * time.Second))
 	br := bufio.NewReader(clientConn)
-	for _, want := range []string{"/first", "/second"} {
-		resp := &fasthttp.Response{}
-		if err := resp.Read(br); err != nil {
-			t.Fatalf("read %s: %v", want, err)
+	resp := &fasthttp.Response{}
+	for _, request := range []string{
+		"POST /first HTTP/1.1\r\nHost: h\r\nContent-Length: 3\r\n\r\n123",
+		"GET /second HTTP/1.1\r\nHost: h\r\nConnection: close\r\n\r\n",
+	} {
+		if _, err := clientConn.Write([]byte(request)); err != nil {
+			t.Fatalf("write: %v", err)
 		}
-		if string(resp.Body()) != want {
-			t.Fatalf("got body %q, want %q", resp.Body(), want)
+		if err := resp.Read(br); err != nil {
+			t.Fatalf("read response: %v", err)
 		}
 	}
 	<-served
+
+	deadlines := recorder.all()
+	armed := slices.IndexFunc(deadlines, func(d time.Time) bool {
+		return !d.IsZero() && d.Before(time.Now().Add(time.Minute))
+	})
+	if !assert.NotEqual(t, -1, armed, "the body read arms its own deadline") {
+		return
+	}
+	if assert.Less(t, armed+1, len(deadlines)) {
+		assert.True(t, deadlines[armed+1].After(time.Now().Add(time.Hour)),
+			"the next request is read under the idle deadline, not the body's")
+	}
 }

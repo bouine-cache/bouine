@@ -923,26 +923,9 @@ func (p *Parser) handleFallThrough(conn net.Conn, req *api.RawRequest, excess []
 		releaseReader(&p.fallReaderPool, br)
 		return true, nil, nil //nolint:nilerr // close-connection outcome, not an error to propagate
 	}
-	if ctx.Request.MayContinue() {
-		// Mirror fasthttp's serve loop (server.go:2566): send 100 Continue
-		// before reading the body. The client has sent no body yet, so an
-		// over-limit length is refused before any is invited.
-		if p.bodyExceedsLimit(ctx.Request.Header.ContentLength()) {
-			_ = writeContentTooLarge(conn)
-			releaseReader(&p.fallReaderPool, br)
-			return true, nil, nil
-		}
-		if _, err := conn.Write([]byte("HTTP/1.1 100 Continue\r\n\r\n")); err != nil {
-			releaseReader(&p.fallReaderPool, br)
-			return true, nil, err
-		}
-	}
-	if requestHasBody(&ctx.Request.Header) {
-		p.armBodyRead(conn)
-	}
-	if err := ctx.Request.ContinueReadBody(br, p.maxBodySize, true); err != nil {
-		// Body framing failed mid-request: the connection is
-		// indeterminate, so close — not an error to propagate.
+	if err := p.readFallThroughBody(conn, &ctx.Request, br); err != nil {
+		// A refused, oversized or interrupted body leaves the connection
+		// indeterminate, so close it — not an error to propagate.
 		writeBodyReadError(conn, err)
 		releaseReader(&p.fallReaderPool, br)
 		return true, nil, nil //nolint:nilerr // close-connection outcome, not an error to propagate
@@ -1098,10 +1081,7 @@ func (p *Parser) handleFallThroughRaw(conn net.Conn, buffered []byte) {
 		_ = writeBadRequest(conn)
 		return
 	}
-	if requestHasBody(&ctx.Request.Header) {
-		p.armBodyRead(conn)
-	}
-	if err := ctx.Request.ContinueReadBody(br, p.maxBodySize, true); err != nil {
+	if err := p.readFallThroughBody(conn, &ctx.Request, br); err != nil {
 		if errors.Is(err, fasthttp.ErrBodyTooLarge) {
 			_ = writeContentTooLarge(conn)
 		} else {
@@ -1114,6 +1094,25 @@ func (p *Parser) handleFallThroughRaw(conn net.Conn, buffered []byte) {
 	// clientClose=true: the fallback owned the read state afterwards, so
 	// this connection always closes after the response.
 	_, _ = p.writeFallThroughResponse(conn, &ctx, true)
+}
+
+// readFallThroughBody reads a request body on a fall-through path. A
+// request waiting for 100 Continue is answered while it has sent nothing:
+// 413 when its declared length is over the cap, 100 Continue otherwise.
+// The read is bounded by maxBodySize and readTimeout.
+func (p *Parser) readFallThroughBody(conn net.Conn, req *fasthttp.Request, br *bufio.Reader) error {
+	if req.MayContinue() {
+		if p.bodyExceedsLimit(req.Header.ContentLength()) {
+			return fasthttp.ErrBodyTooLarge
+		}
+		if _, err := conn.Write([]byte("HTTP/1.1 100 Continue\r\n\r\n")); err != nil {
+			return err
+		}
+	}
+	if requestHasBody(&req.Header) {
+		p.armBodyRead(conn)
+	}
+	return req.ContinueReadBody(br, p.maxBodySize, true)
 }
 
 // armBodyRead sets the read deadline for one request body. A zero

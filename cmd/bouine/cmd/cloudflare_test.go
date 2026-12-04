@@ -252,6 +252,71 @@ func TestCFPropagator_PropagateForRefresh(t *testing.T) {
 	require.Equal(t, 1, urls)
 }
 
+func TestCFPropagator_PropagateForWrite(t *testing.T) {
+	t.Parallel()
+	inv := &fakeInvalidator{}
+	cfg := config.CloudflareConfig{Propagate: config.CloudflarePropagation{Writes: true}}
+	p := buildCFPropagator(inv, cfg, testMetrics(), slog.Default(), context.Background())
+
+	p.PropagateForWrite("https://example.com/page")
+	_ = p.Close(context.Background())
+
+	urls, _, _, _ := inv.counts()
+	require.Equal(t, 1, urls)
+}
+
+func TestCFPropagator_PropagateForWrite_DisabledByFlag(t *testing.T) {
+	t.Parallel()
+	inv := &fakeInvalidator{}
+	cfg := config.CloudflareConfig{Propagate: config.CloudflarePropagation{Purge: true}}
+	p := buildCFPropagator(inv, cfg, testMetrics(), slog.Default(), context.Background())
+
+	p.PropagateForWrite("https://example.com/page")
+	_ = p.Close(context.Background())
+
+	urls, _, _, _ := inv.counts()
+	require.Equal(t, 0, urls, "propagate.writes is a separate opt-in from propagate.purge")
+}
+
+func TestCFPropagator_PropagateForWrite_AlwaysAsyncDespiteSyncMode(t *testing.T) {
+	t.Parallel()
+	inv := &fakeInvalidator{delay: 200 * time.Millisecond}
+	cfg := config.CloudflareConfig{
+		Propagate: config.CloudflarePropagation{Writes: true},
+		Async:     boolPtr(false),
+	}
+	p := buildCFPropagator(inv, cfg, testMetrics(), slog.Default(), context.Background())
+
+	start := time.Now()
+	p.PropagateForWrite("https://example.com/page")
+	elapsed := time.Since(start)
+	require.Less(t, elapsed, 100*time.Millisecond, "write propagation must never block the caller, even in sync mode")
+
+	_ = p.Close(context.Background())
+	urls, _, _, _ := inv.counts()
+	require.Equal(t, 1, urls, "the deferred purge must still fire")
+}
+
+func TestCFPropagator_PropagateForWrite_Batched(t *testing.T) {
+	t.Parallel()
+	inv := &fakeInvalidator{}
+	cfg := config.CloudflareConfig{
+		Propagate: config.CloudflarePropagation{Writes: true},
+		Batch: config.CloudflareBatchConfig{
+			MaxBatchSize: 10,
+			MaxWait:      50 * time.Millisecond,
+		},
+	}
+	p := buildCFPropagator(inv, cfg, testMetrics(), slog.Default(), context.Background())
+
+	p.PropagateForWrite("https://example.com/a")
+	p.PropagateForWrite("https://example.com/b")
+	_ = p.Close(context.Background())
+
+	urls, _, _, _ := inv.counts()
+	require.Equal(t, 1, urls, "2 write purges should coalesce into 1 batch flush")
+}
+
 func TestCFPropagator_Status(t *testing.T) {
 	t.Parallel()
 	inv := &fakeInvalidator{}

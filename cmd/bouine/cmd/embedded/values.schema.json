@@ -317,6 +317,10 @@
                 },
                 "refresh": {
                   "type": "boolean"
+                },
+                "writes": {
+                  "type": "boolean",
+                  "description": "Forward data-plane invalidations (POST/PUT/DELETE, RFC 9111 §4.4) to Cloudflare. Opt-in: every authenticated origin write triggers a purge; enable cloudflare.batch alongside it under write-heavy traffic."
                 }
               }
             },

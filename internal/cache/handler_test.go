@@ -4355,24 +4355,27 @@ func TestBuildLocationKey_AbsoluteURL(t *testing.T) {
 	t.Parallel()
 	h := testHandler(t, origin200("body"))
 	r := testCtx("POST", "http://example.com/submit")
-	key := h.buildLocationKey(r, "http://example.com/other")
+	key, abs := h.buildLocationKey(r, "http://example.com/other")
 	require.False(t, key.IsZero())
+	require.Equal(t, "http://example.com/other", abs)
 }
 
 func TestBuildLocationKey_RelativePath(t *testing.T) {
 	t.Parallel()
 	h := testHandler(t, origin200("body"))
 	r := testCtx("POST", "http://example.com/api/submit")
-	key := h.buildLocationKey(r, "../v2")
+	key, abs := h.buildLocationKey(r, "../v2")
 	require.False(t, key.IsZero())
+	require.Equal(t, "http://example.com/v2", abs)
 }
 
 func TestBuildLocationKey_InvalidURL(t *testing.T) {
 	t.Parallel()
 	h := testHandler(t, origin200("body"))
 	r := testCtx("POST", "http://example.com/submit")
-	key := h.buildLocationKey(r, "ht\ttp://invalid")
+	key, abs := h.buildLocationKey(r, "ht\ttp://invalid")
 	require.True(t, key.IsZero())
+	require.Empty(t, abs)
 }
 
 func TestLookupForRefresh_StaleObject(t *testing.T) {

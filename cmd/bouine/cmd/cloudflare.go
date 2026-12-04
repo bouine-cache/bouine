@@ -524,6 +524,39 @@ func (p *cfPropagator) PropagateForRefreshSurrogate(ctx context.Context, surroga
 	})
 }
 
+// PropagateForWrite forwards a data-plane invalidation (POST/PUT/DELETE,
+// RFC 9111 §4.4) to Cloudflare. Gated by propagate.writes, separate from
+// propagate.purge: data-plane writes fire on every authenticated origin
+// write and are opt-in. Always asynchronous: the triggering client
+// response is already streaming and must never block on a CF API call,
+// even when async: false (which only governs admin API responses).
+func (p *cfPropagator) PropagateForWrite(url string) {
+	if p.inv == nil || !p.cfg.Propagate.Writes {
+		return
+	}
+	result := bouinecf.MapURL(url)
+	if result.Skipped {
+		p.metrics.CFPurgeSkipped.WithLabelValues(bouinecf.SkipCategory(result.SkipReason)).Inc()
+		p.logger.Warn("cloudflare propagation skipped",
+			"op", "write",
+			"reason", result.SkipReason)
+		return
+	}
+	if p.batcher != nil {
+		for _, u := range result.URLs {
+			p.batcher.Add(context.Background(), bouinecf.KindURLs, u)
+		}
+		return
+	}
+	p.wg.Add(1)
+	go func() {
+		defer p.wg.Done()
+		p.run(p.closeCtx, "write", p.wrapCircuitDLQ(bouinecf.KindURLs, result.URLs, func(ctx context.Context) error {
+			return p.inv.PurgeURLs(ctx, result.URLs)
+		}), time.Now())
+	}()
+}
+
 // Close waits for in-flight async propagations to finish or ctx to expire.
 // In batched mode, also flushes pending items and stops the batcher.
 // Must be called during shutdown to prevent goroutine leaks.
@@ -555,7 +588,22 @@ func (p *cfPropagator) Close(ctx context.Context) error {
 // enabled). The items parameter is used only for DLQ enqueue on failure.
 func (p *cfPropagator) dispatch(ctx context.Context, op string, kind bouinecf.BatchKind, items []string, fn func(context.Context) error) {
 	requestStart := time.Now()
-	wrapped := func(ctx context.Context) error {
+	wrapped := p.wrapCircuitDLQ(kind, items, fn)
+	if p.cfg.IsAsync() {
+		p.wg.Add(1)
+		go func() {
+			defer p.wg.Done()
+			p.run(p.closeCtx, op, wrapped, requestStart)
+		}()
+	} else {
+		p.run(ctx, op, wrapped, requestStart)
+	}
+}
+
+// wrapCircuitDLQ gates fn behind the circuit breaker (recording the
+// outcome) and enqueues items to the retry queue on failure.
+func (p *cfPropagator) wrapCircuitDLQ(kind bouinecf.BatchKind, items []string, fn func(context.Context) error) func(context.Context) error {
+	return func(ctx context.Context) error {
 		if p.circuit != nil && !p.circuit.Allow() {
 			p.metrics.CFCircuitRejected.Inc()
 			p.enqueueFailedItems(kind, items)
@@ -573,15 +621,6 @@ func (p *cfPropagator) dispatch(ctx context.Context, op string, kind bouinecf.Ba
 			p.enqueueFailedItems(kind, items)
 		}
 		return err
-	}
-	if p.cfg.IsAsync() {
-		p.wg.Add(1)
-		go func() {
-			defer p.wg.Done()
-			p.run(p.closeCtx, op, wrapped, requestStart)
-		}()
-	} else {
-		p.run(ctx, op, wrapped, requestStart)
 	}
 }
 

@@ -330,6 +330,10 @@ type Handler struct {
 	// purgeBroadcast fans a data-plane invalidation out to peers; one
 	// call per purged key. Nil in single-node mode.
 	purgeBroadcast func(key api.Key)
+	// onInvalidated reports each URL invalidated by a data-plane unsafe
+	// method to the engine for downstream CDN propagation. Nil when
+	// propagation is disabled.
+	onInvalidated func(url string)
 	// onPeerVariantMismatch is called when servePeerHit rejects a
 	// foreign-variant object. Nil in single-node mode.
 	onPeerVariantMismatch func()
@@ -576,6 +580,14 @@ type HandlerConfig struct {
 	// Implementations coalesce bursts (the cluster broadcaster batches
 	// behind a 10 ms flush window), so per-request cost is one enqueue.
 	PurgeBroadcast func(key api.Key)
+	// OnInvalidated, if non-nil, receives each absolute URL invalidated
+	// by a data-plane unsafe method (POST/PUT/DELETE, RFC 9111 §4.4),
+	// after the local purge and peer broadcast, so the engine can
+	// forward the purge to a downstream CDN. Fires once for the
+	// request's own URL and once per Location/Content-Location target.
+	// Implementations must not block: the call happens on the response
+	// path of a proxied client request.
+	OnInvalidated func(url string)
 	// OnPeerVariantMismatch, if non-nil, is called when the handler
 	// rejects a peer-fetched object because its stored variant does
 	// not select this request (RFC 9111 §4.1 assertion re-verified on
@@ -1138,6 +1150,7 @@ func NewHandler(cfg HandlerConfig) *Handler {
 		onResolverDerivedFallback: cfg.OnResolverDerivedFallback,
 		peerPut:                   cfg.PeerPut,
 		purgeBroadcast:            cfg.PurgeBroadcast,
+		onInvalidated:             cfg.OnInvalidated,
 		allowSetCookie:            cfg.AllowSetCookie,
 		syncCDC:                   cfg.DownstreamFreshness == downstreamSync,
 		bypassOnCookie:            cfg.BypassOnCookie,
@@ -4156,23 +4169,54 @@ func (h *Handler) invalidateAfterProxyFast(ctx *fasthttp.RequestCtx, resp *fasth
 	getRI := requestInfoFromCtx(ctx)
 	getRI.Method = "GET"
 	key := BuildKey(getRI, h.policy)
-	h.purgeAndBroadcast(ctx, key)
-
-	// Evict Content-Location and Location URLs (RFC 9111 §4.4).
-	for _, hdr := range []string{header.ContentLocation, header.Location} {
-		if loc := string(resp.Header.Peek(hdr)); loc != "" {
-			locKey := h.buildLocationKey(ctx, loc)
-			if !locKey.IsZero() {
-				h.purgeAndBroadcast(ctx, locKey)
-			}
-		}
-	}
+	h.invalidateKeys(ctx, resp, key)
 
 	// RFC 7234 §3: a POST response may be stored when it carries explicit
 	// freshness and its Content-Location matches the request URI. RFC 9111
 	// dropped this rule (no equivalent section), but the behavior is kept
 	// intentionally for Varnish parity.
 	h.maybeStorePostResponseFast(ctx, getRI, key, resp)
+}
+
+// invalidateKeys purges the request's GET-equivalent key and every
+// Location/Content-Location-derived key (RFC 9111 §4.4), fanning each
+// out to peers, and reports each invalidated URL to onInvalidated for
+// downstream CDN propagation.
+func (h *Handler) invalidateKeys(ctx *fasthttp.RequestCtx, resp *fasthttp.Response, key api.Key) {
+	h.purgeAndBroadcast(ctx, key)
+	if h.onInvalidated != nil {
+		h.onInvalidated(absoluteRequestURL(ctx))
+	}
+
+	for _, hdr := range []string{header.ContentLocation, header.Location} {
+		if loc := string(resp.Header.Peek(hdr)); loc != "" {
+			locKey, locURL := h.buildLocationKey(ctx, loc)
+			if !locKey.IsZero() {
+				h.purgeAndBroadcast(ctx, locKey)
+				if h.onInvalidated != nil && locURL != "" {
+					h.onInvalidated(locURL)
+				}
+			}
+		}
+	}
+}
+
+// absoluteRequestURL renders the client-visible request as an absolute
+// URL (scheme://host/path?query). The full URI is preserved: downstream
+// CDNs key by the exact URL they served, not by the cache-layer
+// normalized form.
+func absoluteRequestURL(ctx *fasthttp.RequestCtx) string {
+	uri := string(ctx.RequestURI())
+	if strings.HasPrefix(uri, "http://") || strings.HasPrefix(uri, "https://") {
+		// Absolute-form request target (RFC 9110 §3.2.2): already
+		// absolute; trust the client's scheme.
+		return uri
+	}
+	scheme := "http"
+	if ctx.IsTLS() {
+		scheme = "https"
+	}
+	return scheme + "://" + string(ctx.Host()) + uri
 }
 
 // purgeAndBroadcast invalidates key locally, then fans the purge out
@@ -4228,11 +4272,11 @@ func (h *Handler) maybeStorePostResponseFast(ctx *fasthttp.RequestCtx, getRI Req
 	h.storeObject(ctx, key, obj, getRI, false, 0, res.bodyOwned)
 }
 
-func (h *Handler) buildLocationKey(ctx *fasthttp.RequestCtx, loc string) api.Key {
+func (h *Handler) buildLocationKey(ctx *fasthttp.RequestCtx, loc string) (api.Key, string) {
 	baseURL, _ := url.Parse(string(ctx.RequestURI()))
 	ref, err := url.Parse(loc)
 	if err != nil {
-		return api.Key{}
+		return api.Key{}, ""
 	}
 	resolved := baseURL.ResolveReference(ref)
 	scheme := resolved.Scheme
@@ -4247,10 +4291,19 @@ func (h *Handler) buildLocationKey(ctx *fasthttp.RequestCtx, loc string) api.Key
 	if host == "" {
 		host = string(ctx.Host())
 	}
-	ri := requestInfoFromURL("GET", resolved.String())
+	resolvedStr := resolved.String()
+	ri := requestInfoFromURL("GET", resolvedStr)
 	ri.Host = host
 	ri.TLS = scheme == "https"
-	return BuildKey(ri, h.policy)
+	abs := resolvedStr
+	switch {
+	case resolved.Scheme != "":
+	case resolved.Host != "":
+		abs = scheme + ":" + abs
+	default:
+		abs = scheme + "://" + host + abs
+	}
+	return BuildKey(ri, h.policy), abs
 }
 
 // ownedBodyStore is the optional store capability fill paths use when

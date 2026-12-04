@@ -145,3 +145,102 @@ func TestHandler_InvalidateBroadcastPerMethod(t *testing.T) {
 		})
 	}
 }
+
+// urlRecorder captures every URL handed to the OnInvalidated hook.
+type urlRecorder struct {
+	mu   sync.Mutex
+	urls []string
+}
+
+func (u *urlRecorder) record(url string) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	u.urls = append(u.urls, url)
+}
+
+func (u *urlRecorder) snapshot() []string {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	return append([]string(nil), u.urls...)
+}
+
+func newNotifyHandler(t *testing.T, upstream fasthttp.RequestHandler, rec *urlRecorder) *Handler {
+	t.Helper()
+	return NewHandler(HandlerConfig{
+		Upstream:      upstream,
+		FastClient:    &testFastClient{handler: upstream},
+		Store:         storage.NewHotStore(storage.HotConfig{MaxBytes: 1 << 20, NumShards: 2}),
+		OnInvalidated: rec.record,
+	})
+}
+
+// TestHandler_InvalidateNotifiesURL pins that the OnInvalidated hook
+// receives the absolute request URL a downstream CDN would purge.
+func TestHandler_InvalidateNotifiesURL(t *testing.T) {
+	t.Parallel()
+	rec := &urlRecorder{}
+	h := newNotifyHandler(t, origin200("body"), rec)
+
+	rr := testCtx("POST", "http://example.com/item?ver=2")
+	h.ServeRequest(rr)
+	require.Equal(t, 200, respCode(rr))
+
+	urls := rec.snapshot()
+	require.Len(t, urls, 1)
+	require.Equal(t, "http://example.com/item?ver=2", urls[0], "the full request URL, query included, must be reported")
+}
+
+// TestHandler_InvalidateNotifiesLocationURLs pins that each
+// Location/Content-Location target is reported alongside the request URL.
+func TestHandler_InvalidateNotifiesLocationURLs(t *testing.T) {
+	t.Parallel()
+	rec := &urlRecorder{}
+	upstream := func(ctx *fasthttp.RequestCtx) {
+		ctx.Response.Header.Set(header.Location, "/elsewhere")
+		ctx.SetStatusCode(201)
+		_, _ = ctx.Write([]byte("created"))
+	}
+	h := newNotifyHandler(t, upstream, rec)
+
+	rr := testCtx("POST", "http://example.com/create")
+	h.ServeRequest(rr)
+	require.Equal(t, 201, respCode(rr))
+
+	urls := rec.snapshot()
+	require.Len(t, urls, 2)
+	require.Contains(t, urls, "http://example.com/create")
+	require.Contains(t, urls, "http://example.com/elsewhere")
+}
+
+// TestHandler_InvalidateNotifyNotOn5xx pins that a failed origin exchange
+// never triggers CDN propagation (issue #753: only 2xx/3xx invalidate).
+func TestHandler_InvalidateNotifyNotOn5xx(t *testing.T) {
+	t.Parallel()
+	rec := &urlRecorder{}
+	upstream := func(ctx *fasthttp.RequestCtx) {
+		ctx.SetStatusCode(500)
+		_, _ = ctx.Write([]byte("boom"))
+	}
+	h := newNotifyHandler(t, upstream, rec)
+
+	rr := testCtx("POST", "http://example.com/failing")
+	h.ServeRequest(rr)
+	require.Equal(t, 500, respCode(rr))
+
+	require.Empty(t, rec.snapshot(), "5xx origin response must not notify a CDN purge")
+}
+
+// TestHandler_InvalidateNotifyNilHook pins that the invalidating path
+// is a no-op (no panic) when CDN propagation is not wired.
+func TestHandler_InvalidateNotifyNilHook(t *testing.T) {
+	t.Parallel()
+	h := NewHandler(HandlerConfig{
+		Upstream:   origin200("body"),
+		FastClient: &testFastClient{handler: origin200("body")},
+		Store:      storage.NewHotStore(storage.HotConfig{MaxBytes: 1 << 20, NumShards: 2}),
+	})
+
+	rr := testCtx("POST", "http://example.com/item")
+	h.ServeRequest(rr)
+	require.Equal(t, 200, respCode(rr))
+}

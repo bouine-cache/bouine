@@ -32,6 +32,22 @@ the curated, human-readable summary.
   `bouine_cloudflare_dlq_dropped_total` instead of parking as
   pending depth the dead worker would never drain.
 
+### Added
+
+- Data-plane write invalidations can now propagate to the Cloudflare
+  edge. A successful POST/PUT/DELETE through a cached route (RFC 9111
+  §4.4) already invalidated bouine and its cluster peers but left the
+  downstream CDN serving stale content until its own edge TTL expired —
+  the CDN in front of bouine is exactly where users notice. Enable with
+  `cloudflare.propagate.writes` (off by default: every authenticated
+  origin write triggers a purge, so `cloudflare.batch` is recommended
+  alongside it under write-heavy traffic). The invalidated URLs are the
+  request's own URL plus each `Location`/`Content-Location` target.
+  Propagation is always asynchronous — it never blocks the proxied
+  response, even when `async: false` (that flag governs only admin API
+  responses) — and rides the same batching, circuit-breaker, and retry
+  pipeline as admin purges.
+
 ## [0.7.4] - 2026-12-03
 
 ### Fixed

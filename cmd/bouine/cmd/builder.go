@@ -473,6 +473,7 @@ func (e *engine) buildRouter(rs *runState) *server.Router {
 		applyClusterClosures(&cfg, e, rs)
 		// Data-plane invalidation fan-out (issue #753).
 		cfg.PurgeBroadcast = rs.dataPlanePurgeBroadcast()
+		cfg.OnInvalidated = rs.cfProp.PropagateForWrite
 		cached := cache.NewHandler(cfg)
 		rs.handlers = append(rs.handlers, cached)
 		e.addRoute(router, rc, cached.ServeRequest, buildRouteFP(cached))
@@ -664,6 +665,7 @@ func (e *engine) buildStaticRoute(router *server.Router, rs *runState, rc config
 		// Data-plane invalidation fan-out for cache-enabled static routes;
 		// same rationale as the proxied-route wiring (issue #753).
 		cfg.PurgeBroadcast = rs.dataPlanePurgeBroadcast()
+		cfg.OnInvalidated = rs.cfProp.PropagateForWrite
 		cached := cache.NewHandler(cfg)
 		rs.handlers = append(rs.handlers, cached)
 		handler = cached.ServeRequest
@@ -1014,6 +1016,7 @@ func (e *engine) routeHandlerConfig(rs *runState, rc config.Route, p *origin.Poo
 	applyRefreshConfig(&cfg, rc.Cache)
 	applyClusterClosures(&cfg, e, rs)
 	cfg.PurgeBroadcast = rs.dataPlanePurgeBroadcast()
+	cfg.OnInvalidated = rs.cfProp.PropagateForWrite
 	return cfg
 }
 
@@ -1111,6 +1114,7 @@ func (e *engine) buildStaticRouteInto(rc config.Route, rs *runState, handler *fa
 	applyRefreshConfig(&cfg, rc.Cache)
 	applyClusterClosures(&cfg, e, rs)
 	cfg.PurgeBroadcast = rs.dataPlanePurgeBroadcast()
+	cfg.OnInvalidated = rs.cfProp.PropagateForWrite
 	cached := cache.NewHandler(cfg)
 	rs.trackHandler(routeIdentity(rc), cached)
 	*handler = cached.ServeRequest

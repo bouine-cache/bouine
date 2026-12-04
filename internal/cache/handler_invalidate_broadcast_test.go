@@ -244,3 +244,70 @@ func TestHandler_InvalidateNotifyNilHook(t *testing.T) {
 	h.ServeRequest(rr)
 	require.Equal(t, 200, respCode(rr))
 }
+
+// TestHandler_InvalidateNotifySkipsCrossHostLocation pins that a
+// Location target on a third-party host is purged locally but never
+// reported to the CDN hook: the purge would target a different CDN
+// zone and only produce API errors (Stripe checkouts, OAuth
+// redirects).
+func TestHandler_InvalidateNotifySkipsCrossHostLocation(t *testing.T) {
+	t.Parallel()
+	rec := &urlRecorder{}
+	upstream := func(ctx *fasthttp.RequestCtx) {
+		ctx.Response.Header.Set(header.Location, "https://checkout.stripe.com/c/pay/cs_test")
+		ctx.SetStatusCode(303)
+		_, _ = ctx.Write([]byte("see other"))
+	}
+	h := newNotifyHandler(t, upstream, rec)
+
+	rr := testCtx("POST", "http://example.com/create-session")
+	h.ServeRequest(rr)
+	require.Equal(t, 303, respCode(rr))
+
+	urls := rec.snapshot()
+	require.Len(t, urls, 1, "only the request's own URL may be reported; the cross-host Location must not reach the CDN hook")
+	require.Equal(t, "http://example.com/create-session", urls[0])
+}
+
+// TestHandler_InvalidateNotifyCaseVariantHost pins that a same-host
+// Location spelled with a different host case still propagates.
+func TestHandler_InvalidateNotifyCaseVariantHost(t *testing.T) {
+	t.Parallel()
+	rec := &urlRecorder{}
+	upstream := func(ctx *fasthttp.RequestCtx) {
+		ctx.Response.Header.Set(header.Location, "http://EXAMPLE.com/elsewhere")
+		ctx.SetStatusCode(201)
+		_, _ = ctx.Write([]byte("created"))
+	}
+	h := newNotifyHandler(t, upstream, rec)
+
+	rr := testCtx("POST", "http://example.com/create")
+	h.ServeRequest(rr)
+	require.Equal(t, 201, respCode(rr))
+
+	urls := rec.snapshot()
+	require.Len(t, urls, 2)
+	require.Contains(t, urls, "http://example.com/create")
+	require.Contains(t, urls, "http://EXAMPLE.com/elsewhere")
+}
+
+func TestSameHost(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		url, host, scheme string
+		want              bool
+	}{
+		{"http://example.com/x", "example.com", "http", true},
+		{"https://example.com/x", "example.com", "http", true},
+		{"http://EXAMPLE.com/x", "example.com", "http", true},
+		{"http://example.com/x", "example.com:80", "http", true},
+		{"https://example.com/x", "example.com:443", "https", true},
+		{"http://example.com:443/x", "example.com", "https", false},
+		{"http://example.com:8080/x", "example.com", "http", false},
+		{"http://other.com/x", "example.com", "http", false},
+		{"/relative", "example.com", "http", false},
+	}
+	for _, tc := range cases {
+		require.Equal(t, tc.want, sameHost(tc.url, tc.host, tc.scheme), tc.url+" vs "+tc.host)
+	}
+}

@@ -164,6 +164,9 @@ config:
   #     writes: false            # forward POST/PUT/DELETE invalidations to
   #                              # CF; opt-in — pair with batch: under
   #                              # write-heavy traffic
+  #     url_scheme: auto         # scheme of synthesized purge URLs; pin
+  #                              # https when a TLS-terminating proxy sits
+  #                              # between CF and bouine, or purges miss
   #   async: true                 # default; omit to keep async behaviour
   #   timeout: 10s
 

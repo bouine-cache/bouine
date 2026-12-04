@@ -605,6 +605,11 @@ func (e *engine) initCloudflare(dpMetrics *observability.DataPlaneMetrics, close
 				"token_count", 1+len(cfAPITokens))
 		}
 	}
+	// Purge-by-URL calls draw from a per-account Cloudflare rate limit
+	// shared with admin purges; unbatched writes exhaust it fast.
+	if e.cfg.Cloudflare.Propagate.Writes && e.cfg.Cloudflare.Batch.MaxBatchSize == 0 {
+		e.logger.Warn("cloudflare propagate.writes enabled without batching: every origin write sends one purge-by-URL call; enable cloudflare.batch under write-heavy traffic")
+	}
 	return buildCFPropagator(cfInvalidator, e.cfg.Cloudflare, dpMetrics, e.logger, closeCtx)
 }
 

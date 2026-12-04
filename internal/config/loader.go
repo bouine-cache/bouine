@@ -244,6 +244,16 @@ func (c *Config) Validate() error {
 
 	c.validateTrafficClasses(ec)
 
+	// cloudflare.propagate.url_scheme is rewritten verbatim onto purge
+	// URLs; unknown values would silently behave like "auto" at runtime,
+	// so reject them at load time instead (never silently approximate).
+	switch c.Cloudflare.Propagate.URLScheme {
+	case "", "auto", "http", "https":
+	default:
+		ec.addf("cloudflare.propagate.url_scheme",
+			`must be one of "auto", "http", "https", got %q`, c.Cloudflare.Propagate.URLScheme)
+	}
+
 	c.Warnings = ec.warningList()
 	return ec.err()
 }

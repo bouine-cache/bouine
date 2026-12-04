@@ -402,11 +402,13 @@ func (p *cfPropagator) PropagateForPurge(ctx context.Context, url string) {
 
 // PropagateForBan forwards a ban expression to Cloudflare when propagation is
 // enabled. Surrogate keys map to PurgeByTags; literal path/host regexes map
-// to PurgeByPrefixes/PurgeByHostnames; non-literal regexes are skipped.
-// Compound bans (host AND path) are over-purged: both host and path are
-// purged independently (OR semantics) to ensure the CF cache is invalidated.
+// to PurgeByPrefixes/PurgeByHostnames. Compound bans (host AND path) are
+// over-purged: both host and path are purged independently (OR semantics) to
+// ensure the CF cache is invalidated. When only one side of a compound ban
+// is mappable, the mappable side still propagates and the unmappable side is
+// counted as skipped.
 //
-//nolint:gocyclo // 20: ban propagation is inherently branchy
+//nolint:gocyclo // 18: ban propagation is inherently branchy
 func (p *cfPropagator) PropagateForBan(ctx context.Context, expr api.BanExpr) {
 	if p.inv == nil || !p.cfg.Propagate.Ban {
 		return
@@ -436,8 +438,11 @@ func (p *cfPropagator) PropagateForBan(ctx context.Context, expr api.BanExpr) {
 		p.metrics.CFPurgeSkipped.WithLabelValues(bouinecf.SkipCategory(result.SkipReason)).Inc()
 		p.logger.Warn("cloudflare propagation skipped",
 			"op", "ban",
+			"partial", !result.Empty(),
 			"reason", result.SkipReason)
-		return
+		if result.Empty() {
+			return
+		}
 	}
 	if p.batcher != nil {
 		for _, tag := range result.Tags {
@@ -451,24 +456,21 @@ func (p *cfPropagator) PropagateForBan(ctx context.Context, expr api.BanExpr) {
 		}
 		return
 	}
-	p.dispatch(ctx, "ban", bouinecf.KindTags, result.Tags, func(ctx context.Context) error {
-		if len(result.Tags) > 0 {
-			if err := p.inv.PurgeTags(ctx, result.Tags); err != nil {
-				return err
-			}
-		}
-		if len(result.Prefixes) > 0 {
-			if err := p.inv.PurgePrefixes(ctx, result.Prefixes); err != nil {
-				return err
-			}
-		}
-		if len(result.Hosts) > 0 {
-			if err := p.inv.PurgeHosts(ctx, result.Hosts); err != nil {
-				return err
-			}
-		}
-		return nil
-	})
+	if len(result.Tags) > 0 {
+		p.dispatch(ctx, "ban", bouinecf.KindTags, result.Tags, func(ctx context.Context) error {
+			return p.inv.PurgeTags(ctx, result.Tags)
+		})
+	}
+	if len(result.Prefixes) > 0 {
+		p.dispatch(ctx, "ban", bouinecf.KindPrefixes, result.Prefixes, func(ctx context.Context) error {
+			return p.inv.PurgePrefixes(ctx, result.Prefixes)
+		})
+	}
+	if len(result.Hosts) > 0 {
+		p.dispatch(ctx, "ban", bouinecf.KindHosts, result.Hosts, func(ctx context.Context) error {
+			return p.inv.PurgeHosts(ctx, result.Hosts)
+		})
+	}
 }
 
 // PropagateForRefresh forwards a soft-purge (refresh) URL to Cloudflare.

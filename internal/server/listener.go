@@ -221,6 +221,25 @@ func resolveMaxRequestBody(v int) int {
 	return v
 }
 
+// listenerErrorHandler answers an over-limit request body with 413, as
+// the H1 fast path does. It serves the listener that runs without the
+// fast path, where fasthttp's default handler would answer 400. The
+// other request errors keep the statuses of that default.
+func listenerErrorHandler(ctx *fasthttp.RequestCtx, err error) {
+	var smallHeader *fasthttp.ErrSmallBuffer
+	var netErr *net.OpError
+	switch {
+	case errors.Is(err, fasthttp.ErrBodyTooLarge):
+		ctx.Error("Request body too large", fasthttp.StatusRequestEntityTooLarge)
+	case errors.As(err, &smallHeader):
+		ctx.Error("Too big request header", fasthttp.StatusRequestHeaderFieldsTooLarge)
+	case errors.As(err, &netErr) && netErr.Timeout():
+		ctx.Error("Request timeout", fasthttp.StatusRequestTimeout)
+	default:
+		ctx.Error("Error when parsing request", fasthttp.StatusBadRequest)
+	}
+}
+
 // NewHTTP creates a plaintext HTTP/1.1 listener.
 //
 // Stable.
@@ -231,6 +250,8 @@ func NewHTTP(cfg ListenerConfig) *Listener {
 	srv := &fasthttp.Server{
 		Handler:               cfg.Handler,
 		ReadTimeout:           resolveReadTimeout(cfg.ReadTimeout),
+		MaxRequestBodySize:    resolveMaxRequestBody(cfg.MaxRequestBody),
+		ErrorHandler:          listenerErrorHandler,
 		WriteTimeout:          safetyNetWriteTimeout,
 		IdleTimeout:           idle,
 		ReadBufferSize:        64 << 10,
@@ -276,6 +297,8 @@ func NewHTTPS(cfg ListenerConfig) *Listener {
 	srv := &fasthttp.Server{
 		Handler:               cfg.Handler,
 		ReadTimeout:           resolveReadTimeout(cfg.ReadTimeout),
+		MaxRequestBodySize:    resolveMaxRequestBody(cfg.MaxRequestBody),
+		ErrorHandler:          listenerErrorHandler,
 		WriteTimeout:          safetyNetWriteTimeout,
 		IdleTimeout:           resolveIdleTimeout(cfg.IdleTimeout),
 		ReadBufferSize:        64 << 10,

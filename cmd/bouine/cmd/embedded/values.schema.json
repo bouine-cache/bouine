@@ -148,7 +148,7 @@
             "max_request_body": {
               "description": "Maximum size of a single request body. Accepts binary suffixes (GiB, MiB, KiB) or a plain byte count. Larger requests receive 413.",
               "type": "string",
-              "default": "100MiB"
+              "default": "4MiB"
             }
           }
         },

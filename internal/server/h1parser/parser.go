@@ -56,8 +56,11 @@ const writeRefreshThreshold = time.Minute
 // on the fall-through path.
 const DefaultReadTimeout = 30 * time.Second
 
-// DefaultMaxBodySize caps the body of one request, in bytes.
-const DefaultMaxBodySize = 100 << 20
+// DefaultMaxBodySize caps the body of one request, in bytes. It is
+// fasthttp's default: a declared Content-Length within the cap is
+// allocated before any body arrives, so the cap is also what one idle
+// connection can pin in memory.
+const DefaultMaxBodySize = 4 << 20
 
 // Parser parses HTTP/1.1 requests from a net.Conn and dispatches to
 // the fast path or falls through to the fasthttp.RequestHandler.

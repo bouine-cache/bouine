@@ -19,14 +19,31 @@ func TestHandler_PostResponseStoredUnderRFC7231(t *testing.T) {
 	t.Parallel()
 
 	tests := []struct {
-		name       string
-		method     string
-		target     string
-		status     int
-		respHeader map[string]string
-		reqHeader  [2]string
-		stored     bool
+		name          string
+		maxObjectSize int64
+		method        string
+		target        string
+		status        int
+		respHeader    map[string]string
+		reqHeader     [2]string
+		stored        bool
 	}{
+		{
+			name:          "body over max_object_size",
+			maxObjectSize: 8,
+			method:        fasthttp.MethodPost,
+			target:        "http://example.com/res",
+			status:        fasthttp.StatusOK,
+			respHeader:    map[string]string{header.CacheControl: "max-age=60", header.ContentLocation: "/res"},
+		},
+		{
+			name:       "request asking nothing be stored",
+			method:     fasthttp.MethodPost,
+			target:     "http://example.com/res",
+			status:     fasthttp.StatusOK,
+			respHeader: map[string]string{header.CacheControl: "max-age=60", header.ContentLocation: "/res"},
+			reqHeader:  [2]string{header.CacheControl, "no-store"},
+		},
 		{
 			name:       "max-age and matching location",
 			method:     fasthttp.MethodPost,
@@ -200,6 +217,7 @@ func TestHandler_PostResponseStoredUnderRFC7231(t *testing.T) {
 				_, _ = ctx.WriteString("post-body")
 			}
 			h := testHandler(t, upstream)
+			h.maxObjectSize = tc.maxObjectSize
 
 			var post *fasthttp.RequestCtx
 			if tc.reqHeader[0] != "" {

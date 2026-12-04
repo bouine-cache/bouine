@@ -43,7 +43,9 @@ the curated, human-readable summary.
   even when the origin marked the response `no-store` or `private`. The
   response now has to satisfy RFC 7231 §9.3.3 before it is stored: a
   `200` to a `POST`, cacheable by its own directives, with explicit
-  freshness, whose `Content-Location` names the request URL.
+  freshness, whose `Content-Location` names the request URL. It is also
+  skipped when its body exceeds `max_object_size` or the request carries
+  `Cache-Control: no-store`.
 
 ### Added
 

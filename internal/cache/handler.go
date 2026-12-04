@@ -4174,10 +4174,9 @@ func (h *Handler) invalidateAfterProxyFast(ctx *fasthttp.RequestCtx, resp *fasth
 	key := BuildKey(getRI, h.policy)
 	h.invalidateKeys(ctx, resp, key)
 
-	// RFC 7234 §3: a POST response may be stored when it carries explicit
-	// freshness and its Content-Location matches the request URI. RFC 9111
-	// dropped this rule (no equivalent section), but the behavior is kept
-	// intentionally for Varnish parity.
+	// RFC 7231 §9.3.3: a POST response may be stored under the GET key
+	// when it carries explicit freshness and its Content-Location names the
+	// request URI. RFC 9111 dropped this rule; bouine keeps it.
 	h.maybeStorePostResponseFast(ctx, getRI, key, resp)
 }
 
@@ -4323,9 +4322,15 @@ func (h *Handler) reusablePostResponse(ctx *fasthttp.RequestCtx, getRI RequestIn
 	if locKey, _ := h.buildLocationKey(ctx, loc); locKey != key {
 		return header.Map{}, false
 	}
+	// A request asking that nothing be stored (RFC 9111 §5.2.1.5) gets
+	// its wish, as it does on the GET path.
+	if ParseCacheControl(getRI.Header.GetAll(header.CacheControl)).NoStore {
+		return header.Map{}, false
+	}
 	resMap := header.FromFastHTTPFetched(&resp.Header)
 	parsed := newParsedResponse(resp.StatusCode(), getRI.Header, resMap)
-	return resMap, parsed.isCacheable(h.fp.neg) && parsed.explicitlyFresh()
+	return resMap, h.skipStoreReason(resMap, len(resp.Body())) == "" &&
+		parsed.isCacheable(h.fp.neg) && parsed.explicitlyFresh()
 }
 
 func (h *Handler) buildLocationKey(ctx *fasthttp.RequestCtx, loc string) (api.Key, string) {

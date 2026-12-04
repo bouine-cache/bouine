@@ -41,6 +41,8 @@ func (s *Listener) serveFastPath(ctx context.Context, ln net.Listener) error {
 		// and 5x per miss (see platform_linux.go).
 		h1parser.WithNowFunc(platform.CoarseNow),
 		h1parser.WithIdleReadTimeout(s.idleTimeout),
+		h1parser.WithReadTimeout(s.readTimeout),
+		h1parser.WithMaxBodySize(s.maxRequestBody),
 		h1parser.WithWriteTimeout(safetyNetWriteTimeout),
 		h1parser.WithMetricsHook(s.fastMetrics.RecordHit),
 		h1parser.WithSmugglingHook(s.fastMetrics.IncrementSmugglingRejected),

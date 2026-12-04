@@ -169,6 +169,10 @@ type Listen struct {
 	// applies a 30s built-in default. Must be less than the data-plane
 	// safety-net WriteTimeout (5 minutes).
 	ReadTimeout time.Duration `yaml:"read_timeout,omitempty" json:"read_timeout,omitempty"`
+	// MaxRequestBody caps the body of one request on the data-plane
+	// listeners, in bytes. Larger requests are answered with 413. Zero
+	// applies a 100 MiB built-in default.
+	MaxRequestBody ByteSize `yaml:"max_request_body,omitempty" json:"max_request_body,omitempty"`
 }
 
 // TLSVersion is the minimum TLS protocol version accepted on the

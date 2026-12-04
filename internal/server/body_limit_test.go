@@ -1,0 +1,126 @@
+package server
+
+import (
+	"bufio"
+	"context"
+	"io"
+	"log/slog"
+	"net"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/valyala/fasthttp"
+)
+
+// TestListener_BodyReadBounds pins the listener defaults and overrides
+// for the body read bound, on both listener kinds.
+func TestListener_BodyReadBounds(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name        string
+		cfg         ListenerConfig
+		wantTimeout time.Duration
+		wantBodyCap int
+	}{
+		{name: "defaults", wantTimeout: DefaultReadTimeout, wantBodyCap: DefaultMaxRequestBodySize},
+		{
+			name:        "configured",
+			cfg:         ListenerConfig{ReadTimeout: 10 * time.Second, MaxRequestBody: 1 << 20},
+			wantTimeout: 10 * time.Second,
+			wantBodyCap: 1 << 20,
+		},
+	}
+	builds := map[string]func(ListenerConfig) *Listener{"http": NewHTTP, "https": NewHTTPS}
+	for _, tc := range tests {
+		for kind, build := range builds {
+			t.Run(tc.name+" "+kind, func(t *testing.T) {
+				t.Parallel()
+
+				srv := build(tc.cfg)
+				assert.Equal(t, tc.wantTimeout, srv.readTimeout)
+				assert.Equal(t, tc.wantBodyCap, srv.maxRequestBody)
+			})
+		}
+	}
+}
+
+// serveFastPathRequest boots a fast-path listener with cfg, sends one
+// raw request and returns the response status, or 0 when the connection
+// closed without a response.
+func serveFastPathRequest(t *testing.T, cfg ListenerConfig, request string) int {
+	t.Helper()
+
+	cfg.Addr = "127.0.0.1:0"
+	cfg.Handler = func(ctx *fasthttp.RequestCtx) { ctx.SetStatusCode(fasthttp.StatusOK) }
+	cfg.Logger = slog.New(slog.NewTextHandler(io.Discard, nil))
+	cfg.FastPath, cfg.FastMetrics = &mockFastPathHandler{}, &mockFastPathMetrics{}
+	srv := NewHTTP(cfg)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	errCh := make(chan error, 1)
+	go func() { errCh <- srv.Serve(ctx) }()
+	waitForAddr(t, srv)
+	t.Cleanup(func() { cancel(); <-errCh })
+
+	conn, err := net.DialTimeout("tcp", srv.Addr(), time.Second)
+	require.NoError(t, err)
+	defer conn.Close()
+	_, err = conn.Write([]byte(request))
+	require.NoError(t, err)
+
+	_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+	resp := &fasthttp.Response{}
+	if resp.Read(bufio.NewReader(conn)) != nil {
+		return 0
+	}
+	return resp.StatusCode()
+}
+
+// TestServe_BodyReadBounds pins the wiring from the listener to the H1
+// fast path, where the request body is read: the configured cap and read
+// timeout are the ones enforced.
+func TestServe_BodyReadBounds(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name       string
+		cfg        ListenerConfig
+		request    string
+		wantStatus int
+	}{
+		{
+			name:       "body within the cap is served",
+			request:    "POST / HTTP/1.1\r\nHost: h\r\nContent-Length: 9\r\nConnection: close\r\n\r\n123456789",
+			wantStatus: fasthttp.StatusOK,
+		},
+		{
+			name:       "declared length over the cap gets 413",
+			cfg:        ListenerConfig{MaxRequestBody: 8},
+			request:    "POST / HTTP/1.1\r\nHost: h\r\nContent-Length: 1073741824\r\nConnection: close\r\n\r\n",
+			wantStatus: fasthttp.StatusRequestEntityTooLarge,
+		},
+		{
+			name:       "chunked body over the cap gets 413",
+			cfg:        ListenerConfig{MaxRequestBody: 8},
+			request:    "POST / HTTP/1.1\r\nHost: h\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n9\r\n123456789\r\n0\r\n\r\n",
+			wantStatus: fasthttp.StatusRequestEntityTooLarge,
+		},
+		{
+			name:    "stalled body is cut off by the read timeout",
+			cfg:     ListenerConfig{ReadTimeout: 100 * time.Millisecond},
+			request: "POST / HTTP/1.1\r\nHost: h\r\nContent-Length: 9\r\nConnection: close\r\n\r\n123",
+			// No response: the connection is closed.
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			assert.Equal(t, tc.wantStatus, serveFastPathRequest(t, tc.cfg, tc.request))
+		})
+	}
+}

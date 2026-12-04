@@ -26,6 +26,9 @@ listen:
   # keep-alive idle timeout below this value — otherwise bouine can
   # close a connection the upstream is about to reuse.
   # idle_timeout: 120s
+  # max_request_body caps the body of one request (default 100MiB).
+  # Larger requests receive 413. Raise it for upload endpoints.
+  # max_request_body: 100MiB
 
 storage:
   hot_max_bytes: 512MiB

@@ -228,6 +228,10 @@ func (c *Config) Validate() error {
 		ec.addf("listen.read_timeout", "must be < %v (data plane safety-net WriteTimeout), got %v", maxReadTimeout, c.Listen.ReadTimeout)
 	}
 
+	if c.Listen.MaxRequestBody < 0 {
+		ec.addf("listen.max_request_body", "must be >= 0, got %v", c.Listen.MaxRequestBody)
+	}
+
 	// experimental.h1_fast_path and experimental.h1_fast_peer_path are
 	// retired (ADR-0069): both features are always on. The keys are
 	// still parsed for compatibility and deliberately not validated —

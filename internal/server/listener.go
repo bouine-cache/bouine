@@ -13,6 +13,7 @@ import (
 
 	"github.com/bouine-cache/bouine/internal/observability"
 	"github.com/bouine-cache/bouine/internal/platform"
+	"github.com/bouine-cache/bouine/internal/server/h1parser"
 	"github.com/bouine-cache/bouine/pkg/api"
 	"github.com/bouine-cache/bouine/pkg/header"
 
@@ -130,7 +131,9 @@ func setSocketOptions(log observability.Logger, fastOpen, deferAccept, reusePort
 // under slowloris or connection-flood attacks.
 // IdleTimeout is the keep-alive idle timeout; zero applies
 // DefaultIdleTimeout. The same value drives the H1 fast-path parser's
-// idle read deadline so the two never drift apart.
+// idle read deadline so the two never drift apart. ReadTimeout and
+// MaxRequestBody bound each request's body read; zero applies the
+// built-in defaults.
 type ListenerConfig struct {
 	Logger         observability.Logger
 	FastPath       api.FastPathHandler
@@ -145,7 +148,10 @@ type ListenerConfig struct {
 	// ReadTimeout bounds how long reading a single request's header and
 	// body may take (fasthttp ReadTimeout); zero applies
 	// DefaultReadTimeout (30s).
-	ReadTimeout    time.Duration
+	ReadTimeout time.Duration
+	// MaxRequestBody caps the body of one request, in bytes. Larger
+	// requests receive 413. Zero applies DefaultMaxRequestBodySize.
+	MaxRequestBody int
 	TCPFastOpen    bool
 	TCPDeferAccept bool
 	ReusePort      bool
@@ -169,6 +175,8 @@ type Listener struct {
 	scheme         string
 	maxConns       int
 	idleTimeout    time.Duration
+	readTimeout    time.Duration
+	maxRequestBody int
 	tcpFastOpen    bool
 	tcpDeferAccept bool
 	reusePort      bool
@@ -198,6 +206,17 @@ func resolveIdleTimeout(v time.Duration) time.Duration {
 func resolveReadTimeout(v time.Duration) time.Duration {
 	if v == 0 {
 		return DefaultReadTimeout
+	}
+	return v
+}
+
+// DefaultMaxRequestBodySize caps the body of one request when the
+// operator has not set listen.max_request_body.
+const DefaultMaxRequestBodySize = h1parser.DefaultMaxBodySize
+
+func resolveMaxRequestBody(v int) int {
+	if v <= 0 {
+		return DefaultMaxRequestBodySize
 	}
 	return v
 }
@@ -233,6 +252,8 @@ func NewHTTP(cfg ListenerConfig) *Listener {
 		logger:         cfg.Logger,
 		maxConns:       cfg.MaxConnections,
 		idleTimeout:    idle,
+		readTimeout:    resolveReadTimeout(cfg.ReadTimeout),
+		maxRequestBody: resolveMaxRequestBody(cfg.MaxRequestBody),
 		tcpFastOpen:    cfg.TCPFastOpen,
 		tcpDeferAccept: cfg.TCPDeferAccept,
 		reusePort:      cfg.ReusePort,
@@ -276,6 +297,8 @@ func NewHTTPS(cfg ListenerConfig) *Listener {
 		logger:         cfg.Logger,
 		maxConns:       cfg.MaxConnections,
 		idleTimeout:    resolveIdleTimeout(cfg.IdleTimeout),
+		readTimeout:    resolveReadTimeout(cfg.ReadTimeout),
+		maxRequestBody: resolveMaxRequestBody(cfg.MaxRequestBody),
 		tcpFastOpen:    cfg.TCPFastOpen,
 		tcpDeferAccept: cfg.TCPDeferAccept,
 		reusePort:      cfg.ReusePort,

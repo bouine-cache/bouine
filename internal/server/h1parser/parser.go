@@ -52,6 +52,13 @@ const refreshThreshold = 2 * time.Second
 // (p.writeTime, 5 minutes) is far larger.
 const writeRefreshThreshold = time.Minute
 
+// DefaultReadTimeout bounds how long reading one request's body may take
+// on the fall-through path.
+const DefaultReadTimeout = 30 * time.Second
+
+// DefaultMaxBodySize caps the body of one request, in bytes.
+const DefaultMaxBodySize = 100 << 20
+
 // Parser parses HTTP/1.1 requests from a net.Conn and dispatches to
 // the fast path or falls through to the fasthttp.RequestHandler.
 type Parser struct {
@@ -91,17 +98,25 @@ type Parser struct {
 	scheme    string
 	idleRead  time.Duration
 	writeTime time.Duration
+
+	// readTimeout bounds the body read on the fall-through path, where
+	// the fallback handler owns the connection; maxBodySize caps that
+	// body. Zero removes either bound.
+	readTimeout time.Duration
+	maxBodySize int
 }
 
 // New creates a Parser. fastPath may be nil — when nil, all requests
 // fall through to the fallback handler. fallback must not be nil.
 func New(fastPath api.FastPathHandler, fallback fasthttp.RequestHandler, opts ...Option) *Parser {
 	p := &Parser{
-		fastPath:  fastPath,
-		fallback:  fallback,
-		nowFunc:   time.Now,
-		idleRead:  120 * time.Second, // matches the fasthttp IdleTimeout; nginx uses 65s
-		writeTime: 5 * time.Minute,
+		fastPath:    fastPath,
+		fallback:    fallback,
+		nowFunc:     time.Now,
+		idleRead:    120 * time.Second, // matches the fasthttp IdleTimeout; nginx uses 65s
+		writeTime:   5 * time.Minute,
+		readTimeout: DefaultReadTimeout,
+		maxBodySize: DefaultMaxBodySize,
 	}
 	for _, opt := range opts {
 		opt(p)
@@ -127,6 +142,18 @@ func WithIdleReadTimeout(d time.Duration) Option {
 // WithWriteTimeout sets the write deadline for responses.
 func WithWriteTimeout(d time.Duration) Option {
 	return func(p *Parser) { p.writeTime = d }
+}
+
+// WithReadTimeout sets how long reading one request's body may take.
+// Zero removes the bound.
+func WithReadTimeout(d time.Duration) Option {
+	return func(p *Parser) { p.readTimeout = d }
+}
+
+// WithMaxBodySize caps the body of one request, in bytes. Zero removes
+// the cap.
+func WithMaxBodySize(n int) Option {
+	return func(p *Parser) { p.maxBodySize = n }
 }
 
 // WithScheme sets the URL scheme ("http" or "https") used to build
@@ -466,6 +493,25 @@ func writeBadRequest(conn net.Conn) error {
 	_ = conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
 	_, err := conn.Write(badRequestResponse)
 	return err
+}
+
+// contentTooLargeResponse is the pre-serialized 413 written when a
+// request body exceeds the configured cap.
+var contentTooLargeResponse = []byte("HTTP/1.1 413 Content Too Large\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+
+// writeContentTooLarge answers an over-limit body with 413.
+func writeContentTooLarge(conn net.Conn) error {
+	_ = conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
+	_, err := conn.Write(contentTooLargeResponse)
+	return err
+}
+
+// writeBodyReadError answers a failed body read: 413 for an over-limit
+// body, nothing for any other failure, such as a timed-out client.
+func writeBodyReadError(conn net.Conn, err error) {
+	if errors.Is(err, fasthttp.ErrBodyTooLarge) {
+		_ = writeContentTooLarge(conn)
+	}
 }
 
 // parseRequest reads and parses a single HTTP/1.1 request from conn.
@@ -855,6 +901,7 @@ func (p *Parser) handleFallThrough(conn net.Conn, req *api.RawRequest, excess []
 	clientClose := isConnectionClose(req)
 
 	// Reset deadlines so the fallback handler manages its own timeouts.
+	// A body read, if any, arms its own read deadline below.
 	_ = conn.SetReadDeadline(time.Time{})
 	_ = conn.SetWriteDeadline(time.Time{})
 
@@ -868,7 +915,7 @@ func (p *Parser) handleFallThrough(conn net.Conn, req *api.RawRequest, excess []
 	// The reader is pooled — see fallReaderPool — so this is a checkout,
 	// not a per-request allocation.
 	br := acquireReader(&p.fallReaderPool, rc)
-	if err := ctx.Request.Read(br); err != nil {
+	if err := ctx.Request.Header.Read(br); err != nil {
 		// Malformed input beyond what the fast parser rejected — the
 		// connection state is now indeterminate; close it without
 		// surfacing a read error (Serve treats all read failures as
@@ -878,18 +925,27 @@ func (p *Parser) handleFallThrough(conn net.Conn, req *api.RawRequest, excess []
 	}
 	if ctx.Request.MayContinue() {
 		// Mirror fasthttp's serve loop (server.go:2566): send 100 Continue
-		// before reading the body. maxBodySize=0 means unlimited — the
-		// route's body limits are enforced downstream by the cache layer.
+		// before reading the body. The client has sent no body yet, so an
+		// over-limit length is refused before any is invited.
+		if p.bodyExceedsLimit(ctx.Request.Header.ContentLength()) {
+			_ = writeContentTooLarge(conn)
+			releaseReader(&p.fallReaderPool, br)
+			return true, nil, nil
+		}
 		if _, err := conn.Write([]byte("HTTP/1.1 100 Continue\r\n\r\n")); err != nil {
 			releaseReader(&p.fallReaderPool, br)
 			return true, nil, err
 		}
-		if err := ctx.Request.ContinueReadBody(br, 0, true); err != nil {
-			// Body framing failed mid-request: the connection is
-			// indeterminate, so close — not an error to propagate.
-			releaseReader(&p.fallReaderPool, br)
-			return true, nil, nil //nolint:nilerr // close-connection outcome, not an error to propagate
-		}
+	}
+	if requestHasBody(&ctx.Request.Header) {
+		p.armBodyRead(conn)
+	}
+	if err := ctx.Request.ContinueReadBody(br, p.maxBodySize, true); err != nil {
+		// Body framing failed mid-request: the connection is
+		// indeterminate, so close — not an error to propagate.
+		writeBodyReadError(conn, err)
+		releaseReader(&p.fallReaderPool, br)
+		return true, nil, nil //nolint:nilerr // close-connection outcome, not an error to propagate
 	}
 
 	// Capture any pipelined bytes the fallback's reader buffered past this
@@ -1038,8 +1094,19 @@ func (p *Parser) handleFallThroughRaw(conn net.Conn, buffered []byte) {
 	// oversizeReaderPool.
 	br := acquireReader(&p.oversizeReaderPool, rc)
 	defer releaseReader(&p.oversizeReaderPool, br)
-	if err := ctx.Request.Read(br); err != nil {
+	if err := ctx.Request.Header.Read(br); err != nil {
 		_ = writeBadRequest(conn)
+		return
+	}
+	if requestHasBody(&ctx.Request.Header) {
+		p.armBodyRead(conn)
+	}
+	if err := ctx.Request.ContinueReadBody(br, p.maxBodySize, true); err != nil {
+		if errors.Is(err, fasthttp.ErrBodyTooLarge) {
+			_ = writeContentTooLarge(conn)
+		} else {
+			_ = writeBadRequest(conn)
+		}
 		return
 	}
 
@@ -1047,6 +1114,29 @@ func (p *Parser) handleFallThroughRaw(conn net.Conn, buffered []byte) {
 	// clientClose=true: the fallback owned the read state afterwards, so
 	// this connection always closes after the response.
 	_, _ = p.writeFallThroughResponse(conn, &ctx, true)
+}
+
+// armBodyRead sets the read deadline for one request body. A zero
+// timeout leaves the read unbounded.
+func (p *Parser) armBodyRead(conn net.Conn) {
+	var deadline time.Time
+	if p.readTimeout > 0 {
+		deadline = p.nowFunc().Add(p.readTimeout)
+	}
+	_ = conn.SetReadDeadline(deadline)
+}
+
+// requestHasBody reports whether a parsed request head declares a body.
+func requestHasBody(hdr *fasthttp.RequestHeader) bool {
+	length := hdr.ContentLength()
+	return length > 0 || length == -1
+}
+
+// bodyExceedsLimit reports whether a declared Content-Length is over the
+// body cap. An unknown length (-1) is not judged here; the read itself
+// enforces the cap.
+func (p *Parser) bodyExceedsLimit(contentLength int) bool {
+	return p.maxBodySize > 0 && contentLength > p.maxBodySize
 }
 
 // idleWriteConn re-arms the write deadline before every Write, turning

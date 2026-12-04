@@ -46,6 +46,11 @@ the curated, human-readable summary.
   freshness, whose `Content-Location` names the request URL. It is also
   skipped when its body exceeds `max_object_size` or the request carries
   `Cache-Control: no-store`.
+- `listen.read_timeout` now also bounds reading a request body on the H1
+  fast path, which is the default. The body was read with no deadline and
+  no size limit: a request declaring a 1 GiB `Content-Length` made bouine
+  allocate 1 GiB before any body arrived, and a client that never
+  finished sending held its connection open indefinitely.
 
 ### Added
 
@@ -72,6 +77,9 @@ the curated, human-readable summary.
   response, even when `async: false` (that flag governs only admin API
   responses) — and rides the same batching, circuit-breaker, and retry
   pipeline as admin purges.
+- `listen.max_request_body` (default 100 MiB) caps the body of one
+  request on the data-plane listeners. A larger request is answered with
+  `413 Content Too Large`. Raise it for upload endpoints.
 
 ## [0.7.4] - 2026-12-03
 

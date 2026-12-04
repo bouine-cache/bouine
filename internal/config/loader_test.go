@@ -2353,3 +2353,37 @@ cluster:
 	require.Nil(t, cfg.Cluster.PeerTCPFastOpen,
 		"an unset cluster.peer_tcp_fast_open must stay nil so the engine default (disabled) applies")
 }
+
+func TestValidate_ListenMaxRequestBody_NegativeRejected(t *testing.T) {
+	t.Parallel()
+	cfg := Config{Listen: Listen{Admin: ":9000", MaxRequestBody: -1}}
+	err := cfg.Validate()
+	if err == nil {
+		t.Fatal("expected error for negative listen.max_request_body")
+	}
+	if !strings.Contains(err.Error(), "listen.max_request_body") {
+		t.Fatalf("error %q does not mention listen.max_request_body", err)
+	}
+}
+
+func TestParse_ListenMaxRequestBody(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		raw  string
+		want ByteSize
+	}{
+		{"16MiB", 16 << 20},
+		{"1048576", 1 << 20},
+	} {
+		cfg, err := Parse([]byte("listen:\n  admin: \":9000\"\n  max_request_body: " + tc.raw + "\n"))
+		require.NoError(t, err)
+		require.Equal(t, tc.want, cfg.Listen.MaxRequestBody)
+	}
+}
+
+func TestParse_ListenMaxRequestBody_UnsetIsZero(t *testing.T) {
+	t.Parallel()
+	cfg, err := Parse([]byte("listen:\n  admin: \":9000\"\n"))
+	require.NoError(t, err)
+	require.Zero(t, cfg.Listen.MaxRequestBody, "unset leaves the built-in default to the listener")
+}

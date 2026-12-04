@@ -1595,8 +1595,18 @@ func (c CloudflareConfig) IsAsync() bool {
 }
 
 // CloudflarePropagation selects which bouine invalidation operations are
-// forwarded to the Cloudflare edge.
+// forwarded to the Cloudflare edge. The string field leads: pointer
+// data first keeps the GC scan window minimal (fieldalignment).
 type CloudflarePropagation struct {
+	// URLScheme pins the scheme of the URLs bouine synthesizes for CDN
+	// propagation (the write path builds them from the incoming
+	// connection). Cloudflare's default cache key uses the scheme of
+	// its own connection to the origin, so when a TLS-terminating proxy
+	// sits between Cloudflare and bouine the derived scheme no longer
+	// matches and every purge silently addresses a cache entry that
+	// does not exist. One of "" / "auto" (derive from the connection),
+	// "http", "https".
+	URLScheme string `yaml:"url_scheme,omitempty" json:"url_scheme,omitempty"`
 	// Purge forwards POST /v1/purge to CF PurgeSingleFile.
 	Purge bool `yaml:"purge,omitempty" json:"purge,omitempty"`
 	// Ban forwards POST /v1/ban to CF PurgeByTags/PurgeByPrefixes/PurgeByHostnames.

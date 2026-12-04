@@ -24,14 +24,27 @@ type fakeInvalidator struct {
 	purgeTags   int
 	purgePrefix int
 	purgeHosts  int
+	urlsSeen    []string
 	err         error
 	delay       time.Duration
+	// block, when non-nil, holds each PurgeURLs call until it is closed,
+	// so the never-blocks test asserts on a handoff instead of a timing
+	// race against a sleep.
+	block chan struct{}
 }
 
 func (f *fakeInvalidator) PurgeURLs(ctx context.Context, urls []string) error {
 	f.mu.Lock()
 	f.purgeURLs++
+	f.urlsSeen = append(f.urlsSeen, urls...)
 	f.mu.Unlock()
+	if f.block != nil {
+		select {
+		case <-f.block:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
 	if f.delay > 0 {
 		select {
 		case <-ctx.Done():
@@ -67,6 +80,12 @@ func (f *fakeInvalidator) counts() (int, int, int, int) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.purgeURLs, f.purgeTags, f.purgePrefix, f.purgeHosts
+}
+
+func (f *fakeInvalidator) recordedURLs() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]string(nil), f.urlsSeen...)
 }
 
 func testMetrics() *observability.DataPlaneMetrics {
@@ -280,18 +299,30 @@ func TestCFPropagator_PropagateForWrite_DisabledByFlag(t *testing.T) {
 
 func TestCFPropagator_PropagateForWrite_AlwaysAsyncDespiteSyncMode(t *testing.T) {
 	t.Parallel()
-	inv := &fakeInvalidator{delay: 200 * time.Millisecond}
+	release := make(chan struct{})
+	inv := &fakeInvalidator{block: release}
 	cfg := config.CloudflareConfig{
 		Propagate: config.CloudflarePropagation{Writes: true},
 		Async:     boolPtr(false),
 	}
 	p := buildCFPropagator(inv, cfg, testMetrics(), slog.Default(), context.Background())
 
-	start := time.Now()
-	p.PropagateForWrite("https://example.com/page")
-	elapsed := time.Since(start)
-	require.Less(t, elapsed, 100*time.Millisecond, "write propagation must never block the caller, even in sync mode")
+	// The fake blocks inside the CF call until released. If
+	// PropagateForWrite handed off to a goroutine, control returns
+	// immediately; if it ran inline, the watchdog catches it. No sleep
+	// drives the assertion.
+	returned := make(chan struct{})
+	go func() {
+		p.PropagateForWrite("https://example.com/page")
+		close(returned)
+	}()
+	select {
+	case <-returned:
+	case <-time.After(2 * time.Second):
+		t.Fatal("write propagation must never block the caller, even in sync mode")
+	}
 
+	close(release)
 	_ = p.Close(context.Background())
 	urls, _, _, _ := inv.counts()
 	require.Equal(t, 1, urls, "the deferred purge must still fire")
@@ -315,6 +346,33 @@ func TestCFPropagator_PropagateForWrite_Batched(t *testing.T) {
 
 	urls, _, _, _ := inv.counts()
 	require.Equal(t, 1, urls, "2 write purges should coalesce into 1 batch flush")
+}
+
+// TestCFPropagator_PropagateForWrite_URLSchemeOverride pins the
+// url_scheme knob for TLS-terminating-proxy topologies: the pinned
+// scheme is swapped in, path and query preserved byte-for-byte.
+func TestCFPropagator_PropagateForWrite_URLSchemeOverride(t *testing.T) {
+	t.Parallel()
+	inv := &fakeInvalidator{}
+	cfg := config.CloudflareConfig{
+		Propagate: config.CloudflarePropagation{Writes: true, URLScheme: "https"},
+	}
+	p := buildCFPropagator(inv, cfg, testMetrics(), slog.Default(), context.Background())
+
+	p.PropagateForWrite("http://example.com/page?ver=2")
+	_ = p.Close(context.Background())
+
+	require.Equal(t, []string{"https://example.com/page?ver=2"}, inv.recordedURLs(),
+		"pinned url_scheme must rewrite the scheme, preserving path and query")
+}
+
+func TestOverrideScheme(t *testing.T) {
+	t.Parallel()
+	require.Equal(t, "https://h.example/p?q=1", overrideScheme("http://h.example/p?q=1", "https"))
+	require.Equal(t, "http://h.example/p", overrideScheme("https://h.example/p", "http"))
+	require.Equal(t, "http://h.example/p", overrideScheme("http://h.example/p", ""))
+	require.Equal(t, "http://h.example/p", overrideScheme("http://h.example/p", "auto"))
+	require.Equal(t, "/no-scheme", overrideScheme("/no-scheme", "https"))
 }
 
 func TestCFPropagator_Status(t *testing.T) {

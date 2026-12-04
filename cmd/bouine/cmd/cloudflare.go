@@ -3,6 +3,7 @@ package cmd
 import (
 	"context"
 	"errors"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -524,6 +525,25 @@ func (p *cfPropagator) PropagateForRefreshSurrogate(ctx context.Context, surroga
 	})
 }
 
+// overrideScheme rewrites the scheme of an absolute URL when the
+// operator pinned one via cloudflare.propagate.url_scheme. Cloudflare's
+// default cache key uses the scheme of its own connection to the
+// origin; when a TLS-terminating proxy sits between Cloudflare and
+// bouine, the scheme bouine sees no longer matches it and every purge
+// would silently address a cache entry that does not exist. The
+// rewrite is prefix surgery on the scheme delimiter, no re-parsing or
+// re-encoding: path and query are preserved byte-for-byte.
+func overrideScheme(rawURL, scheme string) string {
+	if scheme != "http" && scheme != "https" {
+		// "" and "auto" keep the scheme as bouine received it.
+		return rawURL
+	}
+	if i := strings.Index(rawURL, "://"); i > 0 {
+		return scheme + rawURL[i:]
+	}
+	return rawURL
+}
+
 // PropagateForWrite forwards a data-plane invalidation (POST/PUT/DELETE,
 // RFC 9111 §4.4) to Cloudflare. Gated by propagate.writes, separate from
 // propagate.purge: data-plane writes fire on every authenticated origin
@@ -534,7 +554,7 @@ func (p *cfPropagator) PropagateForWrite(url string) {
 	if p.inv == nil || !p.cfg.Propagate.Writes {
 		return
 	}
-	result := bouinecf.MapURL(url)
+	result := bouinecf.MapURL(overrideScheme(url, p.cfg.Propagate.URLScheme))
 	if result.Skipped {
 		p.metrics.CFPurgeSkipped.WithLabelValues(bouinecf.SkipCategory(result.SkipReason)).Inc()
 		p.logger.Warn("cloudflare propagation skipped",

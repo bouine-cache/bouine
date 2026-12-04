@@ -41,8 +41,18 @@ the curated, human-readable summary.
   the CDN in front of bouine is exactly where users notice. Enable with
   `cloudflare.propagate.writes` (off by default: every authenticated
   origin write triggers a purge, so `cloudflare.batch` is recommended
-  alongside it under write-heavy traffic). The invalidated URLs are the
-  request's own URL plus each `Location`/`Content-Location` target.
+  alongside it under write-heavy traffic; a startup warning fires when
+  the flag is on and batching is not). The invalidated URLs are the
+  request's own URL plus each `Location`/`Content-Location` target on
+  the request's own host; cross-host targets (payment checkouts, OAuth
+  redirects) are still purged locally but never forwarded, since the
+  CDN purge for them would target a different zone and only produce
+  API errors. Cloudflare's default cache key uses the scheme of its own
+  connection to the origin, which matches the connection bouine sees
+  when Cloudflare connects directly; when a TLS-terminating proxy sits
+  between Cloudflare and bouine, pin the scheme with the new
+  `cloudflare.propagate.url_scheme` (`auto` by default, or `http` /
+  `https`), or every write purge silently misses the CDN cache key.
   Propagation is always asynchronous — it never blocks the proxied
   response, even when `async: false` (that flag governs only admin API
   responses) — and rides the same batching, circuit-breaker, and retry

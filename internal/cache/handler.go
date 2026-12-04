@@ -584,7 +584,10 @@ type HandlerConfig struct {
 	// by a data-plane unsafe method (POST/PUT/DELETE, RFC 9111 §4.4),
 	// after the local purge and peer broadcast, so the engine can
 	// forward the purge to a downstream CDN. Fires once for the
-	// request's own URL and once per Location/Content-Location target.
+	// request's own URL and once per Location/Content-Location target
+	// on the request's own host. Cross-host targets are purged locally
+	// but not reported: a downstream CDN purge for a foreign host
+	// targets a different zone and only produces API errors.
 	// Implementations must not block: the call happens on the response
 	// path of a proxied client request.
 	OnInvalidated func(url string)
@@ -4194,7 +4197,20 @@ func (h *Handler) invalidateKeys(ctx *fasthttp.RequestCtx, resp *fasthttp.Respon
 			if !locKey.IsZero() {
 				h.purgeAndBroadcast(ctx, locKey)
 				if h.onInvalidated != nil && locURL != "" {
-					h.onInvalidated(locURL)
+					reqScheme := "http"
+					if ctx.IsTLS() {
+						reqScheme = "https"
+					}
+					if sameHost(locURL, string(ctx.Host()), reqScheme) {
+						h.onInvalidated(locURL)
+					} else {
+						// Cross-host Location targets (payment
+						// checkouts, OAuth redirects) are purged
+						// locally but not forwarded: the CDN
+						// purge would target a different zone.
+						h.logger.Debug("cdn propagation skipped for cross-host Location target",
+							"upstream_pool", h.logUpstreamPool(), "route", h.routeName)
+					}
 				}
 			}
 		}
@@ -4217,6 +4233,35 @@ func absoluteRequestURL(ctx *fasthttp.RequestCtx) string {
 		scheme = "https"
 	}
 	return scheme + "://" + string(ctx.Host()) + uri
+}
+
+// sameHost reports whether rawURL addresses the same origin (host
+// and port) as the request. A Location header legitimately points at
+// third-party hosts (payment checkouts, OAuth providers); a CDN purge
+// for such a target addresses a different zone and only produces API
+// errors and burned quota, so those targets are not reported. Default
+// ports are normalized per scheme, anything else compares exactly; a
+// mismatch only downgrades to a skipped notification.
+func sameHost(rawURL, requestHost, requestScheme string) bool {
+	u, err := url.Parse(rawURL)
+	if err != nil || u.Host == "" {
+		return false
+	}
+	return normalizeHostPort(u.Host, u.Scheme) == normalizeHostPort(requestHost, requestScheme)
+}
+
+// normalizeHostPort lowercases a host[:port] and strips the scheme's
+// default port so explicit spellings ("example.com:443" over https)
+// compare equal to the implicit one.
+func normalizeHostPort(host, scheme string) string {
+	h := strings.ToLower(host)
+	switch scheme {
+	case "https":
+		return strings.TrimSuffix(h, ":443")
+	case "http":
+		return strings.TrimSuffix(h, ":80")
+	}
+	return h
 }
 
 // purgeAndBroadcast invalidates key locally, then fans the purge out

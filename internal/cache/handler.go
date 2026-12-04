@@ -4329,7 +4329,11 @@ func (h *Handler) reusablePostResponse(ctx *fasthttp.RequestCtx, getRI RequestIn
 }
 
 func (h *Handler) buildLocationKey(ctx *fasthttp.RequestCtx, loc string) (api.Key, string) {
-	baseURL, _ := url.Parse(string(ctx.RequestURI()))
+	baseURL, err := url.Parse(string(ctx.RequestURI()))
+	if err != nil {
+		// An unparseable request target has no URL to resolve against.
+		return api.Key{}, ""
+	}
 	ref, err := url.Parse(loc)
 	if err != nil {
 		return api.Key{}, ""

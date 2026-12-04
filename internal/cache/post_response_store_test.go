@@ -3,6 +3,7 @@ package cache
 import (
 	"testing"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/bouine-cache/bouine/pkg/header"
@@ -220,5 +221,36 @@ func TestHandler_PostResponseStoredUnderRFC7231(t *testing.T) {
 			require.Equal(t, "HIT", respHeader(get, header.XCache))
 			require.Equal(t, "post-body", respBody(get))
 		})
+	}
+}
+
+// TestBuildLocationKey_UnparseableTarget pins that a request target that
+// does not parse yields no key instead of a nil dereference.
+func TestBuildLocationKey_UnparseableTarget(t *testing.T) {
+	t.Parallel()
+
+	h := testHandler(t, func(*fasthttp.RequestCtx) {})
+	for _, target := range []string{"http://[::1", "http://%"} {
+		ctx := testCtx(fasthttp.MethodPost, target)
+		locKey, _ := h.buildLocationKey(ctx, "/res")
+		assert.True(t, locKey.IsZero(), "target %q", target)
+	}
+}
+
+// TestHandler_LocatedResponseToUnparseableTarget pins that a request whose
+// target does not parse, answered with a Location or Content-Location
+// header, is proxied instead of crashing the process.
+func TestHandler_LocatedResponseToUnparseableTarget(t *testing.T) {
+	t.Parallel()
+
+	for _, located := range []string{header.Location, header.ContentLocation} {
+		h := testHandler(t, func(ctx *fasthttp.RequestCtx) {
+			ctx.SetStatusCode(fasthttp.StatusFound)
+			ctx.Response.Header.Set(located, "/login")
+		})
+
+		ctx := testCtx(fasthttp.MethodPost, "http://[::1")
+		require.NotPanics(t, func() { h.ServeRequest(ctx) })
+		assert.Equal(t, fasthttp.StatusFound, respCode(ctx), "located by %s", located)
 	}
 }

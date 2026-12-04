@@ -31,6 +31,11 @@ the curated, human-readable summary.
   queue closes during shutdown are now dropped and counted in
   `bouine_cloudflare_dlq_dropped_total` instead of parking as
   pending depth the dead worker would never drain.
+- A `POST`, `PUT` or `DELETE` request whose target URL cannot be parsed
+  crashed the whole process when the origin answered it with a `Location`
+  or `Content-Location` header, as a redirect does. Any client could send
+  such a request. The response is now proxied as usual.
+
 - A response to a `POST`, `PUT` or any other non-GET request is no longer
   stored under the URL's GET cache key merely because it carries a
   `Content-Location` header. Any client could POST to a URL and have the

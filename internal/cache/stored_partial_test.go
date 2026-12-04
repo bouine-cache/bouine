@@ -256,14 +256,21 @@ func TestFastPathHandler_StoredPartialNeverHits(t *testing.T) {
 	}
 	assert.False(t, ok, "a local partial must not be served to a request without Range")
 
+	// The peer branch only runs on a local miss.
+	require.NoError(t, store.Delete(context.Background(), key))
+	asked := 0
 	fp.WithPeerFetch(
 		func(api.Key) (api.PeerInfo, bool) { return api.PeerInfo{Addr: "10.0.0.2:8081"}, false },
-		func(context.Context, api.PeerInfo, api.Key, string) (*api.Object, error) { return partial, nil },
+		func(context.Context, api.PeerInfo, api.Key, string) (*api.Object, error) {
+			asked++
+			return partial, nil
+		},
 	)
 	resp, ok = fp.TryHit(req, time.Now())
 	if resp != nil {
 		fp.Release(resp)
 	}
+	assert.Equal(t, 1, asked, "the owner was asked")
 	assert.False(t, ok, "a peer partial must not be served to a request without Range")
 }
 

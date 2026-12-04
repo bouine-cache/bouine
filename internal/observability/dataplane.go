@@ -637,7 +637,7 @@ func (m *DataPlaneMetrics) initCFPurgeMetrics() {
 	m.CFPurgeSkipped = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Namespace: "bouine",
 		Name:      "cloudflare_purge_skipped_total",
-		Help:      "Invalidations not forwarded to Cloudflare (disabled or incompatible regex).",
+		Help:      "Invalidations (or sides of a compound ban) not forwarded to Cloudflare; a partially mappable compound ban still propagates its mappable side and counts here for the unmappable one.",
 	}, []string{"reason"})
 	m.CFBatchFlushed = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Namespace: "bouine",

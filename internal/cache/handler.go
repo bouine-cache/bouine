@@ -1830,6 +1830,11 @@ func (h *Handler) ServeRequest(ctx *fasthttp.RequestCtx) {
 
 	now := time.Now()
 	primaryKey, key, obj, resolver, src := h.lookup(ctx)
+	// A stored partial that this request did not ask for is treated as
+	// absent, so no later path can serve it or fall back to it.
+	if isStoredPartial(obj) && !repeatsRange(&ctx.Request.Header, obj) {
+		obj = nil
+	}
 
 	// Fast path: evaluate using direct Peek calls on the request headers,
 	// avoiding the headerFromCtx allocation (which builds a header.Map
@@ -1962,6 +1967,9 @@ func (h *Handler) servePeerHit(ctx *fasthttp.RequestCtx, lookupKey api.Key, peer
 			"upstream_pool", h.logUpstreamPool(), "route", h.routeName,
 			"key", lookupKey.Hex(), "vary", peerObj.VaryValue,
 			"peer_vary_key", peerObj.VaryKey)
+		return false
+	}
+	if isStoredPartial(peerObj) && !repeatsRange(&ctx.Request.Header, peerObj) {
 		return false
 	}
 	if d := Evaluate(ri, peerObj, now); d.Decision == Hit || d.Decision == StaleHit {
@@ -5016,6 +5024,9 @@ func (h *Handler) buildObject(key api.Key, ri RequestInfo, res fetchResult, resM
 	// storage.
 	obj.Header.SetEntryRaw(header.XBouinePath, ri.GetPath())
 	obj.Header.SetEntryRaw(header.XBouineHost, ri.GetHost())
+	if res.StatusCode == fasthttp.StatusPartialContent {
+		obj.Header.SetEntryRaw(header.XBouineRange, ri.Header.Get(header.Range))
+	}
 	// Client-state headers are always stripped from cached objects:
 	// joining multiple Set-Cookie values with ", " is non-conformant per
 	// RFC 9110 §5.2, and serving another client's session state

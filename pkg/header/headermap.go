@@ -487,7 +487,8 @@ func (h Map) Clone() Map {
 // via InternKey at store time).
 //
 // Hop-by-hop headers (Connection, KeepAlive, TE, Trailer, Upgrade) and
-// internal headers (XBouinePath, XBouineHost, XBouineRoute) are skipped
+// internal headers (XBouinePath, XBouineHost, XBouineRoute,
+// XBouineRange) are skipped
 // here so the caller doesn't need to Del them afterward. Date and
 // Transfer-Encoding are also skipped (Date is set via SetDateRaw).
 // Age is skipped (set dynamically per-request by serveObject).
@@ -497,7 +498,7 @@ func (h Map) WriteToFastHTTP(dst *fasthttp.ResponseHeader) {
 		switch key {
 		case Date, TransferEncoding, Connection, KeepAlive,
 			TE, Trailer, Upgrade, XBouinePath, XBouineHost,
-			XBouineRoute, Age:
+			XBouineRoute, XBouineRange, Age:
 			continue
 		}
 		dst.SetCanonical(s2b(key), s2b(h.values[h.entries[i].off]))

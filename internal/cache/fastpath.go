@@ -237,6 +237,11 @@ func (f *FastPathHandler) tryHit(req *api.RawRequest, now time.Time) (*api.FastP
 			lookupKey = vk
 		}
 	}
+	// Range requests never reach the fast path, so a stored partial
+	// (a 206 kept from a Range request) can never answer this request.
+	if isStoredPartial(obj) {
+		return nil, false
+	}
 
 	disp := evaluate(obj, reqCC, respGateFromObject(obj), now)
 	switch disp.Decision {
@@ -398,6 +403,9 @@ func (f *FastPathHandler) tryPeerFetch(ctx context.Context, req *api.RawRequest,
 	}
 	if !peerObj.HasDate {
 		peerObj.HasDate = peerObj.Header.Has(header.Date)
+	}
+	if isStoredPartial(peerObj) {
+		return nil, false
 	}
 	disp := evaluate(peerObj, reqCC, respGateFromObject(peerObj), now)
 	switch disp.Decision {
@@ -846,7 +854,8 @@ func appendStatusLine(buf []byte, statusCode int) []byte {
 // Cache-Control (RFC 9111 §5.2.2.4).
 func shouldSkipHeader(key string, noCacheFields map[string]bool) bool {
 	switch key {
-	case header.XBouinePath, header.XBouineHost, header.XBouineRoute:
+	case header.XBouinePath, header.XBouineHost, header.XBouineRoute,
+		header.XBouineRange:
 		return true
 	case header.Connection, header.KeepAlive, header.TransferEncoding,
 		header.TE, header.Trailer, header.Upgrade:

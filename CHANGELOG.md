@@ -51,6 +51,15 @@ the curated, human-readable summary.
   no size limit: a request declaring a 1 GiB `Content-Length` made bouine
   allocate 1 GiB before any body arrived, and a client that never
   finished sending held its connection open indefinitely.
+- A partial response (`206`) fetched for a `Range` request is no longer
+  served to clients that did not ask for it. Any client could send a
+  `Range` request for a cacheable file and have the truncated response
+  served to every later visitor of that URL, including as a stale
+  fallback while the origin was failing. A stored `206` is now served
+  only to a request that repeats the `Range` that fetched it
+  (RFC 9111 §3.3). Every other request, and any concurrent request
+  sharing the same origin fetch, is answered as if the partial were not
+  stored.
 
 ### Added
 

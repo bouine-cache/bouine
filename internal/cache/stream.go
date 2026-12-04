@@ -1527,7 +1527,7 @@ func publishStreamUnshareable(inflight *inflightStream) {
 // always keeps serving its own response and stores the stripped object
 // when the gates allow.
 func publishFillVerdict(inflight *inflightStream, res fetchResult, hl headerLookup) {
-	if carriesClientState(hl) {
+	if carriesClientState(hl) || res.StatusCode == fasthttp.StatusPartialContent {
 		inflight.res = fetchResult{Err: ErrStreamUnshareable}
 	} else {
 		inflight.res = res

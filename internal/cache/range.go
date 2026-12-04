@@ -8,6 +8,8 @@ import (
 
 	"github.com/bouine-cache/bouine/pkg/api"
 	"github.com/bouine-cache/bouine/pkg/header"
+
+	"github.com/valyala/fasthttp"
 )
 
 // rangeWriter is the interface ServeRange needs from the response writer.
@@ -23,6 +25,10 @@ type rangeWriter interface {
 // (ADR-0063 behavior matrix), and the origin's CDC-family lines are
 // skipped in the stored-header copy (invariant I3).
 func (h *Handler) serveRange(w rangeWriter, ri RequestInfo, obj *api.Object, stale bool, now time.Time) bool {
+	// A stored partial is served as stored by the caller, never re-sliced.
+	if isStoredPartial(obj) {
+		return false
+	}
 	rangeHeader := ri.Header.Get(header.Range)
 	if rangeHeader == "" {
 		return false
@@ -86,6 +92,23 @@ func (h *Handler) serveRange(w rangeWriter, ri RequestInfo, obj *api.Object, sta
 	}
 	_, _ = fmt.Fprintf(w, "\r\n--%s--\r\n", boundary)
 	return true
+}
+
+// isStoredPartial reports whether obj is a 206 kept from a Range request.
+func isStoredPartial(obj *api.Object) bool {
+	return obj != nil && obj.StatusCode == fasthttp.StatusPartialContent
+}
+
+// repeatsRange reports whether the request repeats, without If-Range, the
+// Range that fetched the stored partial. RFC 9111 §3.3 forbids answering
+// a request from an incomplete response unless the request is partial and
+// its range lies within the stored one; bouine serves only the identical
+// request. A partial without the stamp predates the rule and is never
+// served.
+func repeatsRange(req *fasthttp.RequestHeader, obj *api.Object) bool {
+	stamp := obj.Header.Get(header.XBouineRange)
+	return stamp != "" && req.Peek(header.IfRange) == nil &&
+		string(req.Peek(header.Range)) == stamp
 }
 
 // copyStoredHeaders copies the stored object's headers to w, skipping

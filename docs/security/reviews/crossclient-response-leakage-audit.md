@@ -9,9 +9,10 @@ with spot-verified conclusions, and four regression tests run under `-race`.
 
 **Regression tests**: AUD-01/AUD-04 landed with their fixes
 (`swr_identity_regression_test.go`, `key_origin_parity_regression_test.go`,
-PRs #850/#851); AUD-02/AUD-03 are committed as proven-failing tests
-quarantined behind `t.Skip` with issue references
-(`crossclient_poison_regression_test.go`, issues #848/#849) — see §4.
+PRs #850/#851); AUD-02 is committed as a proven-failing test
+quarantined behind `t.Skip` with an issue reference
+(`crossclient_poison_regression_test.go`, issue #848) — see §4. AUD-03
+was fixed on 2026-12-04.
 
 ---
 
@@ -54,7 +55,7 @@ identity leak. Low = hardening / missing pins.
 |---|---|---|---|---|---|---|---|
 | AUD-01 | F1, A3, C11 | **High** | **CONFIRMED** | `handler.go:3314-3317` (`doBackgroundRevalidate` replays full `ri.Header`), trigger at `handler.go:1611-1613` / `2093-2101` | A logged-in client hitting a stale entry triggers the SWR background revalidation, which forwards **that client's session Cookie** to the origin; the personalized 200 (no Set-Cookie, explicitly cacheable) is stored under the **shared** key and served to every later client as a HIT | `TestSWRRevalidation_CookiedStaleHitPoisonsSharedEntry` — fails: anonymous client B's HIT body is `user:sid=A-secret-canary` | Mirror the refresh registry's identity-minimal snapshot (`refresh_registry.go Register` saves Vary-relevant headers only): strip Cookie/Authorization/custom identity headers from SWR/refill replays, or refuse the SWR trigger for identity-bearing requests (serve stale, let the next anonymous request refresh) |
 | AUD-02 | E6, A10 | Medium | **CONFIRMED** | `stream.go:1207-1214` (`publishFillVerdict` publishes 304s), follower at `handler.go:2713-2740` (`writeBufferedResult`); also `collapsedFetch` (`handler.go:2398-2434`) → `writeAndMaybeStore` | On a warm byte-handoff flight (stored `no-cache` object w/o validators ⇒ every request is a Miss with the object in scope), a **conditional leader** settles as 304 and the verdict is handed to **unconditional followers** — a bodiless 304 for a request that sent no validators (RFC 9110 §15.4.5) | `TestWarmFlight_Leader304ServedToUnconditionalFollower` — fails 3/3 runs: follower status=304, body="", `fetches=1` (it parked; only the leader's conditional reached origin) | Treat a 304 as inherently leader-conditional: `publishFillVerdict` should publish `ErrStreamUnshareable` for 304s (fill followers already re-enter safely), and `collapsedFetch`/`collapsedRevalidateBg` should re-fetch when a shared flight settled as 304 that the follower did not request |
-| AUD-03 | A11 | Medium | **CONFIRMED** | No 206 guard in `isResponseCacheableBytes` (`stream.go:529-567`); `Range` only handled on the hit path (`handler.go:1603-1609`); `Range` not part of the key | A Range request on a miss is forwarded verbatim; the origin's 206 partial with explicit freshness passes the store gate and is stored under the **primary** key; every later unconditional client is served the partial 206 as a HIT (truncated body + foreign Content-Range) | `TestRangeMiss_StoresPartial206ServedToUnconditionalClients` — fails: client B gets HIT 206 `01234` instead of 200 `0123456789` | Strip `Range` on miss fills (fetch the full representation, then serve ranges from it, matching the hit path), or refuse to store 206s from miss fills |
+| AUD-03 | A11 | Medium | **FIXED** (2026-12-04) | No 206 guard in `isResponseCacheableBytes` (`stream.go:529-567`); `Range` only handled on the hit path (`handler.go:1603-1609`); `Range` not part of the key | A Range request on a miss is forwarded verbatim; the origin's 206 partial with explicit freshness passes the store gate and is stored under the **primary** key; every later unconditional client is served the partial 206 as a HIT (truncated body + foreign Content-Range) | `TestRangeMiss_StoresPartial206ServedToUnconditionalClients` — fails: client B gets HIT 206 `01234` instead of 200 `0123456789` | Strip `Range` on miss fills (fetch the full representation, then serve ranges from it, matching the hit path), or refuse to store 206s from miss fills. **Resolution:** the partial stays stored, stamped with the request `Range` that fetched it, and is served only to a request repeating that `Range` (RFC 9111 §3.3); every other request treats it as absent, in flight as well as in the store |
 | AUD-04 | B1 | **High** | **CONFIRMED** | Slow-path key from fasthttp-normalized `ctx.Path()` (`handler.go:1473` → `BuildKeyFast`), raw target forwarded to origin (`originURI`, `handler.go:802-808`); fast path hashes the RAW path (`h1parser/parser.go:524-563`, `fastpath.go:920`, only `//` collapsed at `fastpath.go:958-975`) | `/a/../secret` and `/secret` (also `/%2e%2e/`, `%2F`) hash to the **same slow-path key** while the origin receives the raw spelling: the response fetched under the odd spelling is served to every client using the clean one (classic normalization-differential poisoning); the H1 fast path disagrees with the slow path (parity divergence + `bouine keys find`/purge compute a third form via `url.Parse`) | `TestKey_DotSegmentSpellingPoisonsNormalizedKey` — fails: client B's HIT body carries the `/a/../secret` spelling's content | Hash the same bytes the origin receives (raw target), or apply ONE canonicalization identically at key time, origin-forward time, and admin key computation; validate request-target form (see AUD-13); pin fast/slow/admin key parity for dot-segment spellings |
 | AUD-05 | H2, H3 | **High** | CONFIRMED (code) | `cluster/peerfetch.go:1130-1160` (`PeerPutHandler`: decodes and `store.Put`s any object; no store-gate re-check, no `maxObjectSize`, no ownership check); `admin/server.go:924-932` (`/v1/peer/*` token-exempt); `config.go:384-387` (peer TLS optional — "Leave empty for plain HTTP") | The write-to-owner RPC is an **unauthenticated, unvalidated arbitrary-object store** on the admin listener (default plaintext): any network actor can push any body under any key (including a Vary resolver with attacker-chosen `VaryValue`/`PairedKey`), which then propagates fleet-wide via peer-fetch. Also: the receiving node applies none of the sender's store gates, so config drift (e.g. `allow_set_cookie` true on one node) leaks personalized responses cluster-wide | Code reading (peer routes exempt from auth middleware; `Handle` stores unconditionally); no regression test written (needs the multi-node harness — see §5) | Require auth on peer routes (shared cluster secret or mTLS mandatory when `listen.cluster` is set); on receive, re-run the store gates (`isCacheBlocked`, `skipStoreReason`, `maxObjectSize`) and verify this node owns `obj.Key` |
 | AUD-06 | A4, A2, C8, C11 | Medium | LIKELY | `collapse.go:80-81` (gate = Authorization/Cookie/unsafe only); `cacheable.go:292-296` (store gate = request Authorization only); verbatim header copy (`handler.go:3675-3677` etc.) | With zero config, `X-API-Key`, `X-Auth-Token`, `X-Session-Id`, `X-Tenant-Id`, `X-Forwarded-User`, `Proxy-Authorization` (and any other custom identity header) are **unkeyed and un-gated**: a request carrying them collapses with anonymous callers and its response is stored under the anonymous key — cross-user poisoning on any origin that personalizes on them. Same class: an origin reflecting `Origin`/`X-Forwarded-Host` without declaring `Vary` gets one shared entry | Code; `include_headers` (`config.go:949-967`) exists but is documented as a Vary-union, not as "declare your identity headers"; no warning anywhere | Document `include_headers` as the identity-declaration surface with a security warning; consider a default strip/ignore list for well-known auth header names on origin-bound copies, and a boot-time warning when a route has no identity handling |
@@ -184,6 +185,11 @@ All four were written as failing tests against `main` (run 2026-10-27,
   `TestOriginTarget_NormalizedToKeyIdentity` (the poisoning scenario),
   query-verbatim pin, admin/data-plane key parity, and the
   `pathNeedsNormalization` truth table. Issue #847, fix PR #851.
+- AUD-03 → `internal/cache/range_test.go` and
+  `internal/cache/stored_partial_test.go` —
+  `TestHandler_RangeMiss_PartialNeverServedToUnconditionalClient` (the
+  poisoning scenario), identical-`Range` reuse, stale and stayin-alive
+  fallbacks, fast-path and peer gates, and the in-flight hand-off. Issue #849.
 
 **Proven but not yet fixed — quarantined behind `t.Skip` with issue
 references** (`internal/cache/crossclient_poison_regression_test.go`),
@@ -192,7 +198,6 @@ Skip line and the test must then pass unchanged:
 
 - AUD-02 → `TestWarmFlight_Leader304ServedToUnconditionalFollower` — gated
   origin forces the park; asserts follower status/`fetches` count. Issue #848.
-- AUD-03 → `TestRangeMiss_StoresPartial206ServedToUnconditionalClients`. Issue #849.
 
 AUD-05 needs the `test/integration` multi-node harness (peer-put auth
 + gate re-check) — not written here because the fix direction (token vs
@@ -208,8 +213,10 @@ mandatory mTLS) is an operator decision (see §5).
    background replays.
 2. **Peer-plane authentication** (AUD-05): shared cluster token vs mandatory
    mTLS when `listen.cluster` is set — decide before fixing.
-3. **Range on miss** (AUD-03): strip-and-refetch-full (matches hit path) vs
-   separate range cache entries.
+3. **Range on miss** (AUD-03): resolved 2026-12-04. Neither option was
+   taken: stripping `Range` breaks the cache-tests partial-content case
+   that checks the origin received the header, so the partial is stored
+   and served only to a request repeating its `Range`.
 4. **Key canonicalization** (AUD-04): raw-target hashing changes every stored
    key (cache invalidation on upgrade) — needs a migration note and cluster
    same-version rollout.

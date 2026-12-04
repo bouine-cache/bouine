@@ -236,3 +236,35 @@ func TestParseRange_EndClampedToSize(t *testing.T) {
 	assert.Equal(t, int64(3), start)
 	assert.Equal(t, int64(9), end)
 }
+
+// TestHandler_RangeMiss_PartialNeverServedToUnconditionalClient pins
+// audit finding AUD-03 (issue #849): a Range request on a miss fetches a
+// partial response, which is stored only for requests repeating that
+// Range. A later unconditional request fetches the full representation.
+func TestHandler_RangeMiss_PartialNeverServedToUnconditionalClient(t *testing.T) {
+	t.Parallel()
+	upstream := func(ctx *fasthttp.RequestCtx) {
+		ctx.Response.Header.Set(header.CacheControl, "max-age=60")
+		if len(ctx.Request.Header.Peek(header.Range)) > 0 {
+			ctx.Response.Header.Set(header.ContentRange, "bytes 0-4/10")
+			ctx.SetStatusCode(fasthttp.StatusPartialContent)
+			_, _ = ctx.WriteString("01234")
+			return
+		}
+		ctx.SetStatusCode(fasthttp.StatusOK)
+		_, _ = ctx.WriteString("0123456789")
+	}
+	h := testHandler(t, upstream)
+
+	a := testCtxWithHeader("GET", "http://example.com/doc.bin", header.Range, "bytes=0-4")
+	h.ServeRequest(a)
+	require.Equal(t, fasthttp.StatusPartialContent, respCode(a))
+	require.Equal(t, "01234", respBody(a))
+
+	b := testCtx("GET", "http://example.com/doc.bin")
+	h.ServeRequest(b)
+	assert.Equal(t, fasthttp.StatusOK, respCode(b),
+		"unconditional client was served the stored 206 partial")
+	assert.Equal(t, "0123456789", respBody(b),
+		"unconditional client was served the stored partial body")
+}

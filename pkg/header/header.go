@@ -87,6 +87,10 @@ const (
 	// Range — RFC 9110 §14.2. Request a range of the representation.
 	Range = "Range"
 
+	// IfRange — RFC 9110 §13.1.5. Apply the Range only if the
+	// representation is unchanged.
+	IfRange = "If-Range"
+
 	// RetryAfter — RFC 9110 §10.2.3. Time to wait before retrying a
 	// request.
 	RetryAfter = "Retry-After"
@@ -244,6 +248,11 @@ const (
 	// path at storage time. Used by ban/purge predicates and the
 	// dashboard.
 	XBouinePath = "X-Bouine-Path"
+
+	// XBouineRange — stored on a cached 206 with the request Range that
+	// fetched it. The partial is served only to a request repeating that
+	// Range.
+	XBouineRange = "X-Bouine-Range"
 
 	// XBouineRoute — dashboard attribution key. The router sets the
 	// matched route's label under this name as a fasthttp UserValue

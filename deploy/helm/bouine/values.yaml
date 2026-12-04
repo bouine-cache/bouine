@@ -161,6 +161,9 @@ config:
   #     purge: true
   #     ban: true
   #     refresh: true
+  #     writes: false            # forward POST/PUT/DELETE invalidations to
+  #                              # CF; opt-in — pair with batch: under
+  #                              # write-heavy traffic
   #   async: true                 # default; omit to keep async behaviour
   #   timeout: 10s
 

@@ -200,6 +200,34 @@ func TestSSE_HintedPost_StreamsAndPurges(t *testing.T) {
 	require.Equal(t, "cached-representation", respBody(get))
 }
 
+// TestSSE_HintedPost_NotifiesInvalidatedURL pins that the SSE POST path
+// shares the CDN propagation hook with the buffered invalidating path.
+func TestSSE_HintedPost_NotifiesInvalidatedURL(t *testing.T) {
+	t.Parallel()
+
+	rec := &urlRecorder{}
+	origin := func(ctx *fasthttp.RequestCtx) {
+		ctx.Response.Header.Set(header.ContentType, "text/event-stream")
+		ctx.SetStatusCode(200)
+		_, _ = ctx.WriteString(sseEvents)
+	}
+	h := NewHandler(HandlerConfig{
+		Upstream:      origin,
+		FastClient:    &streamFastClient{handler: origin},
+		Store:         storage.NewHotStore(storage.HotConfig{MaxBytes: 4 << 20, NumShards: 2}),
+		OnInvalidated: rec.record,
+	})
+
+	post := testCtxWithBody("POST", "http://example.com/v1/chat", []byte(`{}`))
+	post.Request.Header.Set(header.Accept, "text/event-stream")
+	serveRequest(h, post)
+	require.Equal(t, 200, respCode(post))
+
+	urls := rec.snapshot()
+	require.Len(t, urls, 1)
+	require.Equal(t, "http://example.com/v1/chat", urls[0])
+}
+
 // TestSSE_HintedNonStreamResponse pins the fallback: a hinted request whose
 // origin answers with a finite non-stream response is still streamed
 // through (same body, unbuffered) and never stored.

@@ -1603,6 +1603,11 @@ type CloudflarePropagation struct {
 	Ban bool `yaml:"ban,omitempty" json:"ban,omitempty"`
 	// Refresh forwards POST /v1/refresh to CF PurgeSingleFile.
 	Refresh bool `yaml:"refresh,omitempty" json:"refresh,omitempty"`
+	// Writes forwards data-plane invalidations (POST/PUT/DELETE, RFC 9111
+	// §4.4) to CF PurgeSingleFile. Off by default: every authenticated
+	// write to the origin triggers one purge, so enable batching
+	// (cloudflare.batch) alongside it under write-heavy traffic.
+	Writes bool `yaml:"writes,omitempty" json:"writes,omitempty"`
 }
 
 // TracingConfig configures OTel trace export.

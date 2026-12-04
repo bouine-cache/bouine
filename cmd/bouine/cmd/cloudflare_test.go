@@ -706,8 +706,12 @@ func TestCFPropagator_CircuitBreaker_Disabled(t *testing.T) {
 func TestCFPropagator_DLQ_PassthroughEnqueuesOnFailure(t *testing.T) {
 	t.Parallel()
 	inv := &fakeInvalidator{err: errors.New("CF API down")}
+	// Sync mode: the failed item is enqueued inline, before Close
+	// retires the retry queue (which now drops late items), so the
+	// depth assertion does not depend on enqueue-after-close ordering.
 	cfg := config.CloudflareConfig{
 		Propagate: config.CloudflarePropagation{Purge: true},
+		Async:     boolPtr(false),
 		Retry: config.CloudflareRetryConfig{
 			Enabled:      true,
 			MaxQueueSize: 100,
@@ -727,8 +731,11 @@ func TestCFPropagator_DLQ_PassthroughEnqueuesOnFailure(t *testing.T) {
 func TestCFPropagator_DLQ_CompoundBanPerKind(t *testing.T) {
 	t.Parallel()
 	inv := &fakeInvalidator{err: errors.New("CF API down")}
+	// Sync mode: both per-kind enqueues happen inline, before Close
+	// retires the retry queue (which now drops late items).
 	cfg := config.CloudflareConfig{
 		Propagate: config.CloudflarePropagation{Ban: true},
+		Async:     boolPtr(false),
 		Retry: config.CloudflareRetryConfig{
 			Enabled:      true,
 			MaxQueueSize: 100,

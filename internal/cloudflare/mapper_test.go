@@ -49,7 +49,10 @@ func TestMapPathRegex_PlainPrefix(t *testing.T) {
 
 func TestMapPathRegex_Metacharacters(t *testing.T) {
 	t.Parallel()
-	cases := []string{"^/api/[a-z]+", "/api/(v1|v2)", "/api/.+x", "/api/.*/foo"}
+	// The unanchored ".*"-tailed form stays in this skip class: the
+	// ban engine matches it by search (it also bans "/x/api/y"), so a
+	// CF prefix purge would under-cover it silently.
+	cases := []string{"^/api/[a-z]+", "/api/(v1|v2)", "/api/.+x", "/api/.*/foo", "/api/.*"}
 	for _, tc := range cases {
 		r := cf.MapPathRegex(tc)
 		assert.True(t, r.Skipped)
@@ -61,10 +64,12 @@ func TestMapPathRegex_TrailingDotStar(t *testing.T) {
 	t.Parallel()
 	cases := []struct{ in, want string }{
 		{"^/api/v1/.*", "/api/v1/"},
-		{"/api/.*", "/api/"},
+		{"^/api/.*", "/api/"},
 		{"^/api/.*$", "/api/"},
-		{".*", "/"},
 		{"^.*", "/"},
+		{"^.*$", "/"},
+		{".*", "/"},
+		{".*$", "/"},
 	}
 	for _, tc := range cases {
 		r := cf.MapPathRegex(tc.in)
@@ -102,7 +107,7 @@ func TestMapHostRegex_Metacharacters(t *testing.T) {
 
 func TestMapPathRegex_SuffixAnchor(t *testing.T) {
 	t.Parallel()
-	cases := []string{"^/api/v1/$", "/exact$"}
+	cases := []string{"^/api/v1/$", "/exact$", "/api/.*$"}
 	for _, tc := range cases {
 		r := cf.MapPathRegex(tc)
 		assert.True(t, r.Skipped)

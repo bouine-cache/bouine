@@ -682,7 +682,7 @@ func (m *DataPlaneMetrics) initCFPurgeMetrics() {
 	m.CFDLQDropped = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Namespace: "bouine",
 		Name:      "cloudflare_dlq_dropped_total",
-		Help:      "Number of failed purge items dropped because the retry queue was full.",
+		Help:      "Number of failed purge items dropped: retry queue full, or enqueued after the queue closed during shutdown.",
 	}, []string{"kind"})
 	m.CFDLQRetried = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Namespace: "bouine",

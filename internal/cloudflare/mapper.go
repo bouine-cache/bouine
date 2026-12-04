@@ -84,26 +84,40 @@ func MapSurrogateKey(key string) MapResult {
 }
 
 // MapPathRegex attempts to map a bouine ban-by-path-regex to CF
-// PurgeByPrefixes. Succeeds only when the regex is a plain literal prefix
-// (optionally anchored with ^, optionally terminated by a redundant ".*"
-// that reads as "this prefix and everything below it"). Returns
-// Skipped=true for other patterns, since CF does not support regex-based
-// purging.
+// PurgeByPrefixes. Succeeds only when the regex is a plain literal
+// prefix, optionally anchored with ^ and optionally terminated by a
+// redundant ".*" that reads as "this prefix and everything below it"
+// (anchored form; an unanchored ".*" tail stays skipped, since the
+// ban engine's search semantics would leave a prefix purge
+// under-covering it). Returns Skipped=true for other patterns, since
+// CF does not support regex-based purging.
 func MapPathRegex(pattern string) MapResult {
 	if pattern == "" {
 		return MapResult{Skipped: true, SkipReason: "empty path regex"}
 	}
 
 	// Strip leading ^ anchor — CF prefixes are implied anchors.
+	anchored := strings.HasPrefix(pattern, "^")
 	literal := strings.TrimPrefix(pattern, "^")
 
 	// "P.*" (and the equivalent "P.*$") is the common spelling of a
-	// prefix ban; strip the tail so it maps to the CF prefix purge. A
-	// bare "$" stays an exact-match skip below.
+	// prefix ban; strip the tail so it maps to the CF prefix purge,
+	// but only for anchored patterns or a bare ".*". The ban engine
+	// matches unanchored regexes by search (regexp.MatchString), so an
+	// unanchored "/api/.*" also bans "/x/api/y" while a CF prefix
+	// purge of "/api/" would not; propagating it would silently
+	// under-purge, so unanchored tails stay in the loud skip paths
+	// below. A bare ".*" (stripped to "") matches every path in both
+	// engines and maps to the zone-wide prefix "/". A bare "$" stays
+	// an exact-match skip below.
 	if strings.HasSuffix(literal, ".*$") {
-		literal = strings.TrimSuffix(literal, ".*$")
-	} else {
-		literal = strings.TrimSuffix(literal, ".*")
+		if stripped := strings.TrimSuffix(literal, ".*$"); anchored || stripped == "" {
+			literal = stripped
+		}
+	} else if strings.HasSuffix(literal, ".*") {
+		if stripped := strings.TrimSuffix(literal, ".*"); anchored || stripped == "" {
+			literal = stripped
+		}
 	}
 
 	// Check the trailing $ anchor before the metacharacter rejection

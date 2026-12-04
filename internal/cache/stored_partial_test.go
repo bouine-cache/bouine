@@ -2,6 +2,9 @@ package cache
 
 import (
 	"context"
+	"errors"
+	"runtime"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -409,4 +412,221 @@ func TestWarmFlight_PartialNotHandedToFollower(t *testing.T) {
 	assert.Equal(t, fasthttp.StatusOK, respCode(ctx), "an unconditional follower never receives the leader's 206")
 	assert.Equal(t, fullRepresentation, respBody(ctx))
 	assert.GreaterOrEqual(t, fetches.Load(), int64(2), "the follower fetched its own response")
+}
+
+// TestHandler_StoredPartialNotServedThroughVaryResolver pins the variant
+// miss: a 206 stored as a Vary variant makes the primary-key resolver a
+// partial too, and a request selecting another variant must never be
+// served its bytes, even when the origin's 304 validates the resolver.
+func TestHandler_StoredPartialNotServedThroughVaryResolver(t *testing.T) {
+	t.Parallel()
+
+	origin := func(ctx *fasthttp.RequestCtx) {
+		ctx.Response.Header.Set(header.CacheControl, "max-age=60")
+		ctx.Response.Header.Set(header.Vary, "X-Lang")
+		ctx.Response.Header.Set(header.ETag, `"v1"`)
+		switch {
+		case ctx.Request.Header.Peek(header.IfNoneMatch) != nil:
+			ctx.SetStatusCode(fasthttp.StatusNotModified)
+		case ctx.Request.Header.Peek(header.Range) != nil:
+			ctx.Response.Header.Set(header.ContentRange, "bytes 0-4/10")
+			ctx.SetStatusCode(fasthttp.StatusPartialContent)
+			_, _ = ctx.WriteString("01234")
+		default:
+			ctx.SetStatusCode(fasthttp.StatusOK)
+			_, _ = ctx.WriteString(fullRepresentation)
+		}
+	}
+	h := testHandler(t, origin)
+	url := "http://example.com/vary.bin"
+
+	first := testCtxWithHeader(fasthttp.MethodGet, url, header.Range, "bytes=0-4")
+	first.Request.Header.Set("X-Lang", "en")
+	h.ServeRequest(first)
+	require.Equal(t, fasthttp.StatusPartialContent, respCode(first))
+
+	other := testCtx(fasthttp.MethodGet, url)
+	other.Request.Header.Set("X-Lang", "fr")
+	h.ServeRequest(other)
+
+	assert.Equal(t, fasthttp.StatusOK, respCode(other),
+		"a request selecting another variant was served the stored partial")
+	assert.Equal(t, fullRepresentation, respBody(other))
+	assert.Empty(t, respHeader(other, header.ContentRange))
+}
+
+// joinedFlight reports whether a goroutine running the test called
+// marker is waiting on another caller's origin flight.
+func joinedFlight(marker string) bool {
+	for size := 64 << 10; ; size *= 2 {
+		buf := make([]byte, size)
+		n := runtime.Stack(buf, true)
+		if n == size {
+			continue
+		}
+		for _, stack := range strings.Split(string(buf[:n]), "\n\n") {
+			waiting := strings.Contains(stack, "sync.(*WaitGroup).Wait(")
+			if waiting && strings.Contains(stack, "singleflight.") && strings.Contains(stack, marker) {
+				return true
+			}
+		}
+		return false
+	}
+}
+
+// servePartialFlight runs a Range request and follower's request for url
+// on one origin flight: the leader's fetch is held until the follower is
+// waiting on it. prime stores the object the flight runs against.
+func servePartialFlight(t *testing.T, url string, origin fasthttp.RequestHandler,
+	prime func(*Handler), follower func(*Handler) *fasthttp.RequestCtx) (leader, second *fasthttp.RequestCtx) {
+	t.Helper()
+
+	h := testHandler(t, origin)
+	prime(h)
+
+	var fetches atomic.Int64
+	release := make(chan struct{})
+	h.fastClient = &testFastClient{handler: func(ctx *fasthttp.RequestCtx) {
+		if fetches.Add(1) == 1 {
+			select {
+			case <-release:
+			case <-time.After(5 * time.Second):
+			}
+		}
+		origin(ctx)
+	}}
+
+	leaderDone := make(chan struct{})
+	go func() {
+		defer close(leaderDone)
+		leader = testCtxWithHeader(fasthttp.MethodGet, url, header.Range, "bytes=0-4")
+		h.ServeRequest(leader)
+	}()
+	poll.Eventually(t, 5*time.Second, 5*time.Millisecond, func() bool { return fetches.Load() == 1 })
+
+	followerDone := make(chan struct{})
+	go func() {
+		defer close(followerDone)
+		second = follower(h)
+	}()
+	poll.Eventually(t, 5*time.Second, 5*time.Millisecond, func() bool { return joinedFlight(t.Name()) })
+
+	close(release)
+	<-leaderDone
+	<-followerDone
+	return leader, second
+}
+
+// TestStaleFlight_PartialNotHandedToFollower pins the collapsed stale
+// fallback flight: an unconditional follower of a Range request's fetch
+// fetches its own response instead of receiving the leader's 206.
+func TestStaleFlight_PartialNotHandedToFollower(t *testing.T) {
+	t.Parallel()
+
+	origin := func(ctx *fasthttp.RequestCtx) {
+		ctx.Response.Header.Set(header.CacheControl, "max-age=60")
+		if ctx.Request.Header.Peek(header.Range) != nil {
+			ctx.Response.Header.Set(header.ContentRange, "bytes 0-4/10")
+			ctx.SetStatusCode(fasthttp.StatusPartialContent)
+			_, _ = ctx.WriteString("01234")
+			return
+		}
+		ctx.SetStatusCode(fasthttp.StatusOK)
+		_, _ = ctx.WriteString(fullRepresentation)
+	}
+	url := "http://example.com/stale-flight.bin"
+	key := BuildKey(requestInfoFromURL(fasthttp.MethodGet, url), nil)
+
+	// Defined here so the parked goroutine's stack names this test.
+	unconditional := func(h *Handler) *fasthttp.RequestCtx {
+		ctx := testCtx(fasthttp.MethodGet, url)
+		h.ServeRequest(ctx)
+		return ctx
+	}
+
+	leader, follower := servePartialFlight(t, url, origin, func(h *Handler) {
+		h.ServeRequest(testCtx(fasthttp.MethodGet, url))
+		makeStale(t, h, key)
+	}, unconditional)
+
+	assert.Equal(t, fasthttp.StatusPartialContent, respCode(leader))
+	assert.Equal(t, "01234", respBody(leader))
+	assert.Equal(t, fasthttp.StatusOK, respCode(follower),
+		"an unconditional follower never receives the leader's 206")
+	assert.Equal(t, fullRepresentation, respBody(follower))
+}
+
+// TestRevalidateFlight_PartialNotHandedToFollower pins the collapsed
+// revalidation flight, where the origin applies the leader's Range once
+// its condition is met (RFC 9110 §13.1.2): the unconditional follower
+// revalidates on its own and keeps the full representation.
+func TestRevalidateFlight_PartialNotHandedToFollower(t *testing.T) {
+	t.Parallel()
+
+	origin := func(ctx *fasthttp.RequestCtx) {
+		ctx.Response.Header.Set(header.CacheControl, "max-age=60")
+		ctx.Response.Header.Set(header.ETag, `"v1"`)
+		switch {
+		case ctx.Request.Header.Peek(header.Range) != nil:
+			ctx.Response.Header.Set(header.ContentRange, "bytes 0-4/10")
+			ctx.SetStatusCode(fasthttp.StatusPartialContent)
+			_, _ = ctx.WriteString("01234")
+		case ctx.Request.Header.Peek(header.IfNoneMatch) != nil:
+			ctx.SetStatusCode(fasthttp.StatusNotModified)
+		default:
+			ctx.SetStatusCode(fasthttp.StatusOK)
+			_, _ = ctx.WriteString(fullRepresentation)
+		}
+	}
+	url := "http://example.com/revalidate-flight.bin"
+	key := BuildKey(requestInfoFromURL(fasthttp.MethodGet, url), nil)
+
+	// Defined here so the parked goroutine's stack names this test.
+	unconditional := func(h *Handler) *fasthttp.RequestCtx {
+		ctx := testCtx(fasthttp.MethodGet, url)
+		h.ServeRequest(ctx)
+		return ctx
+	}
+
+	leader, follower := servePartialFlight(t, url, origin, func(h *Handler) {
+		h.ServeRequest(testCtx(fasthttp.MethodGet, url))
+		makeStale(t, h, key)
+	}, unconditional)
+
+	assert.Equal(t, fasthttp.StatusPartialContent, respCode(leader))
+	assert.Equal(t, "01234", respBody(leader))
+	assert.Equal(t, fasthttp.StatusOK, respCode(follower),
+		"an unconditional follower never receives the leader's 206")
+	assert.Equal(t, fullRepresentation, respBody(follower))
+}
+
+// TestFlightUnshareable pins the flight-sharing rule on its own: a
+// response carrying client state or a partial is withheld from every
+// other caller, a failed flight is not.
+func TestFlightUnshareable(t *testing.T) {
+	t.Parallel()
+
+	var cookied fasthttp.Response
+	cookied.Header.Set(header.SetCookie, "sid=a")
+	tests := []struct {
+		name string
+		res  fetchResult
+		want bool
+	}{
+		{name: "ordinary response", res: fetchResult{StatusCode: fasthttp.StatusOK}},
+		{name: "failed flight", res: fetchResult{StatusCode: fasthttp.StatusPartialContent, Err: errors.New("origin down")}},
+		{name: "partial", res: fetchResult{StatusCode: fasthttp.StatusPartialContent}, want: true},
+		{
+			name: "client state",
+			res:  fetchResult{StatusCode: fasthttp.StatusOK, Header: fromFastHTTPHeader(&cookied.Header)},
+			want: true,
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			assert.Equal(t, tc.want, flightUnshareable(tc.res))
+		})
+	}
 }

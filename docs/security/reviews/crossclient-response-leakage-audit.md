@@ -189,7 +189,9 @@ All four were written as failing tests against `main` (run 2026-10-27,
   `internal/cache/stored_partial_test.go` —
   `TestHandler_RangeMiss_PartialNeverServedToUnconditionalClient` (the
   poisoning scenario), identical-`Range` reuse, stale and stayin-alive
-  fallbacks, fast-path and peer gates, and the in-flight hand-off. Issue #849.
+  fallbacks, the fast-path and peer gates, the Vary resolver path, and
+  the in-flight hand-off on fill, revalidation and byte-handoff flights.
+  Issue #849.
 
 **Proven but not yet fixed — quarantined behind `t.Skip` with issue
 references** (`internal/cache/crossclient_poison_regression_test.go`),

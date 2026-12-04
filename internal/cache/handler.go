@@ -2377,14 +2377,20 @@ func (h *Handler) serveResolver304(ctx *fasthttp.RequestCtx, resolver *api.Objec
 	// warm-evicted), the 304 proves nothing servable for a bodyless
 	// resolver — the validators were an optimization, never a
 	// requirement; fall through to the ordinary unconditional fill.
-	body, bodySize := resolver.Body, resolver.BodySize
+	stored := resolver
 	if resolver.PairedKey != (api.Key{}) {
 		mirror, _, mErr := h.store.Get(ctx, resolver.PairedKey)
 		if mErr != nil || mirror == nil {
 			return false
 		}
-		body, bodySize = mirror.Body, mirror.BodySize
+		stored = mirror
 	}
+	// A stored partial answers only the request that repeats its Range,
+	// and that request selects its own variant instead of missing on it.
+	if isStoredPartial(stored) {
+		return false
+	}
+	body, bodySize := stored.Body, stored.BodySize
 	refreshed := h.refreshFrom304(resolver, res, ri, now)
 	refreshed.Body = body
 	refreshed.BodySize = bodySize
@@ -2809,10 +2815,11 @@ func (h *Handler) collapsedFetch(ctx *fasthttp.RequestCtx, lookupKey, primaryKey
 		return res, nil
 	})
 	res := v.(fetchResult)
-	if shared && res.Err == nil && carriesClientState(res.Header) {
+	if shared && flightUnshareable(res) {
 		// ADR-0067: the flight's response carries client-state headers
 		// (Set-Cookie / Set-Login) minted for whichever caller fetched
-		// it — they must not be served to any other caller. x/sync
+		// it — they must not be served to any other caller, as must a 206
+		// that holds only the bytes of the fetching request's Range. x/sync
 		// cannot distinguish the leader from a follower (both see
 		// shared=true when the value was handed to others), so every
 		// shared caller fetches its own; a solo caller (shared=false)
@@ -2892,10 +2899,10 @@ func (h *Handler) collapsedRevalidateBg(ctx context.Context, req *fasthttp.Reque
 		return res, nil
 	})
 	res := v.(fetchResult)
-	if shared && res.Err == nil && res.StatusCode != fasthttp.StatusNotModified && carriesClientState(res.Header) {
+	if shared && res.StatusCode != fasthttp.StatusNotModified && flightUnshareable(res) {
 		// ADR-0067: a full 200 revalidation response carrying client
-		// state (Set-Cookie / Set-Login) is per-caller; every shared
-		// caller re-issues its own conditional fetch. A 304 never leaks
+		// state (Set-Cookie / Set-Login) is per-caller, as is a 206: every
+		// shared caller re-issues its own conditional fetch. A 304 never leaks
 		// client state: MergeHeaders304 excludes it from the merged
 		// stored object, and the follower's client response is served
 		// from that object.
@@ -2903,6 +2910,15 @@ func (h *Handler) collapsedRevalidateBg(ctx context.Context, req *fasthttp.Reque
 	}
 	res.Header = res.Header.ownedClone()
 	return res
+}
+
+// flightUnshareable reports whether a shared flight's response may be
+// served only to the request that fetched it: it carries client state
+// (ADR-0067), or it is a 206 holding just the bytes of that request's
+// Range.
+func flightUnshareable(res fetchResult) bool {
+	return res.Err == nil && (carriesClientState(res.Header) ||
+		res.StatusCode == fasthttp.StatusPartialContent)
 }
 
 func (h *Handler) doFetchBg(ctx context.Context, req *fasthttp.Request) (res fetchResult) {

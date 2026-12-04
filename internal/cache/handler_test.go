@@ -542,8 +542,9 @@ func TestHandler_NoStoreNotCached(t *testing.T) {
 func TestHandler_PostInvalidatesAndStores(t *testing.T) {
 	t.Parallel()
 	// RFC 9111 §4.4: POST invalidates cached GET response.
-	// RFC 9111 §4.3.1: cacheable POST response stored under GET key
-	// when Content-Location matches the request URI.
+	// RFC 7231 §9.3.3: the POST response is stored under the GET key
+	// when it carries explicit freshness and Content-Location names the
+	// request URI.
 	h := testHandler(t, func(ctx *fasthttp.RequestCtx) {
 		ctx.Response.Header.Set(header.CacheControl, "max-age=60")
 		ctx.Response.Header.Set(header.ETag, `"v1"`)

@@ -243,6 +243,15 @@ func (p *parsedResponse) isCacheable(neg *StatusTTL) bool {
 	return neg.Cacheable(p.status)
 }
 
+// explicitlyFresh reports an Expires or max-age/s-maxage lifetime.
+func (p *parsedResponse) explicitlyFresh() bool {
+	if p.respCC.MaxAgeSet || p.respCC.SMaxAgeSet {
+		return true
+	}
+	exp := p.respHeader.Get(header.Expires)
+	return exp != "" && !parseHTTPDate(exp).IsZero()
+}
+
 // isCacheableWithDefault extends isCacheable with the
 // operator-configured default-TTL fallback, using pre-parsed directives.
 func (p *parsedResponse) isCacheableWithDefault(neg *StatusTTL, defaultTTL time.Duration) bool {

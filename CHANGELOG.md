@@ -31,6 +31,14 @@ the curated, human-readable summary.
   queue closes during shutdown are now dropped and counted in
   `bouine_cloudflare_dlq_dropped_total` instead of parking as
   pending depth the dead worker would never drain.
+- A response to a `POST`, `PUT` or any other non-GET request is no longer
+  stored under the URL's GET cache key merely because it carries a
+  `Content-Location` header. Any client could POST to a URL and have the
+  status and body it received served to every later visitor of that URL,
+  even when the origin marked the response `no-store` or `private`. The
+  response now has to satisfy RFC 7231 §9.3.3 before it is stored: a
+  `200` to a `POST`, cacheable by its own directives, with explicit
+  freshness, whose `Content-Location` names the request URL.
 
 ### Added
 

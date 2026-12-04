@@ -4277,18 +4277,13 @@ func (h *Handler) purgeAndBroadcast(ctx *fasthttp.RequestCtx, key api.Key) {
 	}
 }
 
-// maybeStorePostResponseFast stores a successful POST response under
-// the GET key when it has explicit freshness and a matching
-// Content-Location (RFC 7234 §3; dropped by RFC 9111, kept by design).
+// maybeStorePostResponseFast stores a POST response under the GET key
+// when RFC 7231 §9.3.3 lets a later GET reuse it. RFC 9111 dropped the
+// rule; bouine keeps it.
 func (h *Handler) maybeStorePostResponseFast(ctx *fasthttp.RequestCtx, getRI RequestInfo, key api.Key, resp *fasthttp.Response) {
 	// A cache-disabled route (ADR-0074) never stores, not even the
-	// RFC 7234 §3 POST-response exception that rides the invalidating path.
+	// RFC 7231 §9.3.3 POST-response exception that rides the invalidating path.
 	if h.disabled {
-		return
-	}
-	// A 304 is never storable (RFC 9110 §15.4.5) — see IsCacheable's
-	// guard; it carries no body and satisfies no subsequent request.
-	if resp.StatusCode() == fasthttp.StatusNotModified {
 		return
 	}
 	// Responses with client-state headers (Set-Cookie, Set-Login) are
@@ -4296,13 +4291,12 @@ func (h *Handler) maybeStorePostResponseFast(ctx *fasthttp.RequestCtx, getRI Req
 	if clientStateInFastHTTP(&resp.Header) {
 		return
 	}
-	loc := string(resp.Header.Peek(header.ContentLocation)) // RFC 7234 §3
-	if loc == "" {
+	hdr, ok := h.reusablePostResponse(ctx, getRI, key, resp)
+	if !ok {
 		return
 	}
 	body := make([]byte, len(resp.Body()))
 	copy(body, resp.Body())
-	hdr := header.FromFastHTTPFetched(&resp.Header)
 	res := fetchResult{
 		StatusCode: resp.StatusCode(),
 		Header:     fromHeaderMap(hdr),
@@ -4311,10 +4305,27 @@ func (h *Handler) maybeStorePostResponseFast(ctx *fasthttp.RequestCtx, getRI Req
 	}
 	now := time.Now()
 	obj := h.buildObject(key, getRI, res, hdr, nil, now)
-	if obj == nil {
-		return
-	}
 	h.storeObject(ctx, key, obj, getRI, false, 0, res.bodyOwned)
+}
+
+// reusablePostResponse returns the response's headers when a POST
+// response may be stored under the GET key (RFC 7231 §9.3.3): a 200
+// that passes the store gates, carries explicit freshness, and names
+// the request URI in Content-Location.
+func (h *Handler) reusablePostResponse(ctx *fasthttp.RequestCtx, getRI RequestInfo, key api.Key, resp *fasthttp.Response) (header.Map, bool) {
+	if string(ctx.Method()) != fasthttp.MethodPost || resp.StatusCode() != fasthttp.StatusOK {
+		return header.Map{}, false
+	}
+	loc := string(resp.Header.Peek(header.ContentLocation))
+	if loc == "" {
+		return header.Map{}, false
+	}
+	if locKey, _ := h.buildLocationKey(ctx, loc); locKey != key {
+		return header.Map{}, false
+	}
+	resMap := header.FromFastHTTPFetched(&resp.Header)
+	parsed := newParsedResponse(resp.StatusCode(), getRI.Header, resMap)
+	return resMap, parsed.isCacheable(h.fp.neg) && parsed.explicitlyFresh()
 }
 
 func (h *Handler) buildLocationKey(ctx *fasthttp.RequestCtx, loc string) (api.Key, string) {

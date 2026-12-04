@@ -174,6 +174,71 @@ func TestCFPropagator_PropagateForBan_CompoundOverPurge(t *testing.T) {
 	require.Equal(t, 1, hosts, "compound ban should purge by host (over-purge)")
 }
 
+func TestCFPropagator_PropagateForBan_CompoundPartial_HostUnmappable(t *testing.T) {
+	t.Parallel()
+	inv := &fakeInvalidator{}
+	cfg := config.CloudflareConfig{Propagate: config.CloudflarePropagation{Ban: true}}
+	p := buildCFPropagator(inv, cfg, testMetrics(), slog.Default(), context.Background())
+
+	p.PropagateForBan(context.Background(), api.BanExpr{
+		HostRegex: `.*\.example\.com`,
+		PathRegex: "^/api/",
+	})
+	_ = p.Close(context.Background())
+
+	// The mappable path side must still propagate; only the host side is skipped.
+	_, _, prefixes, hosts := inv.counts()
+	require.Equal(t, 1, prefixes, "mappable path side of a compound ban should propagate")
+	require.Equal(t, 0, hosts, "unmappable host side should not reach CF")
+}
+
+func TestCFPropagator_PropagateForBan_CompoundPartial_PathUnmappable(t *testing.T) {
+	t.Parallel()
+	inv := &fakeInvalidator{}
+	cfg := config.CloudflareConfig{Propagate: config.CloudflarePropagation{Ban: true}}
+	p := buildCFPropagator(inv, cfg, testMetrics(), slog.Default(), context.Background())
+
+	p.PropagateForBan(context.Background(), api.BanExpr{
+		HostRegex: "example.com",
+		PathRegex: "/api/(v1|v2)",
+	})
+	_ = p.Close(context.Background())
+
+	_, _, prefixes, hosts := inv.counts()
+	require.Equal(t, 0, prefixes, "unmappable path side should not reach CF")
+	require.Equal(t, 1, hosts, "mappable host side of a compound ban should propagate")
+}
+
+func TestCFPropagator_PropagateForBan_CompoundBothUnmappable(t *testing.T) {
+	t.Parallel()
+	inv := &fakeInvalidator{}
+	cfg := config.CloudflareConfig{Propagate: config.CloudflarePropagation{Ban: true}}
+	p := buildCFPropagator(inv, cfg, testMetrics(), slog.Default(), context.Background())
+
+	p.PropagateForBan(context.Background(), api.BanExpr{
+		HostRegex: `.*\.example\.com`,
+		PathRegex: "/api/(v1|v2)",
+	})
+	_ = p.Close(context.Background())
+
+	_, _, prefixes, hosts := inv.counts()
+	require.Equal(t, 0, prefixes)
+	require.Equal(t, 0, hosts)
+}
+
+func TestCFPropagator_PropagateForBan_TrailingDotStar(t *testing.T) {
+	t.Parallel()
+	inv := &fakeInvalidator{}
+	cfg := config.CloudflareConfig{Propagate: config.CloudflarePropagation{Ban: true}}
+	p := buildCFPropagator(inv, cfg, testMetrics(), slog.Default(), context.Background())
+
+	p.PropagateForBan(context.Background(), api.BanExpr{PathRegex: "^/api/v1/.*"})
+	_ = p.Close(context.Background())
+
+	_, _, prefixes, _ := inv.counts()
+	require.Equal(t, 1, prefixes, "a trailing .* path ban should map to a CF prefix purge")
+}
+
 func TestCFPropagator_PropagateForRefresh(t *testing.T) {
 	t.Parallel()
 	inv := &fakeInvalidator{}
@@ -427,6 +492,30 @@ func TestCFPropagator_BatchedCompoundBan_OverPurge(t *testing.T) {
 	require.Equal(t, 1, hosts, "compound ban should purge by host")
 }
 
+func TestCFPropagator_BatchedCompoundBan_PartialOverPurge(t *testing.T) {
+	t.Parallel()
+	inv := &fakeInvalidator{}
+	cfg := config.CloudflareConfig{
+		Propagate: config.CloudflarePropagation{Ban: true},
+		Batch: config.CloudflareBatchConfig{
+			MaxBatchSize: 10,
+			MaxWait:      50 * time.Millisecond,
+		},
+	}
+	p := buildCFPropagator(inv, cfg, testMetrics(), slog.Default(), context.Background())
+
+	p.PropagateForBan(context.Background(), api.BanExpr{
+		HostRegex: `.*\.example\.com`,
+		PathRegex: "^/api/",
+	})
+
+	_ = p.Close(context.Background())
+
+	_, _, prefixes, hosts := inv.counts()
+	require.Equal(t, 1, prefixes, "mappable path side should reach the batch")
+	require.Equal(t, 0, hosts, "unmappable host side should not reach the batch")
+}
+
 func TestCFPropagator_BatchedDisabled_Passthrough(t *testing.T) {
 	t.Parallel()
 	inv := &fakeInvalidator{}
@@ -633,6 +722,32 @@ func TestCFPropagator_DLQ_PassthroughEnqueuesOnFailure(t *testing.T) {
 	_ = p.Close(context.Background())
 
 	require.Equal(t, 1, p.retryQueue.Len(), "failed item should be enqueued to DLQ")
+}
+
+func TestCFPropagator_DLQ_CompoundBanPerKind(t *testing.T) {
+	t.Parallel()
+	inv := &fakeInvalidator{err: errors.New("CF API down")}
+	cfg := config.CloudflareConfig{
+		Propagate: config.CloudflarePropagation{Ban: true},
+		Retry: config.CloudflareRetryConfig{
+			Enabled:      true,
+			MaxQueueSize: 100,
+			MaxRetries:   1,
+			BaseDelay:    50 * time.Millisecond,
+			MaxDelay:     200 * time.Millisecond,
+		},
+	}
+	p := buildCFPropagator(inv, cfg, testMetrics(), slog.Default(), context.Background())
+
+	p.PropagateForBan(context.Background(), api.BanExpr{
+		HostRegex: "example.com",
+		PathRegex: "^/api/",
+	})
+	_ = p.Close(context.Background())
+
+	// Both sides of the compound ban must land in the DLQ, each under its
+	// own kind, so a retry re-sends both.
+	require.Equal(t, 2, p.retryQueue.Len(), "failed compound ban should enqueue prefix and host items")
 }
 
 func TestCFPropagator_DLQ_BatchedEnqueuesOnFailure(t *testing.T) {

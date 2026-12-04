@@ -49,11 +49,29 @@ func TestMapPathRegex_PlainPrefix(t *testing.T) {
 
 func TestMapPathRegex_Metacharacters(t *testing.T) {
 	t.Parallel()
-	cases := []string{"^/api/[a-z]+", "^/api/.*", "/api/(v1|v2)"}
+	cases := []string{"^/api/[a-z]+", "/api/(v1|v2)", "/api/.+x", "/api/.*/foo"}
 	for _, tc := range cases {
 		r := cf.MapPathRegex(tc)
 		assert.True(t, r.Skipped)
 		assert.Contains(t, r.SkipReason, "metacharacters")
+	}
+}
+
+func TestMapPathRegex_TrailingDotStar(t *testing.T) {
+	t.Parallel()
+	cases := []struct{ in, want string }{
+		{"^/api/v1/.*", "/api/v1/"},
+		{"/api/.*", "/api/"},
+		{"^/api/.*$", "/api/"},
+		{".*", "/"},
+		{"^.*", "/"},
+	}
+	for _, tc := range cases {
+		r := cf.MapPathRegex(tc.in)
+		assert.False(t, r.Skipped, tc.in)
+		if len(r.Prefixes) == 0 || r.Prefixes[0] != tc.want {
+			t.Errorf("%q: want prefix %q, got %v", tc.in, tc.want, r.Prefixes)
+		}
 	}
 }
 
@@ -137,4 +155,21 @@ func TestMergeResults(t *testing.T) {
 		t.Fatalf("merge failed: %+v", m)
 	}
 	require.False(t, m.Skipped)
+}
+
+func TestMergeResults_PartialSkip(t *testing.T) {
+	t.Parallel()
+	path := cf.MapPathRegex("^/api/")
+	host := cf.MapHostRegex(".*\\.example\\.com")
+	m := cf.MergeResults(path, host)
+	require.True(t, m.Skipped, "the unmappable side must be reported")
+	require.False(t, m.Empty(), "the mappable side must survive the merge")
+	require.Len(t, m.Prefixes, 1)
+}
+
+func TestMapResult_Empty(t *testing.T) {
+	t.Parallel()
+	assert.True(t, cf.MapResult{}.Empty())
+	assert.False(t, cf.MapResult{Tags: []string{"a"}}.Empty())
+	assert.True(t, cf.MapResult{Skipped: true}.Empty())
 }

@@ -60,6 +60,13 @@ type MapResult struct {
 	Skipped bool
 }
 
+// Empty reports whether the result carries no CF operation at all. A
+// Skipped result can still be non-empty: the mappable part of a compound
+// ban survives the merge and should still be propagated.
+func (r MapResult) Empty() bool {
+	return len(r.URLs) == 0 && len(r.Tags) == 0 && len(r.Prefixes) == 0 && len(r.Hosts) == 0
+}
+
 // MapURL maps a bouine purge-by-URL to CF PurgeSingleFile.
 func MapURL(url string) MapResult {
 	if url == "" {
@@ -78,8 +85,10 @@ func MapSurrogateKey(key string) MapResult {
 
 // MapPathRegex attempts to map a bouine ban-by-path-regex to CF
 // PurgeByPrefixes. Succeeds only when the regex is a plain literal prefix
-// (optionally anchored with ^). Returns Skipped=true for patterns that
-// contain metacharacters, since CF does not support regex-based purging.
+// (optionally anchored with ^, optionally terminated by a redundant ".*"
+// that reads as "this prefix and everything below it"). Returns
+// Skipped=true for other patterns, since CF does not support regex-based
+// purging.
 func MapPathRegex(pattern string) MapResult {
 	if pattern == "" {
 		return MapResult{Skipped: true, SkipReason: "empty path regex"}
@@ -87,6 +96,15 @@ func MapPathRegex(pattern string) MapResult {
 
 	// Strip leading ^ anchor — CF prefixes are implied anchors.
 	literal := strings.TrimPrefix(pattern, "^")
+
+	// "P.*" (and the equivalent "P.*$") is the common spelling of a
+	// prefix ban; strip the tail so it maps to the CF prefix purge. A
+	// bare "$" stays an exact-match skip below.
+	if strings.HasSuffix(literal, ".*$") {
+		literal = strings.TrimSuffix(literal, ".*$")
+	} else {
+		literal = strings.TrimSuffix(literal, ".*")
+	}
 
 	// Check the trailing $ anchor before the metacharacter rejection
 	// below ($ is itself a metacharacter) so we can report a more

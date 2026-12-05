@@ -162,7 +162,11 @@ func (a *Aggregator) resolveResult(r fetchResult) (observability.MetricsSummary,
 }
 
 func (a *Aggregator) fetchPeer(ctx context.Context, peer api.PeerInfo) (observability.MetricsSummary, error) {
-	ctx, cancel := context.WithTimeout(ctx, a.timeout)
+	// The deadline is parented on a context detached from the caller's
+	// request: the admin server reuses the request object for its next
+	// request once the handler returns, and a deadline timer still
+	// parented on it reads it again when it fires.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), a.timeout)
 	defer cancel()
 
 	url := fmt.Sprintf("http://%s/v1/peer/metrics", peer.AdminAddr)

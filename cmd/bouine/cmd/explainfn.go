@@ -90,7 +90,11 @@ func explainOwnerTargeted(ctx context.Context, rawURL string, rs *runState) admi
 		res.PeerError = "ring empty, owner unknown"
 		return res
 	}
-	pctx, cancel := context.WithTimeout(ctx, cluster.PeerFetchTimeout)
+	// The deadline is parented on a context detached from the request:
+	// the admin server reuses the request object for its next request
+	// once this handler returns, and a deadline timer still parented on
+	// it reads it again when it fires.
+	pctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cluster.PeerFetchTimeout)
 	defer cancel()
 	body, err := rs.peerFetcher.QueryExplain(pctx, owner, rawURL)
 	if err != nil {

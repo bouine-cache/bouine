@@ -8,6 +8,9 @@ import { Rate } from 'k6/metrics';
 const hitRate = new Rate('hit_rate');
 const cacheServedRate = new Rate('cache_served_rate');
 const base = __ENV.BASE_URL || 'http://bouine:8080';
+// DURATION overrides the 300 s of the nightly §3.6 run. The PGO capture
+// passes 90 s; §5.6.a and §5.6.b pass 90 s and 120 s.
+const duration = __ENV.DURATION || '300s';
 const PATHS = [
   ...Array(60).fill('/hit'),
   ...Array(15).fill('/miss'),
@@ -19,7 +22,7 @@ const PATHS = [
 ];
 export const options = {
   scenarios: { mixed: { executor:'constant-arrival-rate', rate:10000, timeUnit:'1s',
-    duration:'300s', preAllocatedVUs:3000, maxVUs:15000 } },
+    duration:duration, preAllocatedVUs:3000, maxVUs:15000 } },
   thresholds: { http_req_failed: ['rate<0.03'] },
 };
 export default function() {

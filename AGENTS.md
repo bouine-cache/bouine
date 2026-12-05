@@ -274,8 +274,10 @@ internal/observability, internal/config.
 - **Integration**: `test/integration` boots a 3-node bouine cluster + an
   origin in-process. Scenarios listed in `docs/architecture.md §12`.
 - **Chaos**: kill a peer, drop packets, slow the disk. Lives under
-  `test/chaos`. TODO: settle the run cadence — CI currently runs it on
-  every PR (`ci.yml`), the original intent was nightly-only.
+  `test/chaos`. Runs nightly only (`nightly.yml` integration job); `ci.yml`
+  runs the integration suite on pushes without chaos — settled 2026-12-05,
+  matching the original intent (nightly already runs the same scenarios
+  against main).
 - **Benchmarks**: `bench/` runs on a pinned self-hosted runner with CPU
   affinity. `benchstat` compares HEAD vs `main`, N ≥ 10. Benchmark
   naming convention:
@@ -283,7 +285,10 @@ internal/observability, internal/config.
     and enforced by `make bench-gate`. Every `BenchmarkGate_*` must have
     an entry in the `BUDGETS` map in `bench/run.sh`; the gate fails if a
     benchmark runs without a budget (drift) or a budget exists without a
-    benchmark (stale).
+    benchmark (stale). CI runs the gate as two parallel shard jobs
+    (`bench/run.sh gate cache|platform`) whose outputs `bench/run.sh
+    check` merges and fully re-checks; `make bench-gate` remains the
+    unsharded full gate for local runs.
   - `BenchmarkSingle_*` — single-shot, not time-driven. Must skip itself
     under time-driven benchtime (skip on second `b.Loop()` iteration).
     Run manually with `-benchtime=1x -count=10`. Never appears in
@@ -456,7 +461,7 @@ make hooks           # install prek hooks (required before committing; see §14.
 4. `conformance` (`cache-tests`), publish score.
 5. `bench-gate` on self-hosted runner, `benchstat` diff vs the committed
    baseline (`bench/run.sh`).
-6. `integration` (3-node cluster) + `chaos`.
+6. `integration` (3-node cluster) on pushes; `chaos` runs nightly.
 7. `release` (tagged refs only): SBOM (`syft`), provenance, signed
    container image (`cosign`).
 
@@ -594,7 +599,8 @@ For every task an agent starts, execute this loop. No shortcuts.
    | Config schema | `config.Validate` updated, new field documented |
    | Docs only | none |
 
-   `make integration` and `make chaos` run in CI on every PR. `make
+   `make integration` runs in CI on every push; `make chaos` runs
+   nightly (`nightly.yml`). `make
    bench-all` is for deep analysis, not a gate. A task with any failing
    gate is not done — fix it or explain why the failure is unrelated
    before reporting completion.

@@ -24,10 +24,12 @@ jobs:
         with:
           fetch-depth: 0
 
-      - uses: actions/setup-go@v7
+      # Baked toolchain with an actions/setup-go fallback; cache: false
+      # because the runner pods share the module/build cache volume (the
+      # same rationale as every job of ci.yml).
+      - uses: ./.github/actions/setup-go
         with:
           go-version: ${{ env.GO_VERSION }}
-          cache: true
 
       - name: Build (multi-arch)
         env:

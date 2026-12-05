@@ -2,8 +2,15 @@
 # bench/run.sh — Run the bouine benchmark suite.
 #
 # Usage:
-#   bench/run.sh gate    # run only BenchmarkGate_* and enforce alloc budgets
-#   bench/run.sh all     # run every benchmark in cache/storage/h1parser (no gates)
+#   bench/run.sh gate            # full gate: all BenchmarkGate_* benchmarks,
+#                                # all rules + benchstat diff (make bench-gate)
+#   bench/run.sh gate <shard>    # one shard of the gate (cache|platform) —
+#                                # CI runs both concurrently on separate
+#                                # runner pods
+#   bench/run.sh check           # merge the shard outputs and enforce every
+#                                # gate rule + the benchstat diff
+#   bench/run.sh all             # run every benchmark in cache/storage/h1parser
+#                                # (no gate checks)
 #
 # Tests are skipped via `-run='^$'` in both modes; unit tests run in their
 # own CI gate (`make test`, `prek run --all-files`).
@@ -18,11 +25,20 @@
 # if a BenchmarkGate_* benchmark ran but has no budget defined (drift), or
 # if a budget is defined but the benchmark didn't run (stale budget).
 #
+# Sharding: CI runs `gate cache` and `gate platform` as parallel jobs
+# (~200 s each instead of ~400 s in one job). Shard runs enforce rules 1
+# and 3 for their own benchmarks; rule 2 (no stale budgets) only holds
+# over the union of both shards, so shard runs skip it and `check` — run
+# after both shards — merges current-<shard>.txt into current.txt and
+# enforces all three rules plus the benchstat diff. `gate` without a
+# shard stays the full unsharded suite.
+#
 # The `all` mode is for deep analysis: it runs the full -bench=. set with
 # count=3 and performs no gate checks. BenchmarkSingle_* self-skip under
 # time-driven benchtime so -bench=. is safe.
 #
-# Both modes write results to bench/results/current.txt.
+# All benchmarking modes write to bench/results/current.txt (shard runs
+# to current-<shard>.txt; `check` merges them).
 #
 # Gate budgets (allocs/op, keyed by the suffix after BenchmarkGate_):
 #   Evaluate_Hit:                     0
@@ -77,11 +93,16 @@ if ((BASH_VERSINFO[0] < 4)); then
 fi
 
 MODE="${1:-gate}"
+SHARD="${2:-}"
+LABEL="$MODE"
+if [ -n "$SHARD" ]; then
+    LABEL="$MODE $SHARD"
+fi
 
 # Print the exit status as the final output line so a piped/tail-ed run
 # still shows the verdict — benchmarks are too expensive to re-run just
 # to recover an exit code that a pipe swallowed.
-trap 'echo ">>> bench/run.sh (${MODE}) exit: $?"' EXIT
+trap 'echo ">>> bench/run.sh (${LABEL}) exit: $?"' EXIT
 
 RESULTS_DIR="bench/results"
 mkdir -p "$RESULTS_DIR"
@@ -94,6 +115,28 @@ PACKAGES=(
     ./internal/server/h1parser/...
     ./internal/observability/...
 )
+
+# Gate shards: named subsets of PACKAGES, kept time-balanced — the point
+# of sharding is two runner pods finishing together (~24 gate benchmarks
+# each as of 2026-12-05).
+declare -A SHARDS=(
+    [cache]="./internal/cache/..."
+    [platform]="./internal/storage/... ./internal/server/... ./internal/server/h1parser/... ./internal/observability/..."
+)
+SHARD_ORDER=(cache platform)
+
+if [ -n "$SHARD" ]; then
+    if [ "$MODE" != "gate" ]; then
+        echo "bench/run.sh: a shard argument is only valid with 'gate' mode" >&2
+        exit 2
+    fi
+    if [ -z "${SHARDS[$SHARD]+x}" ]; then
+        echo "bench/run.sh: unknown shard '${SHARD}' (expected one of: ${SHARD_ORDER[*]})" >&2
+        exit 2
+    fi
+    read -r -a PACKAGES <<< "${SHARDS[$SHARD]}"
+    OUTFILE="$RESULTS_DIR/current-${SHARD}.txt"
+fi
 
 # Gate benchmarks are selected by prefix — no explicit list to maintain.
 GATE_BENCH='^BenchmarkGate_'
@@ -209,7 +252,12 @@ check_allocs() {
     return 0
 }
 
+# run_gates [partial] — enforce the gate rules against $OUTFILE.
+# `partial` (shard runs) skips rule 2: the stale-budget check only holds
+# over the union of all shards; `bench/run.sh check` enforces it after
+# the merge.
 run_gates() {
+    local partial="${1:-}"
     echo ">>> Gate checks..."
     local failed=0
 
@@ -217,26 +265,37 @@ run_gates() {
     local found
     found=$(grep -oE 'BenchmarkGate_[A-Za-z0-9_]+' "$OUTFILE" | sort -u)
 
+    local bench suffix
+
     # 1. Every benchmark that ran must have a budget.
     for bench in $found; do
-        local suffix="${bench#BenchmarkGate_}"
+        suffix="${bench#BenchmarkGate_}"
         if [ -z "${BUDGETS[$suffix]+x}" ]; then
             echo "FAIL: $bench ran but has no alloc budget defined (add to BUDGETS)"
             failed=1
         fi
     done
 
-    # 2. Every budget must have a matching benchmark that ran.
-    for suffix in "${!BUDGETS[@]}"; do
-        if ! echo "$found" | grep -q "BenchmarkGate_${suffix}"; then
-            echo "FAIL: budget defined for BenchmarkGate_${suffix} but it didn't run"
-            failed=1
-        fi
-    done
+    # 2. Every budget must have a matching benchmark that ran. Skipped
+    # for shard runs — the other shard owns the rest of the budgets.
+    if [ -z "$partial" ]; then
+        for suffix in "${!BUDGETS[@]}"; do
+            if ! echo "$found" | grep -q "BenchmarkGate_${suffix}"; then
+                echo "FAIL: budget defined for BenchmarkGate_${suffix} but it didn't run"
+                failed=1
+            fi
+        done
+    fi
 
-    # 3. Check allocs/op against budgets.
-    for suffix in "${!BUDGETS[@]}"; do
-        check_allocs "BenchmarkGate_${suffix}" "${BUDGETS[$suffix]}" || failed=1
+    # 3. Check allocs/op against budgets, for the benchmarks that ran.
+    # Iterating over $found rather than BUDGETS keeps shard runs correct:
+    # budgets owned by the other shard have no results in this file.
+    for bench in $found; do
+        suffix="${bench#BenchmarkGate_}"
+        if [ -z "${BUDGETS[$suffix]+x}" ]; then
+            continue # rule 1 already flagged it
+        fi
+        check_allocs "$bench" "${BUDGETS[$suffix]}" || failed=1
     done
 
     if [ "$failed" -ne 0 ]; then
@@ -261,9 +320,37 @@ run_diff() {
     benchstat "$RESULTS_DIR/baseline.txt" "$OUTFILE"
 }
 
+# Merge every shard output into current.txt, in a fixed order so the
+# merged file is reproducible. Fails loudly when no shard results exist.
+merge_shard_results() {
+    local found=0 shard f
+    : > "$OUTFILE"
+    for shard in "${SHARD_ORDER[@]}"; do
+        f="$RESULTS_DIR/current-${shard}.txt"
+        if [ -f "$f" ]; then
+            cat "$f" >> "$OUTFILE"
+            found=1
+        fi
+    done
+    if [ "$found" -ne 1 ]; then
+        echo "bench/run.sh: no shard results under $RESULTS_DIR (run 'gate <shard>' first)" >&2
+        exit 2
+    fi
+    echo ">>> Merged shard results into $OUTFILE"
+}
+
 case "$MODE" in
     gate)
         run_bench "$GATE_BENCH" 5 120s
+        if [ -n "$SHARD" ]; then
+            run_gates partial
+        else
+            run_gates
+            run_diff
+        fi
+        ;;
+    check)
+        merge_shard_results
         run_gates
         run_diff
         ;;
@@ -272,7 +359,7 @@ case "$MODE" in
         run_diff
         ;;
     *)
-        echo "usage: $0 {gate|all}" >&2
+        echo "usage: $0 {gate [cache|platform]|check|all}" >&2
         exit 2
         ;;
 esac

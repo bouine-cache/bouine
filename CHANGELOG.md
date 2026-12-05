@@ -11,6 +11,8 @@ the curated, human-readable summary.
 
 ## [Unreleased]
 
+## [0.7.5] - 2026-12-05
+
 ### Fixed
 
 - Cloudflare propagation no longer drops bans that could have been
@@ -60,6 +62,16 @@ the curated, human-readable summary.
   (RFC 9111 §3.3). Every other request, and any concurrent request
   sharing the same origin fetch, is answered as if the partial were not
   stored.
+- The admin status and explain reads no longer race with the server
+  reusing their request when a peer query runs into its deadline. The
+  race detector reported it under load while the cluster status view was
+  being read.
+- A node no longer crashes at startup when a peer's first membership
+  exchange lands in the instant between its gossip listener opening and
+  the node registering that listener. Siblings that boot together (a
+  StatefulSet start, the integration suite) hit it now and then, and the
+  process went down before it had served a request. The exchange is now
+  skipped and repeated by the next one.
 
 ### Added
 
@@ -4367,7 +4379,8 @@ First public release. A horizontally-scalable, observability-first HTTP/1.1
 - Data-plane authentication and per-route rate limiting.
 - AI traffic-analysis insights.
 
-[Unreleased]: https://github.com/bouine-cache/bouine/compare/v0.7.4...HEAD
+[Unreleased]: https://github.com/bouine-cache/bouine/compare/v0.7.5...HEAD
+[0.7.5]: https://github.com/bouine-cache/bouine/releases/tag/v0.7.5
 [0.7.4]: https://github.com/bouine-cache/bouine/releases/tag/v0.7.4
 [0.7.3]: https://github.com/bouine-cache/bouine/releases/tag/v0.7.3
 [0.7.2]: https://github.com/bouine-cache/bouine/releases/tag/v0.7.2

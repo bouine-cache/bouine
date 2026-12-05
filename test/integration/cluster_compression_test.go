@@ -37,8 +37,14 @@ func TestStrong_CompressedVariantPeerFetch(t *testing.T) {
 	require.Equal(t, "br", resp.Header.Get("Content-Encoding"),
 		"br-capable client must get the br-compressed variant")
 
-	// Second request on node 0 hits the stored compressed variant.
-	resp = get(0, gzipAE)
+	// The next request on node 0 is served from the stored compressed
+	// variant. Node 0 does not necessarily own that variant: it hands
+	// the object to the owner in the background after its own fill, so
+	// the request is retried until it is served without an origin
+	// request, which also means the owner holds it for node 1 below.
+	resp = s.GetServedFromCache(t, 0, path, driver.CrossNodeHost, map[string]string{
+		"Accept-Encoding": gzipAE,
+	})
 	require.Equal(t, "HIT", resp.Header.Get("X-Cache"))
 	brBody := resp.Body
 	require.Less(t, len(brBody), 70*1024, "compressed body must be smaller than the ~64 KiB raw body")
@@ -80,8 +86,10 @@ func TestStrong_CompressionGzipBucket(t *testing.T) {
 	rawLen := len("<div class=\"card\"><h2>Product name</h2><p>Lorem ipsum dolor sit amet, consectetur adipiscing elit, sed do eiusmod tempor incididunt.</p></div>\n")
 	require.Equal(t, 700*rawLen, len(raw))
 
-	// Second request hits the stored compressed variant verbatim.
-	resp = get(0)
+	// The next request hits the stored compressed variant verbatim.
+	resp = s.GetServedFromCache(t, 0, path, driver.CrossNodeHost, map[string]string{
+		"Accept-Encoding": "gzip",
+	})
 	require.Equal(t, "HIT", resp.Header.Get("X-Cache"))
 	require.Equal(t, "gzip", resp.Header.Get("Content-Encoding"))
 }
@@ -113,14 +121,16 @@ func TestStrong_CompressionIdentityBucketGetsOwnVariant(t *testing.T) {
 	require.Equal(t, before+1, s.OriginRequests(), "identity variant needs its own origin fill")
 	require.Contains(t, string(id.Body), "Lorem ipsum")
 
-	// And the identity variant now HITs without Content-Encoding.
-	id2 := s.GetWithHostAndHeaders(t, 0, path, driver.CrossNodeHost, nil)
+	// And the identity variant now HITs without Content-Encoding. The
+	// fill above ran on node 0, which may not own the variant (see
+	// GetServedFromCache).
+	id2 := s.GetServedFromCache(t, 0, path, driver.CrossNodeHost, nil)
 	require.Equal(t, "HIT", id2.Header.Get("X-Cache"))
 	require.Equal(t, "", id2.Header.Get("Content-Encoding"))
 	require.Equal(t, id.Body, id2.Body)
 
 	// The br variant is untouched by the identity fill.
-	br2 := s.GetWithHostAndHeaders(t, 0, path, driver.CrossNodeHost, map[string]string{
+	br2 := s.GetServedFromCache(t, 0, path, driver.CrossNodeHost, map[string]string{
 		"Accept-Encoding": "br, gzip",
 	})
 	require.Equal(t, "HIT", br2.Header.Get("X-Cache"))

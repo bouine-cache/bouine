@@ -19,12 +19,13 @@ import (
 func TestStrong_MissThenHit(t *testing.T) {
 	s := sharedCluster(t, "strong")
 
-	// Fresh URL — first request must be a MISS, second must be a HIT.
-	// Both requests go to the same node; the owner caches the response.
+	// Fresh URL: the first request must be a MISS and the next one is
+	// served from the cache, by the owner itself or over a peer fetch.
+	// Both requests go to the same node.
 	resp := s.Get(t, 0, "/hit?x=strong-miss-then-hit-a")
 	got := resp.Header.Get("X-Cache")
 	require.Equal(t, "MISS", got)
-	resp = s.Get(t, 0, "/hit?x=strong-miss-then-hit-a")
+	resp = s.GetServedFromCache(t, 0, "/hit?x=strong-miss-then-hit-a", "", nil)
 	got = resp.Header.Get("X-Cache")
 	require.Equal(t, "HIT", got)
 }
@@ -101,8 +102,8 @@ func TestStrong_PurgePropagation(t *testing.T) {
 		if resp.Header.Get("X-Cache") != "MISS" {
 			continue
 		}
-		// Second request should now HIT from the re-fetched object.
-		resp2 := s.Get(t, i, path)
+		// The next request is served from the re-fetched object.
+		resp2 := s.GetServedFromCache(t, i, path, "", nil)
 		assert.Equal(t, "HIT", resp2.Header.Get("X-Cache"))
 	}
 }

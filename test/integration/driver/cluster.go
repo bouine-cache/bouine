@@ -201,17 +201,21 @@ type TLSCertEntry struct {
 	SNI      []string
 }
 
-// freePort returns a port on localhost that is free on TCP and UDP.
-// The reservation is advisory: the probe sockets are closed before
-// returning, and the caller's listener (a separately started node)
-// binds the port later. Where the kernel's ephemeral range is known
-// (procfs) the port is drawn from a band just below that range: the
-// kernel only ever hands out ephemeral ports as source ports of
-// outgoing connections, so nothing but an explicit bind can take such
-// a port in the meantime. An ephemeral port asked from the kernel (:0)
-// carries no such guarantee: one taken as the source port of a peer
-// connection before the node bound it made the node's data listener
-// fail with "address already in use", and the stack never came up.
+// freePort returns a port on localhost for a node to bind. Where the
+// kernel's ephemeral range is known (procfs), the port is drawn from a
+// band just below that range and its probe sockets are held open until
+// releasePorts is called for it, right before the node starts:
+//
+//   - Nothing but an explicit bind can take such a port. An ephemeral
+//     port asked from the kernel (:0) carries no such guarantee: the
+//     kernel hands those out as source ports of outgoing connections,
+//     and one taken as the source port of a peer connection before
+//     the node bound it made the node's data listener fail with
+//     "address already in use". The stack then never came up.
+//   - Held, the port is also visible as taken to another process
+//     probing the same band; probed and left free, it was handed to a
+//     node of each of two suites running side by side.
+//
 // Where the range is unknown the ephemeral picker is kept.
 //
 // The gossip bind is UDP, and TCP and UDP port numberspaces are
@@ -255,17 +259,24 @@ func ephemeralPortLow() (int, bool) {
 	return low, true
 }
 
-// issuedMu guards issued: the ports freePort returned but that nobody
-// binds until the caller's node starts. Nothing holds them, so a later
-// call probing the band would find them free and hand them out twice.
+// portReservation holds a port's probe sockets until releasePorts
+// closes them for the node that binds the port.
+type portReservation struct {
+	tcp net.Listener
+	udp net.PacketConn
+}
+
+// issuedMu guards issued: every port freePort returned, with the probe
+// sockets it holds until the port's node starts. A later call probing
+// the band must not hand one out twice, before or after the release.
 var (
 	issuedMu sync.Mutex
-	issued   = map[int]struct{}{}
+	issued   = map[int]*portReservation{}
 )
 
-// bandPort returns a port of [low-portBand, low) that binds on both TCP
-// and UDP, probing from a random start so that consecutive stacks do
-// not line up behind the same occupied port. false when the band is
+// bandPort returns a port of [low-portBand, low) whose probe sockets it
+// holds open, probing from a random start so that consecutive stacks
+// do not line up behind the same occupied port. false when the band is
 // exhausted.
 func bandPort(low int) (int, bool) {
 	issuedMu.Lock()
@@ -285,12 +296,35 @@ func bandPort(low int) (int, bool) {
 			_ = tcpLn.Close()
 			continue
 		}
-		_ = udpLn.Close()
-		_ = tcpLn.Close()
-		issued[port] = struct{}{}
+		issued[port] = &portReservation{tcp: tcpLn, udp: udpLn}
 		return port, true
 	}
 	return 0, false
+}
+
+// releasePorts closes the probe sockets held for ports so that the
+// node configured with them can bind them. It is called right before
+// that node starts, the last moment at which the ports can be held.
+func releasePorts(ports ...int) {
+	issuedMu.Lock()
+	defer issuedMu.Unlock()
+	for _, port := range ports {
+		if port == 0 {
+			continue
+		}
+		r, ok := issued[port]
+		if !ok {
+			continue
+		}
+		if r.udp != nil {
+			_ = r.udp.Close()
+			r.udp = nil
+		}
+		if r.tcp != nil {
+			_ = r.tcp.Close()
+			r.tcp = nil
+		}
+	}
 }
 
 // ephemeralPort asks the kernel for an ephemeral port and checks that
@@ -587,6 +621,7 @@ func BootCluster(t *testing.T, opts ClusterOptions) *ClusterStack {
 		s.cancels[i] = cancel
 		s.errChs[i] = make(chan error, 1)
 
+		releasePorts(p.http, p.https, p.admin, p.gossip)
 		root := cmd.Root()
 		root.SetArgs([]string{"serve", "--config", cfgPath, "--log-level", "warn"})
 		go func(ch chan error) {
@@ -798,6 +833,7 @@ func (s *ClusterStack) restartNode(t *testing.T, n int, tlsOpts *TLSOptions) {
 	s.cancels[n] = cancel
 	s.errChs[n] = make(chan error, 1)
 
+	releasePorts(httpPort, httpsPort, adminPort, gossipPort)
 	root := cmd.Root()
 	root.SetArgs([]string{"serve", "--config", cfgPath, "--log-level", "warn"})
 	go func(ch chan error) {
@@ -927,6 +963,26 @@ func (s *ClusterStack) GetWithHostAndHeaders(t *testing.T, n int, path, host str
 	if err != nil {
 		t.Fatalf("GET %s: %v", url, err)
 	}
+	return resp
+}
+
+// GetServedFromCache requests path from node n until an answer is served
+// as a cache HIT without an origin request, and returns that answer.
+// On a strong-mode stack a node that does not own the key fetches the
+// origin itself and hands the object to the owner through a background
+// RPC; a request sent before that hand-off lands misses at the owner and
+// fetches the origin again. Both are idempotent, so every node settles
+// to serving from the cache (local or peer) within the poll. Tests use
+// it where a single request used to be required to HIT, which a loaded
+// runner can answer with a MISS.
+func (s *ClusterStack) GetServedFromCache(t *testing.T, n int, path, host string, headers map[string]string) *Response {
+	t.Helper()
+	var resp *Response
+	poll.Eventually(t, 5*time.Second, 100*time.Millisecond, func() bool {
+		before := s.OriginRequests()
+		resp = s.GetWithHostAndHeaders(t, n, path, host, headers)
+		return resp.Header.Get("X-Cache") == "HIT" && s.OriginRequests() == before
+	})
 	return resp
 }
 

@@ -26,8 +26,8 @@ func TestPathRewrite_OriginSeesRewrittenPath(t *testing.T) {
 	assert.Equal(t, "uri /echo?sig=integration", string(r.Body),
 		"origin must receive the rewritten path")
 
-	// Second request must be a HIT under the ORIGINAL-path cache key.
-	r = s.Get(t, 0, path)
+	// The next request must be a HIT under the ORIGINAL-path cache key.
+	r = s.GetServedFromCache(t, 0, path, "", nil)
 	assert.Equal(t, "HIT", r.Header.Get("X-Cache"))
 	assert.Equal(t, "uri /echo?sig=integration", string(r.Body),
 		"cached body must come from the rewritten-path origin response")

@@ -122,11 +122,12 @@ repos:
         pass_filenames: false
         stages: [pre-push]
 
-      - id: changelog-reminder
-        name: changelog-reminder
-        entry: bash scripts/changelog-reminder.sh
+      - id: changelog-fragments
+        name: changelog fragments (changelog.d/)
+        entry: python3 scripts/changelog-fragments.py check
         language: system
         pass_filenames: false
+        always_run: true
         stages: [pre-push]
 
   # ---------------------------------------------------------------------

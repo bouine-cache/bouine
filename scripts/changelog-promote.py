@@ -2,7 +2,8 @@
 """changelog-promote -- cut the [Unreleased] section into a versioned section.
 
 Run in the release-prepare PR, alongside the chart bump, before the
-tag is cut (ADR-0079):
+tag is cut (ADR-0079), after scripts/changelog-fragments.py assemble
+has folded the changelog.d/ fragments into [Unreleased] (ADR-0080):
 
     python3 scripts/changelog-promote.py <version> [date]
 
@@ -16,7 +17,8 @@ Transforms CHANGELOG.md:
      version tag and adds a ``[version]`` link entry.
 
 Exits non-zero if the file is missing, the [Unreleased] section is
-absent, or the version already exists.
+absent, the version already exists, or changelog.d/ still holds
+fragments that were not assembled.
 """
 
 from __future__ import annotations
@@ -47,9 +49,20 @@ def main(argv: list[str]) -> int:
         print(f"error: {CHANGELOG} not found", file=sys.stderr)
         return 1
 
+    # --- guards ---------------------------------------------------------
+    # A cut with fragments left behind would ship without their entries.
+    fragment_dir = CHANGELOG.parent / "changelog.d"
+    fragments = sorted(fragment_dir.iterdir()) if fragment_dir.is_dir() else []
+    if fragments:
+        print(
+            f"error: changelog.d still holds {len(fragments)} fragment(s): "
+            "run scripts/changelog-fragments.py assemble first (ADR-0080)",
+            file=sys.stderr,
+        )
+        return 1
+
     content = CHANGELOG.read_text()
 
-    # --- guards ---------------------------------------------------------
     if "## [Unreleased]" not in content:
         print("error: no [Unreleased] section in CHANGELOG.md", file=sys.stderr)
         return 1

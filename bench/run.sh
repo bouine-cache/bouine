@@ -157,13 +157,20 @@ declare -A BUDGETS=(
     # one bucket evaluation: zero compression work. Hit-path gate benches
     # (Handler_CacheHit_*, FastPath_Hit*, RoutedFastPath_Hit*) are unchanged
     # and must keep their 0-alloc budgets.
-    # Measured on darwin/arm64 (Apple M5), count=3, min allocs/op:
-    [FillCompress_Gzip1MiB]=42
-    [FillCompress_Zstd1MiB]=40
-    [FillCompress_Br64KiB]=34
+    # Every cacheable fill of a compression-enabled route also stamps
+    # Vary: Accept-Encoding before the variant key is computed (ADR-0075),
+    # so these budgets include that stamp and the variant it creates.
+    # Measured on linux/amd64 (the CI runner) with Go 1.27.4. The skip and
+    # brotli budgets are the measured minimum plus 1; gzip and zstd
+    # allocate a varying number of objects per fill (gzip: 51 to 75 over
+    # 30 runs), so their budgets carry a margin above the highest minimum
+    # seen in a five-run gate:
+    [FillCompress_Gzip1MiB]=64
+    [FillCompress_Zstd1MiB]=58
+    [FillCompress_Br64KiB]=46
     # Skip paths: identity bucket / already-encoded origin.
-    [FillSkip_Disabled]=25
-    [FillSkip_Encoded]=30
+    [FillSkip_Disabled]=39
+    [FillSkip_Encoded]=42
 )
 
 run_bench() {

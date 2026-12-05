@@ -40,6 +40,7 @@
 - [ ] If a threat row is affected: `docs/security/threat-model.md`
       updated in this PR (cite Txx IDs).
 - [ ] Godoc updated.
+- [ ] Changelog fragment added under `changelog.d/` (required for feat / fix).
 - [ ] ADR added under `docs/decisions/` if architectural.
 - [ ] No secrets, no PII, no production hostnames.
 - [ ] `HANDOFF.md` removed if it was created.

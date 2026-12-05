@@ -442,8 +442,8 @@ Per AGENTS.md §7/§16: touch `internal/cache` → `make bench-gate`,
 - `docs/runbook`: new entry for "peer-fetch variant mismatches after a
   mixed-version deploy" (symptom: hit-ratio drop on cluster; cause:
   §2.2; action: complete the rolling restart — do not roll back half-way).
-- `CHANGELOG.md` under `[Unreleased]` → `### Changed` (behavior change)
-  + `### Fixed` (doc/code drift: §3.3 claim now true).
+- Changelog fragments under `changelog.d/` (ADR-0080): one `<id>.changed.md`
+  (behavior change) + one `<id>.fixed.md` (doc/code drift: §3.3 claim now true).
 
 ### 6.4 Cluster upgrade note
 

@@ -4,7 +4,7 @@
   promotion PR never worked: the organization forbids Actions-created
   PRs, the bot commit lacked the DCO sign-off, and the tag-cut branch
   conflicted with main. The cut now happens in the release-prepare PR;
-  this ADR's pre-push reminder hook still stands
+  this ADR's pre-push reminder hook is superseded by ADR-0080 (2026-12-05)
 - **Date**: 2026-08-18
 - **Renumbered**: 2026-10-16, from ADR-0047 — duplicate number; ADR-0047
   (`traffic_class` metric label) keeps it, as its number is baked into

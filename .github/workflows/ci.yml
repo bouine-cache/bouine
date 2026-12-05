@@ -88,9 +88,19 @@ jobs:
       # Without the stamp this cache served a stale golangci-lint binary
       # after the Go 1.27 bump and had to be disabled (commit 024819b);
       # the stamp is what makes re-enabling safe.
+      #
+      # --skip go-test-short is the one hook CI does not run. The full
+      # `go test -race ./...` of `test (ubuntu-latest)` runs on the same
+      # commit as a required check, and -short only makes tests skip
+      # themselves, so the hook here compiled the same test binaries a
+      # second time, next to that job: about 136 s of a 230 s job on
+      # 2026-12-05. A failing test still fails CI, in the test job. This
+      # skip is the only sanctioned one (ADR-0081, AGENTS.md §14.4);
+      # every other hook still runs in CI.
       - uses: j178/prek-action@v3.1.1
         with:
           cache: true
+          extra-args: --all-files --skip go-test-short
 
   govulncheck:
     name: govulncheck

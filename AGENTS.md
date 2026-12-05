@@ -252,10 +252,10 @@ internal/observability, internal/config.
   added to the software, tests for that functionality MUST be added to
   an automated test suite in the same pull request. A PR that adds
   major functionality without tests will be rejected by reviewers and
-  will fail the CI gate (`prek run --all-files` runs
-  `go test -race -short`). This policy applies to all new features,
-  behavior changes, and bug fixes. "Major new functionality" is defined
-  as any change that adds a new user-visible capability, a new
+  will fail the CI gate (`test (ubuntu-latest)` runs the full
+  `go test -race ./...` on every PR). This policy applies to all new
+  features, behavior changes, and bug fixes. "Major new functionality" is
+  defined as any change that adds a new user-visible capability, a new
   configuration option, a new API endpoint, or a new code path in the
   cache, storage, cluster, or server layers.
 - **Unit tests** ship in the same package, `_test.go`. Table-driven.
@@ -497,8 +497,10 @@ drifted):
   merge-conflict markers, large-file cap.
 - **Go formatting** — `gofmt -s` on every commit.
 - **Go tests** — `go test -race -count=1 -short ./...` on commit; the
-  full `go test -race ./...` on the `pre-push` stage. Long benchmarks,
-  fuzz, integration, and conformance suites stay in CI / `make` targets.
+  full `go test -race ./...` on the `pre-push` stage. CI runs that full
+  suite in `test (ubuntu-latest)` and skips the short-test hook (see the
+  operational rules below). Long benchmarks, fuzz, integration, and
+  conformance suites stay in CI / `make` targets.
 - **Lint** — golangci-lint on changed lines only; linter set and
   thresholds live in `.golangci.yaml`.
 - **Go module hygiene** — `go mod tidy` must produce no diff.
@@ -519,15 +521,19 @@ drifted):
 - The hook config is versioned. Bumping hook versions follows the same
   PR review process as code; pin every revision (`rev: v1.2.3`).
 - CI re-runs `prek run --all-files` as its first lint stage so a
-  bypassed local hook still fails the build.
+  bypassed local hook still fails the build, with one exception: the
+  `prek` job skips `go-test-short` (`--skip go-test-short`), because the
+  required `test (ubuntu-latest)` job runs the full suite on the same
+  commit, and that suite includes every short-mode test (ADR-0081).
+  This is the only sanctioned skip of a hook.
 - Hooks must remain fast: the `pre-commit` stage budget is **30 s** on a
   laptop. Anything slower moves to `pre-push` or CI. (prek's built-in
   Rust hooks and parallel execution help stay within this budget.)
 - New hooks require an ADR in `docs/decisions/` justifying the cost and
   scope.
-- Bypassing hooks (`--no-verify`, `SKIP=`) is forbidden (see §2.11). If a
-  hook is genuinely broken, fix it or remove it via PR — don't route
-  around it.
+- Bypassing hooks (`--no-verify`, `SKIP=`) is forbidden (see §2.11), and
+  the CI skip above licenses no other. If a hook is genuinely broken,
+  fix it or remove it via PR; don't route around it.
 
 ---
 

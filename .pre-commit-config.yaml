@@ -99,6 +99,9 @@ repos:
         files: '(^go\.mod|^go\.sum|\.go)$'
         pass_filenames: false
 
+      # CI skips this hook (`--skip go-test-short` in ci.yml, ADR-0081):
+      # the full suite runs there in `test (ubuntu-latest)`. It still
+      # runs on every local commit that stages a Go file.
       - id: go-test-short
         name: go test -race -short
         entry: go test -race -count=1 -timeout=60s -short ./...

@@ -101,3 +101,4 @@ field to `Superseded by ADR-NNNN`.
 | 0072   | Per-route stale-while-revalidate override (`swr_override`) | Accepted |
 | 0074   | `cache.enabled: false` honored on pool routes — bypass semantics decided at boot | Accepted |
 | 0080   | Changelog fragments, one file per pull request | Accepted |
+| 0081   | CI skips the short test hook | Accepted |

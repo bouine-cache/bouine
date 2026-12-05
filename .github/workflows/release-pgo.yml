@@ -72,15 +72,16 @@ jobs:
 
       - name: Set up Go
         if: steps.guard.outputs.skip != 'true'
-        uses: actions/setup-go@v7
+        # Uses the toolchain baked into the runner image when it matches
+        # go.mod; falls back to actions/setup-go otherwise. The fallback
+        # keeps cache: false — on the release branch the Actions cache
+        # never restored ("Cache is not found" on 2026-12-05), and its
+        # post step then saved the whole build cache after the profile
+        # was already pushed: 27 to 321 s in the seven captures of
+        # v0.7.0 to v0.7.5.
+        uses: ./.github/actions/setup-go
         with:
           go-version-file: go.mod
-          # cache: false, as in every job of ci.yml. On the release branch
-          # the Actions cache never restored ("Cache is not found" on
-          # 2026-12-05), and its post step then saved the whole build
-          # cache after the profile was already pushed: 27 to 321 s in
-          # the seven captures of v0.7.0 to v0.7.5.
-          cache: false
 
       - name: Run capture legs + merge (make pgo-refresh)
         if: steps.guard.outputs.skip != 'true'

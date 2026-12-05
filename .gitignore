@@ -30,6 +30,7 @@ test/integration/.tls/
 
 # Benchmark outputs (current.txt is regenerated; baseline.txt is tracked)
 /bench/results/current.txt
+/bench/results/current-*.txt
 # Topology harness outputs (bench/topology/run-baseline.sh regenerates
 # them under a run label; the source rev is recorded in git.txt)
 /bench/results/topology-*/

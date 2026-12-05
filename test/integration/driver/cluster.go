@@ -10,11 +10,13 @@ import (
 	"crypto/x509"
 	"encoding/json"
 	"fmt"
+	"math/rand/v2"
 	"net"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -199,15 +201,101 @@ type TLSCertEntry struct {
 	SNI      []string
 }
 
-// freePort returns an available TCP port on localhost. The reservation
-// is advisory: it releases the port before returning, so a concurrent
-// listener may still race for it. The gossip bind is UDP, and TCP and
-// UDP port numberspaces are independent — a freed TCP port does NOT
-// guarantee the same number is free on UDP, and a memberlist node
-// bound to a number already in use by another stack's gossip socket
-// would receive that stack's frames (observed as a data race between
-// the booting node's buildRouter and a foreign purge frame).
+// freePort returns a port on localhost that is free on TCP and UDP.
+// The reservation is advisory: the probe sockets are closed before
+// returning, and the caller's listener (a separately started node)
+// binds the port later. Where the kernel's ephemeral range is known
+// (procfs) the port is drawn from a band just below that range: the
+// kernel only ever hands out ephemeral ports as source ports of
+// outgoing connections, so nothing but an explicit bind can take such
+// a port in the meantime. An ephemeral port asked from the kernel (:0)
+// carries no such guarantee: one taken as the source port of a peer
+// connection before the node bound it made the node's data listener
+// fail with "address already in use", and the stack never came up.
+// Where the range is unknown the ephemeral picker is kept.
+//
+// The gossip bind is UDP, and TCP and UDP port numberspaces are
+// independent: the port is probed on both, so a number already in use
+// by another stack's gossip socket (a memberlist node bound to it
+// would receive that stack's frames; observed as a data race between
+// the booting node's buildRouter and a foreign purge frame) is never
+// returned.
 func freePort(t *testing.T) int {
+	t.Helper()
+	if low, ok := ephemeralPortLow(); ok {
+		if port, ok := bandPort(low); ok {
+			return port
+		}
+		t.Fatalf("freePort: no free port in [%d, %d)", low-portBand, low)
+	}
+	return ephemeralPort(t)
+}
+
+// portBand is the width of the band below the ephemeral range that
+// freePort draws from. A full integration run issues a few hundred
+// ports.
+const portBand = 4096
+
+// ephemeralPortLow returns the lower bound of the kernel's ephemeral
+// port range (net.ipv4.ip_local_port_range) when it leaves room for
+// the band: false wherever procfs is unavailable or says otherwise.
+func ephemeralPortLow() (int, bool) {
+	data, err := os.ReadFile("/proc/sys/net/ipv4/ip_local_port_range")
+	if err != nil {
+		return 0, false
+	}
+	fields := strings.Fields(string(data))
+	if len(fields) != 2 {
+		return 0, false
+	}
+	low, err := strconv.Atoi(fields[0])
+	if err != nil || low <= portBand {
+		return 0, false
+	}
+	return low, true
+}
+
+// issuedMu guards issued: the ports freePort returned but that nobody
+// binds until the caller's node starts. Nothing holds them, so a later
+// call probing the band would find them free and hand them out twice.
+var (
+	issuedMu sync.Mutex
+	issued   = map[int]struct{}{}
+)
+
+// bandPort returns a port of [low-portBand, low) that binds on both TCP
+// and UDP, probing from a random start so that consecutive stacks do
+// not line up behind the same occupied port. false when the band is
+// exhausted.
+func bandPort(low int) (int, bool) {
+	issuedMu.Lock()
+	defer issuedMu.Unlock()
+	start := rand.IntN(portBand)
+	for i := range portBand {
+		port := low - portBand + (start+i)%portBand
+		if _, done := issued[port]; done {
+			continue
+		}
+		tcpLn, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", port))
+		if err != nil {
+			continue
+		}
+		udpLn, err := net.ListenPacket("udp", fmt.Sprintf("127.0.0.1:%d", port))
+		if err != nil {
+			_ = tcpLn.Close()
+			continue
+		}
+		_ = udpLn.Close()
+		_ = tcpLn.Close()
+		issued[port] = struct{}{}
+		return port, true
+	}
+	return 0, false
+}
+
+// ephemeralPort asks the kernel for an ephemeral port and checks that
+// its number is free on UDP too (see freePort).
+func ephemeralPort(t *testing.T) int {
 	t.Helper()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -215,10 +303,6 @@ func freePort(t *testing.T) int {
 	}
 	port := ln.Addr().(*net.TCPAddr).Port
 	ln.Close()
-	// Reserve the UDP number too: memberlist's gossip and the node's
-	// TCP servers must not collide with another live stack's sockets.
-	// Held open for the caller's process lifetime — released by the OS
-	// at stack teardown since these sockets outlive the function.
 	udpln, err := net.ListenPacket("udp", fmt.Sprintf("127.0.0.1:%d", port))
 	if err != nil {
 		// The UDP number is taken by a live stack's gossip socket:

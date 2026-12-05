@@ -40,7 +40,7 @@ jobs:
     name: Capture + merge default.pgo
     runs-on: [self-hosted, ci]
     # Only release-prepare PRs. The title check is the convention gate:
-    # non-release PRs never pay the capture cost (~5 min).
+    # non-release PRs never pay the capture cost (about ten minutes).
     if: |
       github.event_name == 'workflow_dispatch' ||
       startsWith(github.event.pull_request.title, 'chore(release): prepare v')
@@ -75,17 +75,25 @@ jobs:
         uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
-          cache: true
+          # cache: false, as in every job of ci.yml. On the release branch
+          # the Actions cache never restored ("Cache is not found" on
+          # 2026-12-05), and its post step then saved the whole build
+          # cache after the profile was already pushed: 27 to 321 s in
+          # the seven captures of v0.7.0 to v0.7.5.
+          cache: false
 
       - name: Run capture legs + merge (make pgo-refresh)
         if: steps.guard.outputs.skip != 'true'
         env:
           BOUINE_ADMIN_TOKEN: ${{ secrets.BOUINE_ADMIN_TOKEN }}
-        # loadtest-setup first: bench/pgo/run.sh boots the pre-built
+        # loadtest-images first: bench/pgo/run.sh boots the pre-built
         # bouine:loadtest image, and the nightly loadtest job builds it from
         # main — without a rebuild here the capture legs would profile main's
-        # binary, not the release candidate's.
-        run: make loadtest-setup pgo-refresh
+        # binary, not the release candidate's. loadtest-images rather than
+        # loadtest-setup: nothing in the capture runs the host binary, and
+        # building it compiled the tree a second time, before the Docker
+        # build compiled it again (139 s on 2026-12-05).
+        run: make loadtest-images pgo-refresh
 
       - name: Fail if profile unchanged or missing
         if: steps.guard.outputs.skip != 'true'

@@ -49,7 +49,15 @@ from three traffic legs:
    - **hit leg** — mirrors §3.2 hit-only (30k RPS, `const_rate.js`),
    - **miss leg** — mirrors §3.3 miss-storm (8k RPS),
    - **mixed leg** — reuses §3.6 `k6.js` verbatim (10k RPS, 60/15/10
-     split).
+     split). Since 2026-12-05 the capture shortens this leg to
+     `PGO_LEG_SECONDS` (90 s by default) with the script's `DURATION`
+     variable, as it already did for the other two legs. The profile
+     window is unchanged: it was always taken inside the first 70 s of
+     the leg. The nightly §3.6 scenario keeps the script's own 300 s.
+     The script used to ignore `DURATION`. It now applies to every
+     caller of the script: the load legs of §5.6.a and §5.6.b, which
+     already passed 90 s and 120 s, take those durations instead of
+     300 s.
 2. Legs are merged (`go tool pprof -proto`) and installed as
    `cmd/bouine/default.pgo`, next to the main package. The file is
    **committed** and tracked; `bench/pgo/.stack/` intermediates are

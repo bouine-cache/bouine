@@ -118,11 +118,14 @@ run_leg() {
         run --quiet "/scenarios/lib/const_rate.js" &
       ;;
     mixed_js)
-      # Mixed realistic leg reuses the §3.6 script verbatim; its internal
-      # 10k RPS executor is fine for the profile window.
+      # Mixed realistic leg reuses the §3.6 script (its internal 10k RPS
+      # executor is fine for the profile window), shortened to
+      # LEG_SECONDS by DURATION: the script's own 300s belongs to the
+      # nightly scenario, and the profile only needs the ramp delay and
+      # PROFILE_SECS of load.
       docker compose -f "$COMPOSE_FILE" run --rm --no-deps \
         --entrypoint k6 \
-        -e BASE_URL="$target" \
+        -e BASE_URL="$target" -e DURATION="${LEG_SECONDS}s" \
         load-gen \
         run --quiet "/scenarios/3.6_mixed_realistic/k6.js" &
       ;;

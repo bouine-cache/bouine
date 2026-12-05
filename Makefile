@@ -344,14 +344,17 @@ ensure-buildx:
 		docker buildx version; \
 	fi
 
-.PHONY: loadtest-setup
-loadtest-setup: build ensure-buildx ## Build all TUT images + origin for load testing.
+.PHONY: loadtest-images
+loadtest-images: ensure-buildx ## Build the load-test Docker images only (no host binary).
 	DOCKER_BUILDKIT=1 docker build -t bouine:loadtest .
 	DOCKER_BUILDKIT=1 docker build -t bouine-test-origin:loadtest test/integration/origin/
 	DOCKER_BUILDKIT=1 docker build -t bouine-load-gen:bash -f $(LOADTEST_DIR)/load-gen.Dockerfile $(LOADTEST_DIR)
 	@echo "bouine:loadtest, bouine-test-origin:loadtest and bouine-load-gen:bash images built."
 	@echo "Pull NGINX/Varnish/Envoy base images:"
 	docker compose -f $(LOADTEST_DIR)/docker-compose.yaml pull nginx varnish envoy 2>/dev/null || true
+
+.PHONY: loadtest-setup
+loadtest-setup: build loadtest-images ## Build all TUT images + origin for load testing.
 
 .PHONY: loadtest-cluster
 loadtest-cluster: ## Run cluster and stress scenarios (requires K8s).

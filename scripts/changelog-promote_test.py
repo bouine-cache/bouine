@@ -81,6 +81,18 @@ def test_version_already_exists(tmp: Path) -> None:
     assert rc != 0, "expected non-zero rc for duplicate version"
 
 
+def test_unassembled_fragments(tmp: Path) -> None:
+    changelog = tmp / "CHANGELOG.md"
+    changelog.write_text(MINIMAL)
+    cp.CHANGELOG = changelog
+    fragment = tmp / "changelog.d" / "42.fixed.md"
+    fragment.parent.mkdir()
+    fragment.write_text("A fix.")
+    rc = cp.main([sys.argv[0], "0.2.0", "2026-06-15"])
+    assert rc != 0, "expected non-zero rc with unassembled fragments"
+    assert changelog.read_text() == MINIMAL
+
+
 def test_v_prefix_stripped(tmp: Path) -> None:
     result = run_promote(tmp, "v0.3.0", "2026-07-01")
     assert "## [0.3.0] - 2026-07-01" in result
@@ -123,6 +135,7 @@ def main() -> int:
     tests = [
         test_basic_promotion,
         test_version_already_exists,
+        test_unassembled_fragments,
         test_v_prefix_stripped,
         test_empty_unreleased,
         test_missing_unreleased_section,

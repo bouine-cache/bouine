@@ -45,6 +45,27 @@ jobs:
             exit 1
           fi
 
+  changelog:
+    name: Changelog fragments
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: Test the changelog scripts
+        run: |
+          python3 scripts/changelog-fragments_test.py
+          python3 scripts/changelog-promote_test.py
+      - name: Check changelog fragments
+        run: |
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            python3 scripts/changelog-fragments.py check --base "${{ github.event.pull_request.base.sha }}"
+          elif [ "${{ github.event.before }}" = "0000000000000000000000000000000000000000" ]; then
+            echo "new branch: no earlier tip to check against"
+          else
+            python3 scripts/changelog-fragments.py check --base "${{ github.event.before }}"
+          fi
+
   prek:
     name: prek
     runs-on: [self-hosted, ci]

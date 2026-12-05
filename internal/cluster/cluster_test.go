@@ -805,6 +805,23 @@ func TestMergeRemoteState_BadFrameNoOp(t *testing.T) {
 	require.Len(t, c.Members(), 1)
 }
 
+// TestMergeRemoteState_BeforeHandleStored pins the startup window in
+// which memberlist's stream listener already answers peers while New
+// has not stored the handle yet: a node booting next to this one joins
+// this node's seed address, and its push/pull lands in that window.
+// The exchange used to dereference the nil handle and take the process
+// down. The frame is a real digest so that only the missing handle can
+// end the call early.
+func TestMergeRemoteState_BeforeHandleStored(t *testing.T) {
+	t.Parallel()
+
+	c := &Cluster{}
+	buf := EncodeRingDigestState(api.RingDigest{Hash: 1, Size: 1})
+	require.NotEmpty(t, buf)
+
+	assert.NotPanics(t, func() { c.MergeRemoteState(buf, true) })
+}
+
 // TestAddPeer_DoesNotDuplicateVnodes verifies that calling addPeer
 // multiple times for the same peer name does not accumulate duplicate
 // vnodes in the ring (issue #648 Bug 2). Over HPA scale-up/down cycles,

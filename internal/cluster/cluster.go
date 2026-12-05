@@ -123,9 +123,15 @@ type Cluster struct {
 	// reason the slogAdapter and metrics fields hold atomics. A plain
 	// field raced with SetInvalidator under -race in the integration
 	// suite.
-	inv    atomic.Pointer[Invalidator]
+	inv atomic.Pointer[Invalidator]
+	// ml is stored atomically for the same reason as inv: memberlist's
+	// stream listener answers a peer's push/pull through the delegate
+	// (MergeRemoteState reads the handle), and the listener is up
+	// before memberlist.Create returns to New and the handle can be
+	// stored. The handle is nil until then, and MergeRemoteState skips
+	// an exchange that arrives in that window.
+	ml     atomic.Pointer[memberlist.Memberlist]
 	logger observability.Logger
-	ml     *memberlist.Memberlist
 	ring   *ring
 	peers  map[string]*Member // keyed by NodeName
 	// metrics is stored atomically: memberlist goroutines (gossip
@@ -283,7 +289,7 @@ func New(cfg Config) (*Cluster, error) {
 	if err != nil {
 		return nil, fmt.Errorf("cluster: create memberlist: %w", err)
 	}
-	c.ml = ml
+	c.ml.Store(ml)
 	c.addPeer(cfg.NodeName, cfg.PeerInfo)
 	c.startReconcileLoop(cfg.ReconcileInterval)
 	return c, nil
@@ -308,7 +314,7 @@ func (c *Cluster) Join(seeds []string) (int, error) {
 	if len(seeds) == 0 {
 		return 0, nil
 	}
-	n, err := c.ml.Join(seeds)
+	n, err := c.ml.Load().Join(seeds)
 	if err != nil {
 		return n, fmt.Errorf("cluster: join %v: %w", seeds, err)
 	}
@@ -368,10 +374,11 @@ func (c *Cluster) Leave(ctx context.Context) error {
 		c.applyWg.Wait()
 	}
 	c.adapter.markClosing()
-	if err := c.ml.Leave(0); err != nil {
+	ml := c.ml.Load()
+	if err := ml.Leave(0); err != nil {
 		c.logger.Warn("cluster leave error", "error", err)
 	}
-	return c.ml.Shutdown()
+	return ml.Shutdown()
 }
 
 // ---- memberlist.Delegate interface ----
@@ -711,9 +718,9 @@ func (c *Cluster) QueueBroadcast(msg []byte) {
 	//
 	// In eventual mode, there is no HTTP fan-out, so the direct
 	// SendBestEffort remains the primary delivery path.
-	if c.ml != nil && c.cfg.Mode != config.ClusterModeStrong {
-		for _, n := range c.ml.Members() {
-			_ = c.ml.SendBestEffort(n, msg)
+	if ml := c.ml.Load(); ml != nil && c.cfg.Mode != config.ClusterModeStrong {
+		for _, n := range ml.Members() {
+			_ = ml.SendBestEffort(n, msg)
 		}
 	}
 }
@@ -804,12 +811,21 @@ func (c *Cluster) MergeRemoteState(buf []byte, join bool) {
 	if len(buf) == 0 {
 		return
 	}
+	ml := c.ml.Load()
+	if ml == nil {
+		// The handle is not stored yet (see the ml field): the peer
+		// reached this node's listener inside the window where New is
+		// still running memberlist.Create. Nothing is lost by skipping:
+		// the remote digest is only compared, never stored, the node
+		// holds no peer to prune and has not joined anyone yet.
+		return
+	}
 	remote, err := DecodeRingDigestState(buf)
 	if err != nil {
 		c.logger.Debug("cluster: bad remote state", "error", err)
 		return
 	}
-	liveMembers := c.ml.Members()
+	liveMembers := ml.Members()
 	local := c.Digest()
 	if local.Hash != remote.Hash {
 		c.logger.Debug("cluster: ring digest mismatch, re-syncing",
@@ -867,7 +883,7 @@ func (c *Cluster) pruneStalePeers(liveMembers []*memberlist.Node) {
 //     a dead IP indefinitely). The entry is re-read from the
 //     memberlist node metadata and refreshed in place.
 func (c *Cluster) reconcileOnce() {
-	liveMembers := c.ml.Members()
+	liveMembers := c.ml.Load().Members()
 	c.pruneStalePeers(liveMembers)
 	for _, n := range liveMembers {
 		info, err := DecodePeerInfoMeta(n.Meta)

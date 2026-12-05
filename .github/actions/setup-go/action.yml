@@ -1,0 +1,79 @@
+# Composite Go setup for jobs on the self-hosted runner pool.
+#
+# The runner image (bouine-infra k8s/runners/Dockerfile, v5+) bakes a pinned
+# Go toolchain. When the baked version matches the requested one, this action
+# is a no-op and the job skips the ~25 s actions/setup-go download — runner
+# pods are ephemeral, so nothing persisted between jobs and every job paid
+# that cost. On any mismatch (stale image, GitHub-hosted runner, images
+# without a toolchain) it falls back to actions/setup-go, so the workflows
+# work unchanged before the image exists and after a Go bump lands ahead of
+# an image rebuild.
+#
+# The requested version must be concrete (e.g. 1.27.4), not a range, or the
+# baked-toolchain match can never succeed.
+name: setup-go
+description: >-
+  Use the Go toolchain baked into the runner image when it matches the
+  requested version; otherwise fall back to actions/setup-go.
+
+inputs:
+  go-version:
+    description: Concrete Go version to use, e.g. 1.27.4.
+    required: false
+    default: ''
+  go-version-file:
+    description: File to read the version from (e.g. go.mod; toolchain directive, else the go directive). Mutually exclusive with go-version.
+    default: ''
+
+runs:
+  using: composite
+  steps:
+    - name: Check for a matching baked toolchain
+      id: baked
+      shell: bash
+      env:
+        WANTED_VERSION: ${{ inputs.go-version }}
+        WANTED_FROM_FILE: ${{ inputs.go-version-file }}
+      run: |
+        set -euo pipefail
+        # Passed via env, not inline expressions, so a crafted input can
+        # never execute as shell (script-injection rule, cf. release-pgo.yml).
+        expected=""
+        if [ -n "$WANTED_VERSION" ]; then
+            expected="go$WANTED_VERSION"
+        elif [ -n "$WANTED_FROM_FILE" ]; then
+            # The toolchain directive already carries the "go" prefix; the
+            # go directive does not.
+            expected="$(awk '$1 == "toolchain" { print $2; exit }' "$WANTED_FROM_FILE")"
+            if [ -z "$expected" ]; then
+                expected="go$(awk '$1 == "go" { print $2; exit }' "$WANTED_FROM_FILE")"
+            fi
+        fi
+        # The runner image installs Go under /usr/local/go, but the runner
+        # process builds its own PATH for job shells and drops that entry,
+        # so a PATH lookup alone misses the baked toolchain (observed
+        # 2026-12-05: every v5 job silently fell back to actions/setup-go).
+        go_bin="$(command -v go 2>/dev/null || true)"
+        if [ -z "$go_bin" ] && [ -x /usr/local/go/bin/go ]; then
+            go_bin=/usr/local/go/bin/go
+            # GITHUB_PATH publishes the entry to every later step of the job.
+            echo "/usr/local/go/bin" >> "$GITHUB_PATH"
+        fi
+        actual=""
+        if [ -n "$go_bin" ]; then
+            actual="$("$go_bin" version 2>/dev/null | awk '{print $3}' || true)"
+        fi
+        if [ -n "$expected" ] && [ "$actual" = "$expected" ]; then
+            echo "match=true" >> "$GITHUB_OUTPUT"
+            echo "Using baked Go toolchain: $actual"
+        else
+            echo "match=false" >> "$GITHUB_OUTPUT"
+            echo "No matching baked toolchain (found: ${actual:-none}, want: ${expected:-any}) — falling back to actions/setup-go"
+        fi
+    - name: Set up Go (fallback)
+      uses: actions/setup-go@v7
+      if: steps.baked.outputs.match != 'true'
+      with:
+        go-version: ${{ inputs.go-version }}
+        go-version-file: ${{ inputs.go-version-file }}
+        cache: false

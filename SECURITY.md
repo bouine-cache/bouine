@@ -168,7 +168,9 @@ We follow a standard 90-day embargo, extendable by mutual agreement if a
 fix is non-trivial. Once a fix lands in a tagged release:
 
 - A GHSA advisory is published.
-- A `CHANGELOG.md` entry is added under the `### Security` section.
+- A `changelog.d/<id>.security.md` fragment, added by the fix PR, places
+  the entry under the `### Security` section of `CHANGELOG.md` in the
+  release that ships the fix.
 - The threat model is updated with the new control.
 - We request a CVE if the issue is exploitable in default
   configurations.

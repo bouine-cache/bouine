@@ -243,7 +243,8 @@ in `internal/cache/downstreamcc_test.go`.
   collision resolution).
 - `docs/architecture.md` §3.1: L3 feature-list addition only.
 - Runbook `docs/runbook/58-downstream-freshness-sync.md` + README row.
-- `CHANGELOG.md` entries under `## [Unreleased]`.
+- Changelog fragments under `changelog.d/`, one `<id>.<type>.md` per entry
+  (ADR-0080).
 - Dashboard: `sync-cdc` badge in the route features panel
   (`internal/dashboard/templates/models.go` — a models.go change only,
   no `.templ` edit, so no `templ generate` output changed).

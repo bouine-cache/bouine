@@ -1,6 +1,9 @@
 # ADR-0079: Changelog promotion in the release-prepare PR
 
-- **Status**: Accepted
+- **Status**: Accepted; amended by ADR-0080 (2026-12-05): the
+  release-prepare PR assembles the `changelog.d/` fragments before the cut,
+  and the pre-push reminder hook named below is replaced by a blocking
+  fragment check
 - **Date**: 2026-12-02
 - **Deciders**: @thylong
 - **Phase**: tooling

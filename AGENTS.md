@@ -346,14 +346,20 @@ Observability is a product feature, not an afterthought.
   surface.
 - README stays a quickstart. Deep content lives under `docs/`.
 - Diagrams use Mermaid in Markdown; no binary images committed.
-- `CHANGELOG.md` entries are append-only under `## [Unreleased]` —
-  never edit, reorder, or delete entries added on another branch.
-  This makes `CHANGELOG.md` conflict-free by construction except for
-  insertion order under the same section heading, whose resolution is
-  mechanical: keep **both** sides, upstream (`main`) entry first,
-  then the branch's. This is the resolution to use for any
-  `CHANGELOG.md` conflict when rebasing or merging; it makes rebases
-  resolve on the first try instead of needing a hand-merged fixup.
+- A release note is one file per entry under `changelog.d/`, never an
+  edit to `CHANGELOG.md` (ADR-0080). A PR with `feat` or `fix` commits
+  must add at least one; CI and the pre-push hook reject it otherwise.
+  - Name the file `<id>.<type>.md`: `<id>` is the PR or issue number,
+    or a unique kebab-case slug when no number exists yet; `<type>` is
+    one of `added`, `changed`, `deprecated`, `removed`, `fixed`,
+    `security`.
+  - The file holds the entry text without its list marker, wrapped like
+    the entries of `CHANGELOG.md`. A PR may add several.
+  - Other PRs add one only when the change matters to operators.
+  - `CHANGELOG.md` is written only in the release-prepare PR:
+    `python3 scripts/changelog-fragments.py assemble` folds the
+    fragments into `## [Unreleased]`, then
+    `python3 scripts/changelog-promote.py X.Y.Z` cuts the section.
 - TODO (doc-lint): add a CI check that fails when any file path, `make`
   target, ADR number, or `§` reference cited in this file no longer
   resolves. Until it exists, references here are verified by review only.
@@ -612,7 +618,7 @@ Before declaring a change ready:
   committed alongside `_templ.go` files.
 - [ ] If config: `config.Validate` updated and the new field documented.
 - [ ] If public API: SDK types updated, semver impact noted.
-- [ ] Godoc + changelog entry.
+- [ ] Godoc + a `changelog.d/` fragment for `feat`/`fix` PRs (§10).
 - [ ] ADR added if architectural.
 - [ ] No secrets, no PII, no production hostnames.
 - [ ] `HANDOFF.md` removed if you created one.

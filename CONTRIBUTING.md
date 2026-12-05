@@ -100,6 +100,8 @@ review.
 - [ ] If you touched a threat row: `docs/security/threat-model.md`
       updated in the same PR.
 - [ ] Godoc updated.
+- [ ] Changelog fragment added under `changelog.d/` (required for `feat`
+      and `fix` PRs).
 - [ ] ADR added under `docs/decisions/` if the change is architectural.
 - [ ] No secrets, no PII, no production hostnames committed.
 - [ ] `HANDOFF.md` removed if you created one.
@@ -126,7 +128,9 @@ The `-s` flag adds the `Signed-off-by:` trailer required by the DCO
 (see [below](#developer-certificate-of-origin-dco)).
 
 The `commit-msg` prek hooks validate the header prefix and enforce
-the DCO sign-off. Release notes are generated from these prefixes.
+the DCO sign-off. GitHub release notes are generated from these
+prefixes; the curated `CHANGELOG.md` is assembled from the
+`changelog.d/` fragments.
 
 ---
 
@@ -191,6 +195,9 @@ the document in the same PR. CI fails otherwise.
 - Every exported identifier has a godoc.
 - Every layer has a `doc.go`.
 - Operator-facing changes update `docs/runbook/`.
+- Release notes go in one fragment file per entry under `changelog.d/`;
+  `CHANGELOG.md` is written only in the release-prepare PR
+  ([`AGENTS.md §10`](AGENTS.md)).
 - Architectural decisions get an ADR under `docs/decisions/`.
 - Diagrams use Mermaid in Markdown; no binary images.
 

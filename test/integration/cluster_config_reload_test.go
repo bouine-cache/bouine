@@ -16,12 +16,15 @@ import (
 
 // Phase 2 (issue #951): config reload swaps the route table and pool
 // targets on a live 3-node strong cluster, fanned out to every peer.
+// The three tests below run on their own stack (sharedReloadCluster):
+// they rewrite the nodes' boot config, which must not leak into the
+// shared stack the other strong-mode tests run on.
 
 // TestStrong_ConfigReloadFanoutConverges: edit the boot config on
 // node 0 (add a pool target), reload, and verify the generation bumps
 // on every peer (fan-out convergence).
 func TestStrong_ConfigReloadFanoutConverges(t *testing.T) {
-	s := sharedCluster(t, "strong")
+	s := sharedReloadCluster(t)
 
 	before := statusGen(t, s, 0)
 
@@ -55,7 +58,7 @@ func TestStrong_ConfigReloadFanoutConverges(t *testing.T) {
 // report applied_all only when every live peer acks; the reload still
 // applies locally.
 func TestStrong_ConfigReloadKeyFormGate(t *testing.T) {
-	s := sharedCluster(t, "strong")
+	s := sharedReloadCluster(t)
 
 	for n := 0; n < 3; n++ {
 		s.EditNodeConfig(t, n, func(cfg string) string {
@@ -80,7 +83,7 @@ func TestStrong_ConfigReloadKeyFormGate(t *testing.T) {
 // TestStrong_ConfigReloadPoolTargetSwapUnderTraffic: swap the pool
 // target list while traffic flows; requests keep succeeding.
 func TestStrong_ConfigReloadPoolTargetSwapUnderTraffic(t *testing.T) {
-	s := sharedCluster(t, "strong")
+	s := sharedReloadCluster(t)
 
 	stop := make(chan struct{})
 	done := make(chan struct{})

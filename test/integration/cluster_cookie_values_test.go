@@ -57,6 +57,20 @@ func TestStrong_CookieValuesClusterPartitioning(t *testing.T) {
 		}
 		return s.GetWithHostAndHeaders(t, n, path, host, hdrs)
 	}
+	// hitOn requests path from node n until the node answers HIT and
+	// returns that response. A node that does not own the variant
+	// fetches the origin itself and hands the object to the owner in
+	// the background; asked again elsewhere before that hand-off lands,
+	// the owner has nothing and the asking node fetches the origin
+	// again (a MISS, with a fresh body).
+	hitOn := func(n int, cookie string) *driver.Response {
+		var resp *driver.Response
+		driver.RetryUntil(t, 5*time.Second, 100*time.Millisecond, func() bool {
+			resp = get(n, cookie)
+			return resp.Header.Get("X-Cache") == "HIT"
+		})
+		return resp
+	}
 
 	// Prime the locale=en variant from node 0.
 	first := get(0, "locale=en")
@@ -68,9 +82,8 @@ func TestStrong_CookieValuesClusterPartitioning(t *testing.T) {
 	// locally, non-owners via peer fetch — and unlisted cookies riding
 	// on the request never fragment it.
 	for _, n := range []int{1, 2} {
-		resp := get(n, "locale=en; analytics=1; session=xyz")
+		resp := hitOn(n, "locale=en; analytics=1; session=xyz")
 		require.Equal(t, 200, resp.StatusCode, "node %d", n)
-		assert.Equal(t, "HIT", resp.Header.Get("X-Cache"), "node %d: same value must HIT (local or peer)", n)
 		assert.Equal(t, "render locale=en", string(resp.Body), "node %d: the en variant, never another value's body", n)
 	}
 
@@ -79,16 +92,14 @@ func TestStrong_CookieValuesClusterPartitioning(t *testing.T) {
 	fr := get(1, "locale=fr")
 	require.Equal(t, "MISS", fr.Header.Get("X-Cache"))
 	require.Equal(t, "render locale=fr", string(fr.Body))
-	frAgain := get(2, "locale=fr; other=1")
-	require.Equal(t, "HIT", frAgain.Header.Get("X-Cache"))
+	frAgain := hitOn(2, "locale=fr; other=1")
 	require.Equal(t, "render locale=fr", string(frAgain.Body))
 
 	// No cookie at all: the empty-value variant, its own body.
 	anon := get(2, "")
 	require.Equal(t, "MISS", anon.Header.Get("X-Cache"))
 	require.Equal(t, "render locale=", string(anon.Body))
-	anonAgain := get(0, "")
-	require.Equal(t, "HIT", anonAgain.Header.Get("X-Cache"))
+	anonAgain := hitOn(0, "")
 	require.Equal(t, "render locale=", string(anonAgain.Body))
 
 	// A primary-key purge clears EVERY value variant of the URL.

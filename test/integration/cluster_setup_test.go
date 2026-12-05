@@ -58,6 +58,31 @@ func sharedFastPeerCluster(t *testing.T) *driver.ClusterStack {
 	return s
 }
 
+// sharedReloadCluster boots (once) a dedicated strong-mode stack for the
+// config-reload tests (issue #951). Those tests edit the nodes' boot
+// config and reload it, and the edits outlive the test: on the shared
+// strong stack, TestStrong_ConfigReloadFanoutConverges left an
+// unreachable pool target (127.0.0.1:1) on every node, and the test
+// config enables no passive health, so the pool kept round-robining
+// into it and about half of the origin fetches of every later test on
+// that stack answered 502.
+func sharedReloadCluster(t *testing.T) *driver.ClusterStack {
+	t.Helper()
+	const key = "strong+reload"
+	clusterMu.Lock()
+	defer clusterMu.Unlock()
+	if s, ok := clusterStacks[key]; ok {
+		return s
+	}
+	s := driver.BootCluster(t, driver.ClusterOptions{
+		Mode:          "strong",
+		NoAutoCleanup: true,
+	})
+	clusterClean = append(clusterClean, s.Down)
+	clusterStacks[key] = s
+	return s
+}
+
 func TestMain(m *testing.M) {
 	code := m.Run()
 	clusterMu.Lock()

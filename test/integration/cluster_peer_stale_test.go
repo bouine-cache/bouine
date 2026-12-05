@@ -3,12 +3,16 @@
 package integration_test
 
 import (
+	"encoding/json"
 	"fmt"
+	"net/url"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/bouine-cache/bouine/pkg/bouineapi"
 	"github.com/bouine-cache/bouine/test/integration/driver"
 )
 
@@ -27,14 +31,38 @@ func TestStrong_PeerServedStaleIsRevalidated(t *testing.T) {
 	const host = "peer-stale.test"
 	path := fmt.Sprintf("/stale?x=peer-stale-%d", time.Now().UnixNano())
 
-	first := s.GetWithHost(t, 0, path, host)
-	require.Equal(t, 200, first.StatusCode)
+	// Prime through the ring owner so the reference body is the copy
+	// the owner stores. Primed through a non-owner instead, the origin
+	// fetch runs on that node and the object reaches the owner through
+	// the background write-to-owner RPC: until it lands, a peer fetch
+	// misses at the owner and the asking node fetches the origin again,
+	// and the stored body (a new one on every fetch) then differs from
+	// the priming response.
+	owner := ownerNode(t, s, host, path)
+	nonOwner := -1
+	for _, i := range s.AliveNodes() {
+		if i != owner {
+			nonOwner = i
+			break
+		}
+	}
+	require.NotEqual(t, -1, nonOwner, "a 3-node cluster always has a non-owner")
+
+	first := s.GetWithHost(t, owner, path, host)
+	require.Equal(t, "MISS", first.Header.Get("X-Cache"))
 	primed := string(first.Body)
 
-	nonOwner := nonOwnerNode(t, s, path, host)
-
 	// Let the object go stale (max-age=1), then only ever ask the
-	// non-owner: the owner sees no client request for this key.
+	// non-owner: the owner sees no client request for this key. The
+	// non-owner holds no copy of its own, so the body it serves is the
+	// owner's.
+	//
+	// No fresh hit is asserted before that: the origin stamps its
+	// responses with a Date of one-second granularity, and when that
+	// Date names the previous second the stored copy already carries
+	// an age of one second when it lands (RFC 9111 §4.2.3), which is
+	// the whole of max-age. The copy is then stale on arrival, and the
+	// assertions below hold either way.
 	time.Sleep(1500 * time.Millisecond)
 	resp := s.GetWithHost(t, nonOwner, path, host)
 	require.Equal(t, "STALE", resp.Header.Get("X-Cache"))
@@ -51,18 +79,20 @@ func TestStrong_PeerServedStaleIsRevalidated(t *testing.T) {
 		"a peer-served stale object must be refreshed (issue #857)")
 }
 
-// nonOwnerNode returns an alive node that serves path from a peer, i.e.
-// a node that does not own the key. The wire header is gone, so the
-// peer serve is identified through the source label on the node's
-// requests metric.
-func nonOwnerNode(t *testing.T, s *driver.ClusterStack, path, host string) int {
+// ownerNode returns the index of the node that owns path on the ring
+// for host, as the explain surface reports it to any node: the cluster
+// view names the ring owner next to the key.
+func ownerNode(t *testing.T, s *driver.ClusterStack, host, path string) int {
 	t.Helper()
-	for _, i := range s.AliveNodes() {
-		if s.GetWithHost(t, i, path, host).Header.Get("X-Cache") == "HIT" &&
-			s.MetricValueWithLabels(t, i, "bouine_requests_total", `source="peer"`) > 0 {
+	code, body := s.AdminGet(t, 0, "/v1/explain?url="+url.QueryEscape("http://"+host+path))
+	require.Equal(t, 200, code, "explain body: %s", body)
+	var doc bouineapi.ExplainResult
+	require.NoError(t, json.Unmarshal(body, &doc))
+	for i, node := range s.Nodes {
+		if strings.HasPrefix(doc.Cluster.OwnerPeer, node.Name+" ") {
 			return i
 		}
 	}
-	require.FailNow(t, "no alive node serves the key from a peer")
+	require.FailNow(t, "the explain document names no alive node as the ring owner", "owner_peer: %q", doc.Cluster.OwnerPeer)
 	return -1
 }

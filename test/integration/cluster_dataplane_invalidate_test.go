@@ -32,21 +32,18 @@ func TestStrong_DataPlaneInvalidatePropagates(t *testing.T) {
 		return resp.Header.Get("X-Cache") == "HIT"
 	})
 
-	// Warm every node and identify the owner: in strong mode only the
-	// owner stores the object, so its GET is served from the local store
-	// (source "hot" on the metrics channel) while non-owners peer-fetch
-	// (source "peer"). Record each node's pre-invalidation body.
+	// Warm every node and record each node's pre-invalidation body. The
+	// owner comes from the explain surface, not from the request
+	// counter: on the fast path the local hit is written to the client
+	// before it is counted, so a scrape sent right behind the response
+	// can miss it.
 	preBody := make(map[int]string)
-	owner := -1
+	owner := ownerNode(t, s, crossNodeHost, path)
 	for _, i := range s.AliveNodes() {
 		resp := s.GetWithHost(t, i, path, crossNodeHost)
 		require.Equal(t, "HIT", resp.Header.Get("X-Cache"), "node %d must serve a HIT after warm-up", i)
 		preBody[i] = string(resp.Body)
-		if s.MetricValueWithLabels(t, i, "bouine_requests_total", `source="hot"`) > 0 {
-			owner = i
-		}
 	}
-	require.NotEqual(t, -1, owner, "exactly one node must own the key")
 
 	// Pick a non-owner to send the invalidating POST through — the exact
 	// production shape of the bug: the request lands behind a load

@@ -67,8 +67,12 @@ func TestStrong_PeerServedStaleIsRevalidated(t *testing.T) {
 	resp := s.GetWithHost(t, nonOwner, path, host)
 	require.Equal(t, "STALE", resp.Header.Get("X-Cache"))
 	require.Equal(t, primed, string(resp.Body), "the stale copy is served while it is refreshed")
-	require.Greater(t, s.MetricValueWithLabels(t, nonOwner,
-		"bouine_requests_total", `cache_result="STALE",source="peer"`), 0.0,
+	// The fast path writes the response before it counts the serve, so
+	// a scrape sent right behind the response can miss it.
+	require.Eventually(t, func() bool {
+		return s.MetricValueWithLabels(t, nonOwner,
+			"bouine_requests_total", `cache_result="STALE",source="peer"`) > 0
+	}, 5*time.Second, 50*time.Millisecond,
 		"the stale peer serve must be attributed source=peer on the metrics channel")
 
 	// The refresh runs in the background and is forwarded to the owner;

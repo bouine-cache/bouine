@@ -66,6 +66,12 @@ runs:
         if [ -n "$expected" ] && [ "$actual" = "$expected" ]; then
             echo "match=true" >> "$GITHUB_OUTPUT"
             echo "Using baked Go toolchain: $actual"
+            # setup-go publishes one more entry we must match: $GOPATH/bin,
+            # where `go install` puts the tools several gates shell out to.
+            # Skip it and every go-installed binary becomes uncallable in
+            # later steps (observed 2026-12-05 on the v0.7.5 push run:
+            # govulncheck and benchstat both died with exit 127).
+            echo "$("$go_bin" env GOPATH)/bin" >> "$GITHUB_PATH"
         else
             echo "match=false" >> "$GITHUB_OUTPUT"
             echo "No matching baked toolchain (found: ${actual:-none}, want: ${expected:-any}) — falling back to actions/setup-go"

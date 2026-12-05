@@ -311,6 +311,12 @@ run_diff() {
     if ! command -v benchstat >/dev/null 2>&1; then
         echo ">>> benchstat not found; installing..."
         go install golang.org/x/perf/cmd/benchstat@latest
+        # go install puts it in $GOPATH/bin, which job shells on the
+        # self-hosted runners do not always carry (the same PATH
+        # sanitization .github/actions/setup-go works around); make it
+        # callable for the rest of this script.
+        PATH="$(go env GOPATH)/bin:$PATH"
+        export PATH
     fi
     if [ ! -f "$RESULTS_DIR/baseline.txt" ]; then
         echo ">>> no baseline — copy $OUTFILE to $RESULTS_DIR/baseline.txt first"

@@ -124,6 +124,15 @@ jobs:
         with:
           go-version: ${{ env.GO_VERSION }}
           cache: false
+      # GOCACHE of the `ci` runners sits on one volume shared by every
+      # runner pod (k8s/runners/runners.yaml in bouine-infra), which is what
+      # lets a job reuse what an earlier job compiled. That volume shares
+      # the node's disk with everything else, and the disk ran full on
+      # 2026-11-30. The fill level goes into every test log, so that a job
+      # failing on a missing go-build file (23 in the week to 2026-12-05)
+      # can be read against it.
+      - name: Go build cache volume
+        run: df -h "$(go env GOCACHE)" | tail -1
       - run: go test -race -count=1 -timeout=120s -coverprofile=coverage.out ./...
       - name: Coverage summary
         run: go tool cover -func=coverage.out | tail -1

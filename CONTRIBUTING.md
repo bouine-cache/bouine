@@ -57,7 +57,9 @@ module dependencies, installs prek hooks, and verifies the build and
 short tests pass. `make hooks` is **mandatory**. Bypassing prek
 (`--no-verify`, `SKIP=`) is forbidden by [`AGENTS.md §2.11`](AGENTS.md).
 CI re-runs `prek run --all-files` as its first stage; bypassed local
-hooks still fail the build.
+hooks still fail the build. The one exception is `go-test-short`, which
+CI skips because its `test (ubuntu-latest)` job runs the full suite
+([`ADR-0081`](docs/decisions/0081-ci-skips-the-short-test-hook.md)).
 
 ---
 

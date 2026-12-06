@@ -7,6 +7,7 @@ package cmd
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"os"
@@ -714,6 +715,15 @@ func applyClusterClosures(cfg *cache.HandlerConfig, e *engine, rs *runState) {
 			putCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cluster.PeerFetchTimeout)
 			defer cancel()
 			if err := rs.peerFetcher.Put(putCtx, owner, obj); err != nil {
+				// Oversize is deterministic — every fill of this object
+				// skips forever — unlike transient put errors, so it warns
+				// like the gossip oversized-drop path (issue #754).
+				if errors.Is(err, cluster.ErrPeerPutOversize) {
+					e.logger.Warn("peer put skipped: object exceeds the peer body ceiling",
+						"owner", owner.Name, "key", obj.Key,
+						"body_bytes", len(obj.Body), "ceiling", api.MaxPeerObjectBytes)
+					return
+				}
 				e.logger.Debug("peer put error (non-fatal)",
 					"owner", owner.Name, "key", obj.Key, "error", err)
 			}

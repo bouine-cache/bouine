@@ -226,10 +226,12 @@ func NewMinimal(addr string, readyFn func() bool, conditionsFn func() []Conditio
 	sh.Store(handler)
 	s.swap = sh
 	s.inner = &fasthttp.Server{
-		Handler:               sh.ServeRequest,
-		ReadTimeout:           5 * time.Second,
-		WriteTimeout:          5 * time.Second,
-		IdleTimeout:           DefaultAdminIdleTimeout,
+		Handler:      sh.ServeRequest,
+		ReadTimeout:  5 * time.Second,
+		WriteTimeout: 5 * time.Second,
+		IdleTimeout:  DefaultAdminIdleTimeout,
+		// The minimal server serves no peer RPCs; bodies stay small.
+		MaxRequestBodySize:    fasthttp.DefaultMaxRequestBodySize,
 		NoDefaultServerHeader: true,
 		// Route fasthttp's internal error diagnostics into slog instead
 		// of its raw stderr default logger; see FastHTTPLogger.
@@ -279,10 +281,14 @@ func New(cfg Config) *Server {
 	s := &Server{cfg: cfg, addr: cfg.Addr}
 	handler := stripProxyPrefix(s.fullHandler())
 	s.inner = &fasthttp.Server{
-		Handler:               handler,
-		ReadTimeout:           5 * time.Second,
-		WriteTimeout:          5 * time.Second,
-		IdleTimeout:           resolveAdminIdleTimeout(cfg.IdleTimeout),
+		Handler:      handler,
+		ReadTimeout:  5 * time.Second,
+		WriteTimeout: 5 * time.Second,
+		IdleTimeout:  resolveAdminIdleTimeout(cfg.IdleTimeout),
+		// Explicit: peer put bodies ride this server, bounded by the
+		// cluster wire limit. Non-peer routes stay capped at
+		// admin.max_body_bytes by bodyLimitMiddleware.
+		MaxRequestBodySize:    int(api.MaxPeerObjectBytes),
 		NoDefaultServerHeader: true,
 		// Route fasthttp's internal error diagnostics into slog instead
 		// of its raw stderr default logger; see FastHTTPLogger.
@@ -1052,6 +1058,15 @@ func (s *Server) rateLimitMiddleware(next fasthttp.RequestHandler, perSecond int
 
 func (s *Server) bodyLimitMiddleware(next fasthttp.RequestHandler, maxBytes int) fasthttp.RequestHandler {
 	return func(ctx *fasthttp.RequestCtx) {
+		// The write-to-owner RPC (cluster.PeerPutPath) carries a full
+		// encoded object, exempt from the admin API's max_body_bytes;
+		// it is bounded by the server-level MaxRequestBodySize instead.
+		// The other peer RPCs keep the middleware cap plus their own
+		// handler-level limits (internal/cluster/handlers.go).
+		if string(ctx.Path()) == "/v1/peer/put" {
+			next(ctx)
+			return
+		}
 		if string(ctx.Method()) == "POST" && len(ctx.PostBody()) > maxBytes {
 			writeJSON(ctx, fasthttp.StatusRequestEntityTooLarge, map[string]string{"error": "request body too large"})
 			return

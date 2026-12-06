@@ -95,11 +95,10 @@ const (
 	MaxPeerFetchConcurrency = 128
 )
 
-// maxPeerFetchBytes caps the response body read from a peer during
-// binary decode. A compromised peer could send an arbitrarily large
-// payload; without a limit io.ReadAll buffers unbounded data on
-// the heap. This is the total encoded payload limit (metadata + body).
-const maxPeerFetchBytes int64 = 64 << 20
+// maxPeerFetchBytes caps the encoded payload a peer RPC may carry
+// (metadata + body), both directions — see api.MaxPeerObjectBytes.
+// Without it a compromised peer buffers unbounded data on the heap.
+const maxPeerFetchBytes = api.MaxPeerObjectBytes
 
 // Default pipelining configuration (issue #521, Phase 6.4).
 const (
@@ -154,6 +153,10 @@ var ErrPeerBlacklisted = errors.New("peer address blacklisted after consecutive 
 // context parked one keep-alive connection goroutine per queued miss
 // until the whole connection pool sat in the semaphore queue.
 var ErrPeerFetchShed = api.ErrPeerFetchShed
+
+// ErrPeerPutOversize is returned by Put when the encoded object exceeds
+// the peer body ceiling; the put is skipped before any side effect.
+var ErrPeerPutOversize = errors.New("encoded object exceeds the peer body ceiling")
 
 // errPeerAddrRetired is returned by a parked dial once the fetcher
 // closes. It reports itself as a timeout so fasthttp's pipeline worker
@@ -235,6 +238,9 @@ type PeerFetcher struct {
 	// acquisitions, so without this counter a saturated queue that sheds
 	// everything is invisible in metrics: no waits land in the histogram.
 	pShed prometheus.CounterVec
+	// pPutOversize counts write-to-owner RPCs skipped as oversized
+	// (ErrPeerPutOversize).
+	pPutOversize prometheus.Counter
 	// breaker is the per-address failure breaker: consecutive transport
 	// failures trip a cooldown so dead peer addresses fail fast
 	// instead of paying a dial timeout per RPC.
@@ -460,7 +466,19 @@ func (f *PeerFetcher) registerMetrics(reg prometheus.Registerer) {
 		Namespace: "bouine", Name: "peer_shed_total",
 		Help: "Peer-fetch/put RPCs shed because no concurrency slot freed within the queue-wait bound. Rising alongside peer_fetch_active at capacity means demand exceeds the configured peer_fetch_concurrency.",
 	}, []string{"direction"})
-	reg.MustRegister(f.pHits, f.pMisses, f.pHopLimit, dur, f.pActive, queueWait, f.pBlacklisted, &f.pShed)
+	f.pPutOversize = prometheus.NewCounter(prometheus.CounterOpts{
+		Namespace: "bouine", Name: "peer_put_oversize_total",
+		Help: "Write-to-owner RPCs skipped because the encoded object exceeds the peer body ceiling (api.MaxPeerObjectBytes).",
+	})
+	reg.MustRegister(f.pHits, f.pMisses, f.pHopLimit, dur, f.pActive, queueWait, f.pBlacklisted, &f.pShed, f.pPutOversize)
+}
+
+// incPutOversize counts a skipped oversized write-to-owner RPC. Nil-safe:
+// the fetcher works with a nil registry (tests, embedded use).
+func (f *PeerFetcher) incPutOversize() {
+	if f.pPutOversize != nil {
+		f.pPutOversize.Inc()
+	}
 }
 
 // getPipelineClient returns the PipelineClient for the given peer
@@ -1039,6 +1057,13 @@ func (f *PeerFetcher) Put(ctx context.Context, peer api.PeerInfo, obj *api.Objec
 	if obj == nil {
 		return nil
 	}
+	// Skip before any side effect (slot, breaker, doomed RPC); the
+	// post-encode check below catches header-heavy objects whose body
+	// alone fits.
+	if int64(len(obj.Body)) > maxPeerFetchBytes {
+		f.incPutOversize()
+		return fmt.Errorf("peer put %s: %w", peer.Addr, ErrPeerPutOversize)
+	}
 
 	addr := peerAddr(peer)
 	if !f.breakerAllowed(addr) {
@@ -1053,6 +1078,13 @@ func (f *PeerFetcher) Put(ctx context.Context, peer api.PeerInfo, obj *api.Objec
 	}
 	defer func() { <-f.putSem }()
 	body := storage.EncodeObject(obj)
+	// Exact check: encoded metadata can push a fitting body over the
+	// ceiling, and a 413 at the owner is indistinguishable from a dead
+	// peer in the caller's logs.
+	if int64(len(body)) > maxPeerFetchBytes {
+		f.incPutOversize()
+		return fmt.Errorf("peer put %s: %w", peer.Addr, ErrPeerPutOversize)
+	}
 	req := fasthttp.AcquireRequest()
 	defer fasthttp.ReleaseRequest(req)
 	req.Header.SetMethod(fasthttp.MethodPost)

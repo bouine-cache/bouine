@@ -498,6 +498,44 @@ func TestPeerFetcher_Put_RoundTrip(t *testing.T) {
 	assert.Equal(t, obj.Body, stored.Body)
 }
 
+// TestPeerFetcher_Put_SkipsOversize pins the sender-side ceiling: an
+// oversized object is skipped before any side effect and counted.
+func TestPeerFetcher_Put_SkipsOversize(t *testing.T) {
+	t.Parallel()
+	var requests atomic.Int64
+	srv := fasthttptest.NewServer(t, func(ctx *fasthttp.RequestCtx) {
+		requests.Add(1)
+		ctx.SetStatusCode(fasthttp.StatusOK)
+	})
+	defer srv.Close()
+	reg := prometheus.NewRegistry()
+	f := NewPeerFetcherWithConfig(PeerFetcherConfig{MaxIdleConnDuration: 100 * time.Millisecond}, reg, nil)
+	defer f.Close(context.Background())
+
+	// One byte over: the pre-encode check fires, no serialization paid.
+	oversize := &api.Object{
+		Key:        testkey.Key(11),
+		StatusCode: 200,
+		Body:       make([]byte, api.MaxPeerObjectBytes+1),
+		TTL:        60 * time.Second,
+	}
+	err := f.Put(context.Background(), api.PeerInfo{Addr: srv.Addr}, oversize)
+	require.ErrorIs(t, err, ErrPeerPutOversize)
+	require.Zero(t, requests.Load(), "an oversized put must not reach the peer")
+
+	mfs, err := reg.Gather()
+	require.NoError(t, err)
+	var oversizeCount float64
+	for _, mf := range mfs {
+		if mf.GetName() != "bouine_peer_put_oversize_total" {
+			continue
+		}
+		require.Len(t, mf.GetMetric(), 1, "one fetcher series")
+		oversizeCount = mf.GetMetric()[0].GetCounter().GetValue()
+	}
+	assert.Equal(t, float64(1), oversizeCount, "the skip must be counted")
+}
+
 func TestPeerFetcher_RecordsRoundTripLatency(t *testing.T) {
 	t.Parallel()
 	const delay = 5 * time.Millisecond

@@ -1650,8 +1650,10 @@ type AdminConfig struct {
 	// built-in limit (1000).
 	MaxBatchSize int `yaml:"max_batch_size,omitempty" json:"max_batch_size,omitempty"`
 	// MaxBodyBytes caps the request body for admin write endpoints
-	// (POST). Zero (default) applies a 1 MiB limit, matching the peer
-	// RPC request body limit in internal/cluster/handlers.go.
+	// (POST). Zero (default) applies a 1 MiB limit. The write-to-owner
+	// peer RPC (/v1/peer/put) is exempt — bounded by the cluster wire
+	// limit (api.MaxPeerObjectBytes) instead; the invalidation
+	// handlers keep their own limits (internal/cluster/handlers.go).
 	MaxBodyBytes int `yaml:"max_body_bytes,omitempty" json:"max_body_bytes,omitempty"`
 	// RateLimitPerSecond caps the number of write requests per second
 	// on the admin API. Zero (default) disables rate limiting.

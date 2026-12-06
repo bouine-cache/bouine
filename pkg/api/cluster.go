@@ -2,6 +2,12 @@ package api
 
 import "time"
 
+// MaxPeerObjectBytes is the largest encoded object a peer RPC may
+// carry (metadata + body); the fetch decode and the write-to-owner
+// request ceiling share it. The RPC timeout still bounds deliverable
+// size by link speed.
+const MaxPeerObjectBytes int64 = 64 << 20
+
 // PeerInfo describes a single cluster peer as seen by the gossip
 // layer. It is broadcast in memberlist user metadata.
 //

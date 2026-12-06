@@ -711,3 +711,31 @@ func TestValidSurrogateKey(t *testing.T) {
 	require.False(t, validSurrogateKey("a\x00b"))
 	require.False(t, validSurrogateKey("a\x7fb"))
 }
+
+// TestBodyLimitMiddlewareExemptsPeerPut: the write-to-owner path
+// bypasses the admin body cap; every other admin POST stays capped.
+func TestBodyLimitMiddlewareExemptsPeerPut(t *testing.T) {
+	t.Parallel()
+	s := &Server{cfg: Config{}}
+	served := 0
+	next := func(ctx *fasthttp.RequestCtx) {
+		served++
+		ctx.SetStatusCode(fasthttp.StatusOK)
+	}
+	mw := s.bodyLimitMiddleware(next, 1<<20)
+
+	// 2 MiB: over the 1 MiB admin cap, under the 64 MiB peer ceiling.
+	big := make([]byte, 2<<20)
+
+	putCtx := testCtxWithBody("POST", "/v1/peer/put", big)
+	mw(putCtx)
+	assert.Equal(t, fasthttp.StatusOK, putCtx.Response.StatusCode(),
+		"the peer put path must bypass the admin body cap")
+	require.Equal(t, 1, served)
+
+	purgeCtx := testCtxWithBody("POST", "/v1/purge", big)
+	mw(purgeCtx)
+	assert.Equal(t, fasthttp.StatusRequestEntityTooLarge, purgeCtx.Response.StatusCode(),
+		"non-peer admin routes must stay capped")
+	require.Equal(t, 1, served, "the capped request must not reach the handler")
+}

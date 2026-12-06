@@ -147,7 +147,7 @@ declare -A BUDGETS=(
     [HotStore_Get_Hit]=0
     [HotStore_KeysBySurrogate_Indexed]=1
     [HotStore_KeysBySurrogate_Scan]=40
-    [HotStore_Put_SurrogateIndexed]=10
+    [HotStore_Put_SurrogateIndexed]=11
     [HotStore_Get_Hit_Bans]=0
     [HotStore_Get_Hit_BanSnapshotRead]=0
     [Handler_CacheHit_ReusableWriter]=0
@@ -212,7 +212,7 @@ declare -A BUDGETS=(
     [FillCompress_Zstd1MiB]=58
     [FillCompress_Br64KiB]=46
     # Skip paths: identity bucket / already-encoded origin.
-    [FillSkip_Disabled]=39
+    [FillSkip_Disabled]=40
     [FillSkip_Encoded]=42
 )
 

@@ -189,17 +189,20 @@ const refreshGetTimeout = 5 * time.Second
 // caching larger objects should set max_response_bytes explicitly.
 const defaultMaxResponseBytes int64 = 4 << 20 // 4 MiB
 
-// defaultFetchConcurrency bounds concurrent foreground origin fetches.
-// Each buffered (non-streaming) fetch can hold up to maxResponseBytes
-// (with 2x over-allocation from bytes.Buffer), so this caps worst-case
-// buffered memory at concurrency x 2 x maxResponseBytes = 256 x 2 x 4 MiB
-// = 2 GiB; streaming misses are additionally bounded by the global tee
-// cap (max_streaming_buffer_bytes). 32 shed misses by construction once
-// miss-rate x origin-latency exceeded 32 (Little's law: a 10% miss rate
-// at 25k RPS against a 50 ms origin needed 125 slots and 75% of misses
-// burned the full fetch_wait_timeout then 503'd), so the default is
-// sized for realistic miss demand instead. Operators caching larger
-// objects should lower concurrency so that
+// defaultFetchConcurrency bounds concurrent foreground fill fetches:
+// the miss fills (acquireFetchSlot in doFetchFast) and the streaming
+// tee. Synchronous revalidation, shed refills, and background
+// refresh/revalidate fetch unslotted, bounded by the connection cap,
+// rewarmSem, and revalSem/refreshSem respectively (see doFetchBg).
+// Each buffered fetch can hold maxResponseBytes (2x over-allocation
+// from bytes.Buffer), so worst-case buffered memory is
+// 256 x 2 x 4 MiB = 2 GiB; streaming misses are additionally bounded
+// by the global tee cap (max_streaming_buffer_bytes). 32 shed misses by
+// construction once miss-rate x origin-latency exceeded 32 (Little's
+// law: a 10% miss rate at 25k RPS against a 50 ms origin needed 125
+// slots and 75% of misses burned the full fetch_wait_timeout then
+// 503'd), so the default is sized for realistic miss demand instead.
+// Operators caching larger objects should lower concurrency so that
 // concurrency x 2 x max_response_bytes stays within about two thirds
 // of GOMEMLIMIT.
 const defaultFetchConcurrency = 256
@@ -2903,13 +2906,11 @@ func (h *Handler) doFetchBg(ctx context.Context, req *fasthttp.Request) (res fet
 	// at all), this background path uses context.WithTimeout instead of
 	// DoDeadline because background callers hold a ctx they cancel on
 	// handler shutdown, and that cancellation must reach the transport.
+	//
+	// Deliberately unslotted on fetchSem (see defaultFetchConcurrency):
+	// callers are bounded by their own pools, and the old opportunistic
+	// acquire only ever starved a foreground miss.
 	fetchCtx := ctx
-
-	select {
-	case h.fetchSem <- struct{}{}:
-		defer func() { <-h.fetchSem }()
-	default:
-	}
 
 	if h.fetchTimeout > 0 {
 		var cancel context.CancelFunc

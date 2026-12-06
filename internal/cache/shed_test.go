@@ -89,6 +89,49 @@ func TestDoFetchFastPathAcquiresWithoutWaiting(t *testing.T) {
 	require.Equal(t, int64(0), counter.n.Load())
 }
 
+// TestDoFetchBgTakesNoFetchSlot pins that background and synchronous-
+// revalidation fetches never hold fetchSem (see doFetchBg): taking the
+// last free slot parks a concurrent miss for fetch_wait_timeout. The
+// check must observe the semaphore mid-fetch, since after the return
+// take-and-release is indistinguishable from never-taking.
+func TestDoFetchBgTakesNoFetchSlot(t *testing.T) {
+	t.Parallel()
+
+	originReached := make(chan struct{})
+	releaseOrigin := make(chan struct{})
+	h, counter := shedTestHandler(t, func(ctx *fasthttp.RequestCtx) {
+		close(originReached)
+		<-releaseOrigin
+		ctx.SetStatusCode(200)
+	})
+
+	req := fasthttp.AcquireRequest()
+	defer fasthttp.ReleaseRequest(req)
+	req.Header.SetMethod(fasthttp.MethodGet)
+	req.SetRequestURI("http://example.com/")
+
+	done := make(chan fetchResult, 1)
+	go func() { done <- h.doFetchBg(context.Background(), req) }()
+	<-originReached
+	require.Zero(t, len(h.fetchSem), "doFetchBg holds a fetch slot while fetching — it must stay unslotted")
+	close(releaseOrigin)
+	res := <-done
+	require.NoError(t, res.Err)
+	require.Equal(t, 200, res.StatusCode)
+	require.Zero(t, len(h.fetchSem), "doFetchBg leaked a fetch slot")
+	require.Equal(t, int64(0), counter.n.Load())
+
+	// Under saturation the fetch must still proceed without the slot: no
+	// park, no shed. The old acquire granted that only when full.
+	h2, counter2 := shedTestHandler(t, origin200("body"))
+	h2.fetchSem <- struct{}{} // hold the only slot
+	defer func() { <-h2.fetchSem }()
+	res = h2.doFetchBg(context.Background(), req)
+	require.NoError(t, res.Err)
+	require.Equal(t, 200, res.StatusCode)
+	require.Equal(t, int64(0), counter2.n.Load())
+}
+
 // TestDoFetchWaitsBrieflyThenAcquires pins that the wait bound does not
 // fire under brief contention: the fetch waits for the slot and proceeds
 // once it is freed well within the bound.

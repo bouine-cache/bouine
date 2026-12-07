@@ -96,7 +96,7 @@ jobs:
       # 2026-12-05. A failing test still fails CI, in the test job. This
       # skip is the only sanctioned one (ADR-0081, AGENTS.md §14.4);
       # every other hook still runs in CI.
-      - uses: j178/prek-action@v3.1.1
+      - uses: j178/prek-action@v3.1.2
         with:
           cache: true
           extra-args: --all-files --skip go-test-short

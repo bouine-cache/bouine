@@ -1,6 +1,8 @@
 package cache
 
 import (
+	"net/url"
+	"sort"
 	"strings"
 
 	"github.com/bouine-cache/bouine/pkg/api"
@@ -58,39 +60,129 @@ func appendKeySegs(dst []byte, scheme, host, path, rawQuery, method string, poli
 	return n + copyOverflow(dst, n, method)
 }
 
-// shouldStripParamDecoded is the decoded-view strip decision —
-// allowlist, blocklist, prefixes, then stripEmpty when every
-// occurrence of the name carries an empty value — shared by the
-// slow-path canonicalizer (appendCanonicalQuerySlowString) and the
-// explain derivation (StrippedParamNames). One decision; the
-// explain derivation cannot drift from the stored key. Unlike its
-// pre-unification explain twin, a nil value list (a name past a bad
-// escape in the raw query) still strips — consistent with the
-// canonicalizer, which emits nothing for such names.
-func (p *KeyPolicy) shouldStripParamDecoded(k string, values []string) bool {
-	if p == nil {
-		return false
+// appendCanonicalQueryString canonicalizes a query string (sorted
+// params, optional stripping). p == nil means no policy: the strip
+// and dedup decisions are nil-safe, so the segments fall through
+// unchanged — no separate no-policy twin to keep in sync.
+func appendCanonicalQueryString(buf []byte, n int, raw string, p *KeyPolicy) int {
+	if raw == "" {
+		return n
 	}
-	if p.keepParams != nil && !p.keepParams[k] {
-		return true
+
+	// Per-name rule switches, hoisted out of the scan.
+	stripEmptyOn := p != nil && p.stripEmpty && p.keepParams == nil
+	dedupOn := p != nil && p.dedup
+
+	var stackPairs [8]kvPair
+	np, simple := scanRawQuery(stackPairs[:], raw, p, stripEmptyOn, dedupOn)
+	if !simple {
+		return appendCanonicalQuerySlowString(buf, n, raw, p)
 	}
-	if p.stripParams != nil && p.stripParams[k] {
-		return true
+
+	sortPairs(stackPairs[:np])
+	return writeSortedPairs(buf, n, stackPairs[:np])
+}
+
+// scanRawQuery records the pairs that survive the policy into pairs
+// (a stack slice, capacity 8) and returns the count. It reports
+// false when the query must fall through to the decoded branch:
+// percent-encoding anywhere, or more pairs surviving than fit. The
+// per-name rules compose inline in the decoded branch's order —
+// name gates, then strip-empty, then dedup over the survivors — and
+// the overflow bail runs after the gates, so gate-stripped segments
+// neither consume a slot nor force the decline.
+func scanRawQuery(pairs []kvPair, raw string, p *KeyPolicy, stripEmptyOn, dedupOn bool) (np int, simple bool) {
+	simple = true
+	for s := raw; s != ""; {
+		var seg string
+		if i := strings.IndexByte(s, '&'); i >= 0 {
+			seg, s = s[:i], s[i+1:]
+		} else {
+			seg, s = s, ""
+		}
+		k, v, _ := strings.Cut(seg, "=")
+		if strings.IndexByte(k, '%') >= 0 || strings.IndexByte(v, '%') >= 0 {
+			return np, false
+		}
+		if p.stripName(k) {
+			continue
+		}
+		if stripEmptyOn && v == "" {
+			continue
+		}
+		if dedupOn && seenName(pairs[:np], k) {
+			continue
+		}
+		if np >= len(pairs) {
+			return np, false
+		}
+		pairs[np] = kvPair{k, v}
+		np++
 	}
-	for i := range p.stripPrefixes {
-		if strings.HasPrefix(k, p.stripPrefixes[i]) {
+	return np, simple
+}
+
+// seenName reports whether the recorded pairs already carry k.
+// Dedup over survivors: under strip-empty, empty values are dropped
+// before recording, so they never mark a name as seen.
+func seenName(pairs []kvPair, k string) bool {
+	for i := range pairs {
+		if pairs[i].k == k {
 			return true
 		}
 	}
-	if p.stripEmpty && p.keepParams == nil {
-		for _, v := range values {
-			if v != "" {
-				return false
+	return false
+}
+
+// appendCanonicalQuerySlowString handles complex query strings:
+// url.ParseQuery for percent-decoding, then the canonical encoding
+// (url.QueryEscape'd sorted pairs) with name stripping, the
+// strip-empty filter, and dedup (first surviving value). p == nil
+// means no policy: every decision is nil-safe, so the pairs fall
+// through unchanged — no separate no-policy twin to keep in sync.
+func appendCanonicalQuerySlowString(buf []byte, n int, raw string, p *KeyPolicy) int {
+	params, _ := url.ParseQuery(raw)
+	keys := make([]string, 0, len(params))
+	for k := range params {
+		if p.shouldStripParamDecoded(k, params[k]) {
+			continue
+		}
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	first := true
+	for _, k := range keys {
+		vals := params[k]
+		// strip-empty before dedup: "a=&a=1" keys as "a=1" — the
+		// key never loses a value the origin sees.
+		if p != nil && p.stripEmpty && p.keepParams == nil {
+			filtered := vals[:0]
+			for _, v := range vals {
+				if v != "" {
+					filtered = append(filtered, v)
+				}
+			}
+			vals = filtered
+			if len(vals) == 0 {
+				continue
 			}
 		}
-		return true
+		if p != nil && p.dedup {
+			vals = vals[:1]
+		} else {
+			sort.Strings(vals)
+		}
+		for _, v := range vals {
+			if !first {
+				n = appendByte(buf, n, '&')
+			}
+			first = false
+			n += copyOverflow(buf, n, url.QueryEscape(k))
+			n = appendByte(buf, n, '=')
+			n += copyOverflow(buf, n, url.QueryEscape(v))
+		}
 	}
-	return false
+	return n
 }
 
 // appendCanonicalHost lowercases the host and strips a trailing

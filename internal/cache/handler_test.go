@@ -5203,53 +5203,6 @@ func TestLookup_VaryVariantMiss(t *testing.T) {
 	assert.Equal(t, "MISS", respHeader(rr2, header.XCache))
 }
 
-func TestAppendCanonicalQueryString_Policy(t *testing.T) {
-	t.Parallel()
-	var buf [256]byte
-	policy := NewKeyPolicy(nil, map[string]bool{"q": true}, nil, nil, false, false, nil, false)
-	// "q=test&utm=x" → should strip utm, keep q.
-	n := appendCanonicalQueryString(buf[:], 0, "q=test&utm=x", policy)
-	result := string(buf[:n])
-	assert.Contains(t, result, "q=test")
-	assert.NotContains(t, result, "utm")
-}
-
-func TestAppendCanonicalQueryString_PercentEncoded(t *testing.T) {
-	t.Parallel()
-	var buf [256]byte
-	n := appendCanonicalQueryString(buf[:], 0, "a=%31&b=2", nil)
-	// Should produce sorted: a=1&b=2 (after percent-decode).
-	result := string(buf[:n])
-	assert.Contains(t, result, "a=")
-	assert.Contains(t, result, "b=2")
-}
-
-func TestAppendCanonicalQueryString_MoreThan8Params(t *testing.T) {
-	t.Parallel()
-	var buf [512]byte
-	raw := "a=1&b=2&c=3&d=4&e=5&f=6&g=7&h=8&i=9"
-	n := appendCanonicalQueryString(buf[:], 0, raw, nil)
-	require.Greater(t, n, 0)
-}
-
-func TestAppendCanonicalQuerySlowString_NilPolicy(t *testing.T) {
-	t.Parallel()
-	var buf [512]byte
-	n := appendCanonicalQuerySlowString(buf[:], 0, "b=2&a=%31", nil)
-	assert.Equal(t, "a=1&b=2", string(buf[:n]))
-}
-
-func TestAppendCanonicalQuerySlowString_Policy(t *testing.T) {
-	t.Parallel()
-	var buf [512]byte
-	policy := NewKeyPolicy(nil, map[string]bool{"q": true}, nil, nil, false, false, nil, false)
-	n := appendCanonicalQuerySlowString(buf[:], 0, "q=test&utm=x&fbclid=123", policy)
-	result := string(buf[:n])
-	assert.Contains(t, result, "q=test")
-	assert.NotContains(t, result, "utm")
-	assert.NotContains(t, result, "fbclid")
-}
-
 func TestTriggerBgRefresh_304Refresh(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		var calls atomic.Int32

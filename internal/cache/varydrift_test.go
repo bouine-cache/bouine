@@ -215,3 +215,60 @@ func TestRevalidate_VaryDriftPurgesAndRefills(t *testing.T) {
 	require.Contains(t, respBody(ctx3), "body-v2",
 		"the re-filled store must serve the fresh body under the new declaration")
 }
+
+// TestStreamMiss_VaryDriftPurges is the D6 pin: the streaming fill's
+// store gate must run the same Vary drift detection the buffered fill
+// paths run. Before the fix, detectVaryDrift ran at every buffered
+// fill/refill gate and on zero streaming paths — a declaration change
+// that purged the resolver when the response arrived buffered left the
+// resolver live when the same response arrived streamed.
+func TestStreamMiss_VaryDriftPurges(t *testing.T) {
+	t.Parallel()
+
+	store := storage.NewHotStore(storage.HotConfig{MaxBytes: 1 << 20, NumShards: 2})
+	counter := &driftCounter{}
+	origin := func(ctx *fasthttp.RequestCtx) {
+		ctx.Response.Header.Set(header.CacheControl, "max-age=60")
+		ctx.Response.Header.Set(header.Vary, "x-tenant-id")
+		ctx.SetStatusCode(200)
+		_, _ = ctx.WriteString("body-v2")
+	}
+	h := NewHandler(HandlerConfig{
+		Upstream:   origin,
+		FastClient: &testFastClient{handler: origin},
+		Store:      store,
+		VaryDrift:  counter,
+	})
+
+	// A stored, EXPIRED variant + resolver under the old declaration.
+	// must-revalidate with no validators turns the expired lookup into a
+	// plain Miss that still carries the stale object, so the fill runs
+	// through streamMiss (fetchAndStore), not the stayin-alive path.
+	ri := requestInfoFromURL("GET", "http://example.com/page")
+	primaryKey := BuildKey(ri, nil)
+	variantKey := VariantKey(primaryKey, "accept-language", ri.Header, nil)
+	stale := &api.Object{
+		Key:        variantKey,
+		StatusCode: 200,
+		Header:     headerMap(header.CacheControl, "max-age=1, must-revalidate", header.Vary, "Accept-Language"),
+		Body:       []byte("body-v1"),
+		BodySize:   7,
+		StoredAt:   time.Now().Add(-10 * time.Second),
+		TTL:        time.Second,
+		VaryValue:  "accept-language",
+	}
+	require.NoError(t, store.Put(context.Background(), variantKey, stale))
+	require.NoError(t, store.Put(context.Background(), primaryKey, buildResolver(stale, primaryKey)))
+
+	ctx := testCtx("GET", "http://example.com/page")
+	serveRequest(h, ctx)
+	require.Contains(t, respBody(ctx), "body-v2", "the fill must serve the fresh body")
+	require.Equal(t, int64(1), counter.n.Load(),
+		"the streaming fill must detect the declaration change the buffered fill would")
+
+	resolver, _, err := store.Get(context.Background(), primaryKey)
+	require.NoError(t, err)
+	require.NotNil(t, resolver, "the fresh fill re-stores the resolver under the fresh declaration")
+	require.Equal(t, "x-tenant-id", resolver.VaryValue,
+		"the post-drift resolver must carry the fresh declaration, not the purged one")
+}

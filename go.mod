@@ -5,7 +5,7 @@ go 1.27.4
 require (
 	github.com/a-h/templ v0.3.1118
 	github.com/bouine-cache/xxhash/v3 v3.0.1
-	github.com/charmbracelet/bubbletea v1.3.10
+	github.com/charmbracelet/bubbletea v1.3.11
 	github.com/charmbracelet/huh v1.0.1
 	github.com/charmbracelet/lipgloss v1.1.0
 	github.com/cloudflare/cloudflare-go/v4 v4.6.0

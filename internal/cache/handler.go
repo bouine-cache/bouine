@@ -2568,58 +2568,6 @@ func (h *Handler) forwardToOwnerIfRemote(ctx context.Context, obj *api.Object) {
 	h.peerPut(ctx, owner, obj)
 }
 
-// tryConditional304 returns true and writes a 304 if the client's
-// conditional headers match the cached object. Used for both hit and
-// revalidate paths. src is the storage-tier source (hot/warm).
-func (h *Handler) tryConditional304(ctx *fasthttp.RequestCtx, obj *api.Object, src api.Source) bool {
-	// Read conditional headers directly from ctx.Request.Header via Peek
-	// to avoid building a full RequestInfo (headerFromCtx allocates a
-	// header.Map with string() for every request header).
-	inm := ctx.Request.Header.Peek(header.IfNoneMatch)
-	if len(inm) > 0 {
-		if obj.ETag != "" && etagMatch(string(inm), obj.ETag) {
-			if obj.ETag != "" {
-				ctx.Response.Header.SetCanonical(header.S2b(header.ETag), header.S2b(obj.ETag))
-			}
-			ctx.Response.Header.SetCanonical(header.S2b(header.XCache), header.S2b("HIT"))
-			setSourceUserValue(ctx, src)
-			ctx.SetStatusCode(fasthttp.StatusNotModified)
-			return true
-		}
-		return false
-	}
-	ims := ctx.Request.Header.Peek(header.IfModifiedSince)
-	if len(ims) > 0 {
-		imsTime := parseHTTPDate(string(ims))
-		if imsTime.IsZero() {
-			return false
-		}
-		if !obj.LastModified.IsZero() && !obj.LastModified.After(imsTime) {
-			if obj.ETag != "" {
-				ctx.Response.Header.SetCanonical(header.S2b(header.ETag), header.S2b(obj.ETag))
-			}
-			ctx.Response.Header.SetCanonical(header.S2b(header.XCache), header.S2b("HIT"))
-			setSourceUserValue(ctx, src)
-			ctx.SetStatusCode(fasthttp.StatusNotModified)
-			return true
-		}
-		if obj.LastModified.IsZero() {
-			if d := obj.Header.Get(header.Date); d != "" {
-				if dt := parseHTTPDate(d); !dt.IsZero() && !dt.After(imsTime) {
-					if obj.ETag != "" {
-						ctx.Response.Header.SetCanonical(header.S2b(header.ETag), header.S2b(obj.ETag))
-					}
-					ctx.Response.Header.SetCanonical(header.S2b(header.XCache), header.S2b("HIT"))
-					setSourceUserValue(ctx, src)
-					ctx.SetStatusCode(fasthttp.StatusNotModified)
-					return true
-				}
-			}
-		}
-	}
-	return false
-}
-
 // handleBypass handles the BYPASS path (requests with no-store or
 // no-cache directives). It delegates to handleBypassFast, which fetches
 // the origin response via FastClient and writes it directly to the

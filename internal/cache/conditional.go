@@ -7,41 +7,11 @@ import (
 	"github.com/bouine-cache/bouine/pkg/header"
 )
 
-// conditional.go handles conditional request matching (304 / If-None-Match
-// / If-Modified-Since), ETag manipulation, and header merging for
-// revalidated responses.
-
-// ClientConditionalMatch checks if a cached object satisfies the
-// client's conditional headers (If-None-Match / If-Modified-Since).
-// If it matches, the handler should return 304 instead of 200.
-func ClientConditionalMatch(ri RequestInfo, obj *api.Object) bool {
-	// If-None-Match takes precedence (RFC 9110 §13.1.2).
-	if inm := ri.Header.Get(header.IfNoneMatch); inm != "" {
-		if obj.ETag != "" && etagMatch(inm, obj.ETag) {
-			return true
-		}
-		return false
-	}
-	// If-Modified-Since (RFC 9110 §13.1.3).
-	if ims := ri.Header.Get(header.IfModifiedSince); ims != "" {
-		imsTime := parseHTTPDate(ims)
-		if imsTime.IsZero() {
-			return false
-		}
-		if !obj.LastModified.IsZero() && !obj.LastModified.After(imsTime) {
-			return true
-		}
-		// Fall back to Date header then StoredAt if no Last-Modified.
-		if obj.LastModified.IsZero() {
-			if d := obj.Header.Get(header.Date); d != "" {
-				if dt := parseHTTPDate(d); !dt.IsZero() && !dt.After(imsTime) {
-					return true
-				}
-			}
-		}
-	}
-	return false
-}
+// conditional.go handles conditional request machinery's shared
+// helpers: ETag matching and quoting, 304 header merging
+// (RFC 9111 §3.2), and revalidation conditional headers. The
+// client-conditional ladder itself lives in tryConditional304Fast
+// (fastheader.go) — one implementation, no Map-shaped twin.
 
 // etagMatch checks if needle matches any ETag in the comma-separated
 // list (which may contain "*" or quoted tags). Weak comparison used

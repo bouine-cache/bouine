@@ -4283,7 +4283,7 @@ func TestTryConditional304_Match(t *testing.T) {
 	}
 	r := testCtx("GET", "http://example.com/")
 	r.Request.Header.Set(header.IfNoneMatch, `"v1"`)
-	ok := h.tryConditional304(r, obj, api.SourceHot)
+	ok := h.tryConditional304Fast(r, obj, api.SourceHot, "HIT", cacheHit, time.Now(), nil)
 	require.True(t, ok)
 	assert.Equal(t, fasthttp.StatusNotModified, r.Response.StatusCode())
 	assert.Equal(t, `"v1"`, string(r.Response.Header.Peek(header.ETag)))
@@ -4304,7 +4304,7 @@ func TestTryConditional304_NoMatch(t *testing.T) {
 	}
 	r := testCtx("GET", "http://example.com/")
 	r.Request.Header.Set(header.IfNoneMatch, `"v2"`)
-	ok := h.tryConditional304(r, obj, api.SourceHot)
+	ok := h.tryConditional304Fast(r, obj, api.SourceHot, "HIT", cacheHit, time.Now(), nil)
 	require.False(t, ok)
 }
 

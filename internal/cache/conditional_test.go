@@ -6,47 +6,61 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/valyala/fasthttp"
 
 	"github.com/bouine-cache/bouine/pkg/api"
 	"github.com/bouine-cache/bouine/pkg/header"
 )
 
-func TestClientConditionalMatch(t *testing.T) {
+// TestTryConditional304Fast pins the live client-conditional ladder
+// (fastheader.go): INM takes precedence, IMS falls back to Date when
+// the object has no Last-Modified, and invalid dates never match. The
+// ladder's dead Map-shaped twin (ClientConditionalMatch) was deleted
+// with the D8 sweep; these cases now exercise the one implementation
+// production serves with.
+func TestTryConditional304Fast(t *testing.T) {
 	t.Parallel()
+	h := testHandler(t, origin200("body"))
+	served := func(t *testing.T, r *fasthttp.RequestCtx, obj *api.Object) bool {
+		t.Helper()
+		return h.tryConditional304Fast(r, obj, api.SourceHot, "HIT", cacheHit, time.Unix(0, 0), nil)
+	}
 	t.Run("if_none_match_match", func(t *testing.T) {
 		t.Parallel()
 		r := testCtx("GET", "http://example.com/")
 		r.Request.Header.Set(header.IfNoneMatch, `"abc"`)
 		obj := &api.Object{ETag: `"abc"`}
-		require.True(t, ClientConditionalMatch(requestInfoFromCtx(r), obj))
+		require.True(t, served(t, r, obj))
+		assert.Equal(t, fasthttp.StatusNotModified, r.Response.StatusCode())
 	})
 	t.Run("if_none_match_mismatch", func(t *testing.T) {
 		t.Parallel()
 		r := testCtx("GET", "http://example.com/")
 		r.Request.Header.Set(header.IfNoneMatch, `"xyz"`)
 		obj := &api.Object{ETag: `"abc"`}
-		require.False(t, ClientConditionalMatch(requestInfoFromCtx(r), obj))
+		require.False(t, served(t, r, obj))
 	})
 	t.Run("if_none_match_no_etag", func(t *testing.T) {
 		t.Parallel()
 		r := testCtx("GET", "http://example.com/")
 		r.Request.Header.Set(header.IfNoneMatch, `"abc"`)
 		obj := &api.Object{}
-		require.False(t, ClientConditionalMatch(requestInfoFromCtx(r), obj))
+		require.False(t, served(t, r, obj))
 	})
 	t.Run("if_modified_since_last_modified_before", func(t *testing.T) {
 		t.Parallel()
 		r := testCtx("GET", "http://example.com/")
 		r.Request.Header.Set(header.IfModifiedSince, "Mon, 01 Jan 2024 00:00:00 GMT")
 		obj := &api.Object{LastModified: time.Date(2023, 1, 1, 0, 0, 0, 0, time.UTC)}
-		require.True(t, ClientConditionalMatch(requestInfoFromCtx(r), obj))
+		require.True(t, served(t, r, obj))
+		assert.Equal(t, fasthttp.StatusNotModified, r.Response.StatusCode())
 	})
 	t.Run("if_modified_since_last_modified_after", func(t *testing.T) {
 		t.Parallel()
 		r := testCtx("GET", "http://example.com/")
 		r.Request.Header.Set(header.IfModifiedSince, "Mon, 01 Jan 2023 00:00:00 GMT")
 		obj := &api.Object{LastModified: time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC)}
-		require.False(t, ClientConditionalMatch(requestInfoFromCtx(r), obj))
+		require.False(t, served(t, r, obj))
 	})
 	t.Run("if_modified_since_date_fallback", func(t *testing.T) {
 		t.Parallel()
@@ -55,20 +69,21 @@ func TestClientConditionalMatch(t *testing.T) {
 		obj := &api.Object{
 			Header: headerMap(header.Date, "Mon, 01 Jan 2023 00:00:00 GMT"),
 		}
-		require.True(t, ClientConditionalMatch(requestInfoFromCtx(r), obj))
+		require.True(t, served(t, r, obj))
+		assert.Equal(t, fasthttp.StatusNotModified, r.Response.StatusCode())
 	})
 	t.Run("if_modified_since_invalid_date", func(t *testing.T) {
 		t.Parallel()
 		r := testCtx("GET", "http://example.com/")
 		r.Request.Header.Set(header.IfModifiedSince, "garbage")
 		obj := &api.Object{LastModified: time.Date(2023, 1, 1, 0, 0, 0, 0, time.UTC)}
-		require.False(t, ClientConditionalMatch(requestInfoFromCtx(r), obj))
+		require.False(t, served(t, r, obj))
 	})
 	t.Run("no_conditional_headers", func(t *testing.T) {
 		t.Parallel()
 		r := testCtx("GET", "http://example.com/")
 		obj := &api.Object{ETag: `"abc"`}
-		require.False(t, ClientConditionalMatch(requestInfoFromCtx(r), obj))
+		require.False(t, served(t, r, obj))
 	})
 }
 

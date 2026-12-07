@@ -112,11 +112,6 @@ func IsCacheable(status int, reqHeader, respHeader header.Map, neg *StatusTTL) b
 	// Cache-Control: public is present, unknown status codes (e.g. 599) are
 	// also eligible — the server is explicitly opting in to caching.
 	if respHeader.Get(header.LastModified) != "" && (isHeuristicStatus(status) || respCC.Public) {
-		// Pragma: no-cache in a response without explicit Cache-Control
-		// blocks heuristic caching (RFC 9111 §5.4 / HTTP/1.0 compat).
-		if isBlockedByPragma(respCC, respHeader) {
-			return false
-		}
 		return true
 	}
 
@@ -229,9 +224,6 @@ func (p *parsedResponse) isCacheable(neg *StatusTTL) bool {
 		}
 	}
 	if p.respHeader.Get(header.LastModified) != "" && (isHeuristicStatus(p.status) || p.respCC.Public) {
-		if !p.hasCDN && isBlockedByPragma(p.respCC, p.respHeader) {
-			return false
-		}
 		return true
 	}
 	// Validator-bearing no-cache responses are storable with zero

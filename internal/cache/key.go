@@ -410,15 +410,6 @@ func hasSuffix(buf []byte, n int, s string) bool {
 	return string(buf[n-len(s):n]) == s
 }
 
-// appendCanonicalQueryNoPolicy is the existing fast path with no policy
-// checking. Identical to the pre-change code path to ensure zero
-// regression for the common case (most routes have no query policy).
-// Takes u *url.URL to avoid allocating a new url.URL on the slow path.
-
-// appendCanonicalQuerySlowNoPolicy is the existing slow path with no
-// policy checking. Identical to the pre-change code to ensure zero
-// regression. No nil checks, no policy branches.
-
 // sortPairs insertion-sorts kvPair slices by key, then by value.
 // Used by both the policy and no-policy fast paths to ensure
 // identical ordering. Zero allocations.
@@ -450,13 +441,6 @@ func writeSortedPairs(buf []byte, n int, pairs []kvPair) int {
 	}
 	return n
 }
-
-// appendCanonicalQuerySlow handles query strings with percent-encoded
-// characters or more than 8 parameters. Allocates via url.Values.
-// Called only with p != nil. The no-policy slow path uses
-// appendCanonicalQuerySlowNoPolicy.
-//
-//nolint:gocyclo // 23: policy application is inherently branchy
 
 // BuildVaryKey constructs the secondary key from the Vary header
 // values in the response and the corresponding request headers.

@@ -4,6 +4,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/valyala/fasthttp"
+
 	"github.com/bouine-cache/bouine/pkg/api"
 	"github.com/bouine-cache/bouine/pkg/header"
 )
@@ -117,6 +119,10 @@ func (m *unstorableMemo) bypass(key api.Key) bool {
 // refusesSharedStorage reports whether the response's own directives
 // forbid shared-cache storage outright: no-store (without the RFC 9111
 // §5.2.2.3 must-understand escape for an understood status) or private.
+// A 304 never does: it is only ever valid in reply to a conditional
+// request (RFC 9110 §15.4.5), so its directives describe the reply shape,
+// not the resource's storage policy — the memo must not arm on a
+// method-shaped verdict (mirrors isResponseCacheableBytes' guard).
 // Mirrors the first two gates of isCacheBlocked/isBlockedByDirectives
 // exactly, and deliberately nothing else: Vary:* (a variant-matching
 // refusal, not a storage-policy directive), client-state headers
@@ -127,6 +133,9 @@ func (m *unstorableMemo) bypass(key api.Key) bool {
 // policy), and size caps (capacity, not origin policy) all keep the
 // ADR-0066 settle-then-stagger flow.
 func refusesSharedStorage(respCC Directives, status int) bool {
+	if status == fasthttp.StatusNotModified {
+		return false
+	}
 	if respCC.NoStore {
 		if !respCC.MustUnderstand || !isUnderstoodStatus(status) {
 			return true

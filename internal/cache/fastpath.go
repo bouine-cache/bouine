@@ -3,8 +3,6 @@ package cache
 import (
 	"context"
 	"errors"
-	"net/url"
-	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -970,101 +968,6 @@ func schemeOf(req *api.RawRequest) string {
 		return v
 	}
 	return "http"
-}
-
-// appendCanonicalQueryString canonicalizes a query string (sorted
-// params, optional stripping). p == nil means no policy: the strip
-// and dedup decisions are nil-safe, so the segments fall through
-// unchanged — no separate no-policy twin to keep in sync.
-func appendCanonicalQueryString(buf []byte, n int, raw string, p *KeyPolicy) int {
-	if raw == "" {
-		return n
-	}
-
-	var stackPairs [8]kvPair
-	var seen stackSeen
-	np := 0
-	simple := true
-
-	for s := raw; s != ""; {
-		var seg string
-		if i := strings.IndexByte(s, '&'); i >= 0 {
-			seg, s = s[:i], s[i+1:]
-		} else {
-			seg, s = s, ""
-		}
-		k, v, _ := strings.Cut(seg, "=")
-		if p.shouldStripParam(k, v, &seen) {
-			continue
-		}
-		if strings.IndexByte(k, '%') >= 0 || strings.IndexByte(v, '%') >= 0 {
-			simple = false
-			break
-		}
-		if np >= len(stackPairs) {
-			simple = false
-			break
-		}
-		p.markSeen(k, &seen)
-		stackPairs[np] = kvPair{k, v}
-		np++
-	}
-
-	if !simple {
-		return appendCanonicalQuerySlowString(buf, n, raw, p)
-	}
-
-	sortPairs(stackPairs[:np])
-	return writeSortedPairs(buf, n, stackPairs[:np])
-}
-
-// appendCanonicalQuerySlowString handles complex query strings with
-// policy: url.ParseQuery for percent-decoding, then the canonical
-// encoding (url.QueryEscape'd sorted pairs) with stripping, dedup and
-// stripEmpty applied. p == nil means no policy: the decisions and the
-// dedup/stripEmpty reads are nil-safe, so the pairs fall through
-// unchanged — no separate no-policy twin to keep in sync.
-func appendCanonicalQuerySlowString(buf []byte, n int, raw string, p *KeyPolicy) int {
-	params, _ := url.ParseQuery(raw)
-	keys := make([]string, 0, len(params))
-	for k := range params {
-		if p.shouldStripParamDecoded(k, params[k]) {
-			continue
-		}
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
-	first := true
-	for _, k := range keys {
-		vals := params[k]
-		if p != nil && p.dedup {
-			vals = vals[:1]
-		} else {
-			sort.Strings(vals)
-		}
-		if p != nil && p.stripEmpty && p.keepParams == nil {
-			filtered := vals[:0]
-			for _, v := range vals {
-				if v != "" {
-					filtered = append(filtered, v)
-				}
-			}
-			vals = filtered
-			if len(vals) == 0 {
-				continue
-			}
-		}
-		for _, v := range vals {
-			if !first {
-				n = appendByte(buf, n, '&')
-			}
-			first = false
-			n += copyOverflow(buf, n, url.QueryEscape(k))
-			n = appendByte(buf, n, '=')
-			n += copyOverflow(buf, n, url.QueryEscape(v))
-		}
-	}
-	return n
 }
 
 // evaluateFromRaw and variantKeyFromRaw were the RawRequest mirrors of

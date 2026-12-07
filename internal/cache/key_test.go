@@ -318,31 +318,6 @@ func TestBuildKey_NormaliseListHeader_NoComma(t *testing.T) {
 	assert.Equal(t, "", normaliseListHeader(""))
 }
 
-func TestBuildKey_PolicySlowPath(t *testing.T) {
-	t.Parallel()
-	// Exercise the policy slow path (appendCanonicalQuerySlowString) with keepParams.
-	policy := NewKeyPolicy(nil, map[string]bool{"q": true}, nil, nil, false, false, nil, false)
-	assert.Equal(t, BuildKey(requestInfoFromURL("GET", "http://example.com/search?q=test"), policy), BuildKey(requestInfoFromURL("GET", "http://example.com/search?q=test&utm=x"), policy))
-}
-
-func TestBuildKey_PolicySlowPath_StripParams(t *testing.T) {
-	t.Parallel()
-	policy := NewKeyPolicy(map[string]bool{"utm": true}, nil, nil, nil, false, false, nil, false)
-	assert.Equal(t, BuildKey(requestInfoFromURL("GET", "http://example.com/?a=1"), policy), BuildKey(requestInfoFromURL("GET", "http://example.com/?a=1&utm=x"), policy))
-}
-
-func TestBuildKey_PolicySlowPath_StripEmpty(t *testing.T) {
-	t.Parallel()
-	policy := NewKeyPolicy(nil, nil, nil, nil, true, false, nil, false)
-	assert.Equal(t, BuildKey(requestInfoFromURL("GET", "http://example.com/?a=1"), policy), BuildKey(requestInfoFromURL("GET", "http://example.com/?a=1&empty="), policy))
-}
-
-func TestBuildKey_PolicySlowPath_Dedup(t *testing.T) {
-	t.Parallel()
-	policy := NewKeyPolicy(nil, nil, nil, nil, false, true, nil, false)
-	assert.Equal(t, BuildKey(requestInfoFromURL("GET", "http://example.com/?a=2"), policy), BuildKey(requestInfoFromURL("GET", "http://example.com/?a=2&a=1"), policy))
-}
-
 func TestBuildKey_PercentEncodedNoPolicy(t *testing.T) {
 	t.Parallel()
 	// Percent-encoded params trigger the slow path.

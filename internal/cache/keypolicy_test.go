@@ -171,107 +171,127 @@ func TestHasQueryPolicy(t *testing.T) {
 	})
 }
 
-func TestShouldStripParam(t *testing.T) {
+// TestCanonicalQueryString_RawDecodedParity is the D1 truth table:
+// raw and decoded branches must emit identical bytes for every
+// policy × query combination (the decoded branch is the spec —
+// before the fix they disagreed on "a=&a=1" with dedup+strip-empty).
+func TestCanonicalQueryString_RawDecodedParity(t *testing.T) {
 	t.Parallel()
-	t.Run("nil_policy", func(t *testing.T) {
-		t.Parallel()
-		var p *KeyPolicy
-		assert.False(t, p.shouldStripParam("k", "v", nil))
-	})
-	t.Run("keep_params_strips_non_member", func(t *testing.T) {
-		t.Parallel()
-		p := NewKeyPolicy(nil, map[string]bool{"id": true}, nil, nil, false, false, nil, false)
-		assert.True(t, p.shouldStripParam("utm", "v", &stackSeen{}))
-	})
-	t.Run("keep_params_allows_member", func(t *testing.T) {
-		t.Parallel()
-		p := NewKeyPolicy(nil, map[string]bool{"id": true}, nil, nil, false, false, nil, false)
-		assert.False(t, p.shouldStripParam("id", "v", &stackSeen{}))
-	})
-	t.Run("strip_empty_strips_empty_value", func(t *testing.T) {
-		t.Parallel()
-		p := NewKeyPolicy(nil, nil, nil, nil, true, false, nil, false)
-		assert.True(t, p.shouldStripParam("k", "", &stackSeen{}))
-	})
-	t.Run("strip_empty_keeps_non_empty", func(t *testing.T) {
-		t.Parallel()
-		p := NewKeyPolicy(nil, nil, nil, nil, true, false, nil, false)
-		assert.False(t, p.shouldStripParam("k", "v", &stackSeen{}))
-	})
-	t.Run("strip_params_blocklist", func(t *testing.T) {
-		t.Parallel()
-		p := NewKeyPolicy(map[string]bool{"utm_source": true}, nil, nil, nil, false, false, nil, false)
-		assert.True(t, p.shouldStripParam("utm_source", "v", &stackSeen{}))
-	})
-	t.Run("strip_prefixes", func(t *testing.T) {
-		t.Parallel()
-		p := NewKeyPolicy(nil, nil, nil, []string{"utm_"}, false, false, nil, false)
-		assert.True(t, p.shouldStripParam("utm_source", "v", &stackSeen{}))
-		assert.False(t, p.shouldStripParam("id", "v", &stackSeen{}))
-	})
-	t.Run("dedup_strips_duplicate", func(t *testing.T) {
-		t.Parallel()
-		p := NewKeyPolicy(nil, nil, nil, nil, false, true, nil, false)
-		seen := &stackSeen{}
-		seen.add("k")
-		assert.True(t, p.shouldStripParam("k", "v2", seen))
-	})
-	t.Run("dedup_keeps_first", func(t *testing.T) {
-		t.Parallel()
-		p := NewKeyPolicy(nil, nil, nil, nil, false, true, nil, false)
-		seen := &stackSeen{}
-		assert.False(t, p.shouldStripParam("k", "v1", seen))
-	})
-}
 
-func TestShouldStripParamDecoded_NilPolicy(t *testing.T) {
-	t.Parallel()
-	var p *KeyPolicy
-	assert.False(t, p.shouldStripParamDecoded("utm", []string{"1"}))
-	assert.False(t, p.shouldStripParamDecoded("", nil))
-}
-
-func TestMarkSeen(t *testing.T) {
-	t.Parallel()
-	t.Run("nil_policy", func(t *testing.T) {
-		t.Parallel()
-		var p *KeyPolicy
-		p.markSeen("k", &stackSeen{})
-	})
-	t.Run("dedup_false", func(t *testing.T) {
-		t.Parallel()
-		p := NewKeyPolicy(nil, nil, nil, nil, false, false, nil, false)
-		seen := &stackSeen{}
-		p.markSeen("k", seen)
-		assert.Equal(t, 0, seen.n)
-	})
-	t.Run("nil_seen", func(t *testing.T) {
-		t.Parallel()
-		p := NewKeyPolicy(nil, nil, nil, nil, false, true, nil, false)
-		p.markSeen("k", nil)
-	})
-}
-
-func TestStackSeen_Contains(t *testing.T) {
-	t.Parallel()
-	s := &stackSeen{}
-	s.add("a")
-	s.add("b")
-	assert.True(t, s.contains("a"))
-	assert.True(t, s.contains("b"))
-	assert.False(t, s.contains("c"))
-}
-
-func TestStackSeen_Add_Overflow(t *testing.T) {
-	t.Parallel()
-	s := &stackSeen{}
-	for i := range 8 {
-		s.add("k" + string(rune('0'+i)))
+	type policyCase struct {
+		name   string
+		policy *KeyPolicy
 	}
-	assert.Equal(t, 8, s.n)
-	s.add("overflow")
-	assert.Equal(t, 8, s.n)
-	assert.False(t, s.contains("overflow"))
+	policies := []policyCase{
+		{"dedup", NewKeyPolicy(nil, nil, nil, nil, false, true, nil, false)},
+		{"strip-empty", NewKeyPolicy(nil, nil, nil, nil, true, false, nil, false)},
+		{"dedup+strip-empty", NewKeyPolicy(nil, nil, nil, nil, true, true, nil, false)},
+		{"blocklist+dedup+strip-empty", NewKeyPolicy(map[string]bool{"utm": true}, nil, nil, nil, true, true, nil, false)},
+		{"allowlist+dedup+strip-empty", NewKeyPolicy(nil, map[string]bool{"a": true}, nil, nil, true, true, nil, false)},
+		{"prefix+dedup+strip-empty", NewKeyPolicy(nil, nil, nil, []string{"utm_"}, true, true, nil, false)},
+	}
+
+	queries := []string{
+		"a=1",
+		"a=&a=1",
+		"a=1&a=",
+		"a=&a=",
+		"a=&a=1&a=2",
+		"a=1&a=&a=2",
+		"b=&a=&b=1",
+		"b=1&b=&b=2",
+		"a=&b=1",
+		"b=1&a=",
+		"utm=1&a=&a=2",
+		"utm_source=9&a=",
+		"a=1&a=2",
+		"b=2&a=1",
+		"a",
+		// 9 params: pins the >8 stack-overflow decline to the decoded branch.
+		"a=1&b=2&c=3&d=4&e=5&f=6&g=7&h=8&i=9",
+	}
+
+	for _, pc := range policies {
+		for _, q := range queries {
+			t.Run(pc.name+"/"+q, func(t *testing.T) {
+				t.Parallel()
+				var rawBuf, decBuf [256]byte
+				rawN := appendCanonicalQueryString(rawBuf[:], 0, q, pc.policy)
+				decN := appendCanonicalQuerySlowString(decBuf[:], 0, q, pc.policy)
+				require.Equal(t, string(decBuf[:decN]), string(rawBuf[:rawN]),
+					"raw and decoded canonical query disagree for policy=%s query=%q", pc.name, q)
+			})
+		}
+	}
+}
+
+// TestQueryPolicyCompositionExamples is the worked-examples table:
+// input query → canonical key segment, per policy. Percent-encoded
+// queries take the decoded branch and re-encode canonically.
+func TestQueryPolicyCompositionExamples(t *testing.T) {
+	t.Parallel()
+
+	policies := map[string]*KeyPolicy{
+		"none":                             nil,
+		"dedup":                            NewKeyPolicy(nil, nil, nil, nil, false, true, nil, false),
+		"strip-empty":                      NewKeyPolicy(nil, nil, nil, nil, true, false, nil, false),
+		"dedup+strip-empty":                NewKeyPolicy(nil, nil, nil, nil, true, true, nil, false),
+		"blocklist(utm)+dedup+strip-empty": NewKeyPolicy(map[string]bool{"utm": true}, nil, nil, nil, true, true, nil, false),
+		"prefix(utm_)+dedup+strip-empty":   NewKeyPolicy(nil, nil, nil, []string{"utm_"}, true, true, nil, false),
+		"allowlist(a)+dedup+strip-empty":   NewKeyPolicy(nil, map[string]bool{"a": true}, nil, nil, true, true, nil, false),
+		"allowlist(q)":                     NewKeyPolicy(nil, map[string]bool{"q": true}, nil, nil, false, false, nil, false),
+	}
+
+	cases := []struct{ policy, query, want string }{
+		// No policy: pairs kept verbatim, sorted by (name, value).
+		{"none", "b=2&a=1", "a=1&b=2"},
+		{"none", "a=&a=1", "a=&a=1"},
+		{"none", "a", "a="},
+
+		// dedup alone: first occurrence wins, empty or not.
+		{"dedup", "a=&a=1", "a="},
+		{"dedup", "a=1&a=2", "a=1"},
+
+		// strip-empty alone: empty values disappear, and a name
+		// left with no values disappears with them.
+		{"strip-empty", "a=&a=1", "a=1"},
+		{"strip-empty", "a=&a=", ""},
+		{"strip-empty", "b=2&a=", "b=2"},
+
+		// Both rules: strip-empty first, dedup over the survivors,
+		// so "?a=&a=1" keeps the value the origin sees.
+		{"dedup+strip-empty", "a=&a=1", "a=1"},
+		{"dedup+strip-empty", "a=1&a=", "a=1"},
+		{"dedup+strip-empty", "a=&a=", ""},
+		{"dedup+strip-empty", "a=&a=1&b=3", "a=1&b=3"},
+		{"dedup+strip-empty", "a=&a=1&a=2", "a=1"},
+		{"dedup+strip-empty", "b=&a=&b=1", "b=1"},
+		{"dedup+strip-empty", "b=1&a=&a=2", "a=2&b=1"},
+
+		// Name gates run before the per-name rules compose.
+		{"blocklist(utm)+dedup+strip-empty", "utm=1&a=&a=2", "a=2"},
+		{"prefix(utm_)+dedup+strip-empty", "utm_source=9&a=&a=1", "a=1"},
+
+		// Allowlist: only listed names key; strip-empty is off for
+		// them, dedup still keeps the first raw occurrence. The
+		// percent-encoded row takes the decoded branch (values decoded
+		// then re-encoded), so both spellings are one pair.
+		{"allowlist(a)+dedup+strip-empty", "a=&a=1&z=2", "a="},
+		{"allowlist(q)", "q=test&utm=x", "q=test"},
+		{"allowlist(q)", "q=%74est&utm=x&fbclid=1", "q=test"},
+
+		{"none", "a=%31&b=2", "a=1&b=2"},
+		{"dedup+strip-empty", "a=%31&a=1", "a=1"},
+	}
+	for _, c := range cases {
+		t.Run(c.policy+" | "+c.query, func(t *testing.T) {
+			t.Parallel()
+			var buf [256]byte
+			n := appendCanonicalQueryString(buf[:], 0, c.query, policies[c.policy])
+			require.Equal(t, c.want, string(buf[:n]),
+				"policy=%s query=%q", c.policy, c.query)
+		})
+	}
 }
 
 func TestShouldExcludeHeader(t *testing.T) {

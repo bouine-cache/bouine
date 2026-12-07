@@ -982,10 +982,18 @@ func appendCanonicalQueryString(buf []byte, n int, raw string, p *KeyPolicy) int
 	}
 
 	var stackPairs [8]kvPair
-	var seen stackSeen
 	np := 0
 	simple := true
 
+	// Hoisted per-name rule switches: evaluated once, not per segment.
+	stripEmptyOn := p != nil && p.stripEmpty && p.keepParams == nil
+	dedupOn := p != nil && p.dedup
+
+	// One pass, per-name rules inline in the decoded branch's order:
+	// name gates, then strip-empty, then dedup over the survivors.
+	// The decoded branch (appendCanonicalQuerySlowString) is the
+	// spec; this form stays zero-allocation and declines to it on '%'
+	// or overflow.
 	for s := raw; s != ""; {
 		var seg string
 		if i := strings.IndexByte(s, '&'); i >= 0 {
@@ -994,9 +1002,6 @@ func appendCanonicalQueryString(buf []byte, n int, raw string, p *KeyPolicy) int
 			seg, s = s, ""
 		}
 		k, v, _ := strings.Cut(seg, "=")
-		if p.shouldStripParam(k, v, &seen) {
-			continue
-		}
 		if strings.IndexByte(k, '%') >= 0 || strings.IndexByte(v, '%') >= 0 {
 			simple = false
 			break
@@ -1005,7 +1010,15 @@ func appendCanonicalQueryString(buf []byte, n int, raw string, p *KeyPolicy) int
 			simple = false
 			break
 		}
-		p.markSeen(k, &seen)
+		if p.stripName(k) {
+			continue
+		}
+		if stripEmptyOn && v == "" {
+			continue
+		}
+		if dedupOn && seenName(stackPairs[:np], k) {
+			continue
+		}
 		stackPairs[np] = kvPair{k, v}
 		np++
 	}
@@ -1018,12 +1031,24 @@ func appendCanonicalQueryString(buf []byte, n int, raw string, p *KeyPolicy) int
 	return writeSortedPairs(buf, n, stackPairs[:np])
 }
 
-// appendCanonicalQuerySlowString handles complex query strings with
-// policy: url.ParseQuery for percent-decoding, then the canonical
-// encoding (url.QueryEscape'd sorted pairs) with stripping, dedup and
-// stripEmpty applied. p == nil means no policy: the decisions and the
-// dedup/stripEmpty reads are nil-safe, so the pairs fall through
-// unchanged — no separate no-policy twin to keep in sync.
+// seenName reports whether the recorded pairs already carry k.
+// Dedup over survivors: under strip-empty, empty values are dropped
+// before recording, so they never mark a name as seen.
+func seenName(pairs []kvPair, k string) bool {
+	for i := range pairs {
+		if pairs[i].k == k {
+			return true
+		}
+	}
+	return false
+}
+
+// appendCanonicalQuerySlowString handles complex query strings:
+// url.ParseQuery for percent-decoding, then the canonical encoding
+// (url.QueryEscape'd sorted pairs) with name stripping, the
+// strip-empty filter, and dedup (first surviving value). p == nil
+// means no policy: every decision is nil-safe, so the pairs fall
+// through unchanged — no separate no-policy twin to keep in sync.
 func appendCanonicalQuerySlowString(buf []byte, n int, raw string, p *KeyPolicy) int {
 	params, _ := url.ParseQuery(raw)
 	keys := make([]string, 0, len(params))
@@ -1037,11 +1062,8 @@ func appendCanonicalQuerySlowString(buf []byte, n int, raw string, p *KeyPolicy)
 	first := true
 	for _, k := range keys {
 		vals := params[k]
-		if p != nil && p.dedup {
-			vals = vals[:1]
-		} else {
-			sort.Strings(vals)
-		}
+		// strip-empty before dedup: "a=&a=1" keys as "a=1" — the
+		// key never loses a value the origin sees.
 		if p != nil && p.stripEmpty && p.keepParams == nil {
 			filtered := vals[:0]
 			for _, v := range vals {
@@ -1053,6 +1075,11 @@ func appendCanonicalQuerySlowString(buf []byte, n int, raw string, p *KeyPolicy)
 			if len(vals) == 0 {
 				continue
 			}
+		}
+		if p != nil && p.dedup {
+			vals = vals[:1]
+		} else {
+			sort.Strings(vals)
 		}
 		for _, v := range vals {
 			if !first {

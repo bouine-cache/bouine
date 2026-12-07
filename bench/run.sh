@@ -163,6 +163,13 @@ declare -A BUDGETS=(
     [RoutedFastPath_Hit_WildcardHost]=0
     [FastPath_PeerHit]=0
     [FastPath_PeerHitVary]=0
+    # KeyBuild_Query*: the query path of the primary-key build
+    # (buildKeyFromRaw, string-native H1 hit path). Gated because the
+    # per-name rule composition regressed ns/op unnoticed while only
+    # the query-less hit gates existed. Zero-alloc with or without a
+    # policy, query present or not.
+    [KeyBuild_QueryNoPolicy]=0
+    [KeyBuild_QueryPolicy]=0
     [VaryKey_AcceptEncodingBucket]=2
     [VaryKey_AcceptEncodingBucketVerbatim]=4
     [VaryKey_AcceptLanguageBucket]=3

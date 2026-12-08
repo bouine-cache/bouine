@@ -7,11 +7,10 @@ import (
 	"github.com/bouine-cache/bouine/pkg/header"
 )
 
-// conditional.go handles conditional request machinery's shared
-// helpers: ETag matching and quoting, 304 header merging
-// (RFC 9111 §3.2), and revalidation conditional headers. The
-// client-conditional ladder itself lives in tryConditional304Fast
-// (fastheader.go) — one implementation, no Map-shaped twin.
+// conditional.go holds the shared helpers for conditional requests:
+// ETag matching and quoting, 304 header merging (RFC 9111 §3.2), and
+// revalidation conditional headers. The client-conditional ladder
+// lives in tryConditional304Fast (fastheader.go).
 
 // etagMatch checks if needle matches any ETag in the comma-separated
 // list (which may contain "*" or quoted tags). Weak comparison used

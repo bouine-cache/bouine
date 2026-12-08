@@ -224,6 +224,13 @@ func TestShouldStripParam(t *testing.T) {
 	})
 }
 
+func TestShouldStripParamDecoded_NilPolicy(t *testing.T) {
+	t.Parallel()
+	var p *KeyPolicy
+	assert.False(t, p.shouldStripParamDecoded("utm", []string{"1"}))
+	assert.False(t, p.shouldStripParamDecoded("", nil))
+}
+
 func TestMarkSeen(t *testing.T) {
 	t.Parallel()
 	t.Run("nil_policy", func(t *testing.T) {

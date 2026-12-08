@@ -68,6 +68,9 @@ func appendKeySegs(dst []byte, scheme, host, path, rawQuery, method string, poli
 // escape in the raw query) still strips — consistent with the
 // canonicalizer, which emits nothing for such names.
 func (p *KeyPolicy) shouldStripParamDecoded(k string, values []string) bool {
+	if p == nil {
+		return false
+	}
 	if p.keepParams != nil && !p.keepParams[k] {
 		return true
 	}

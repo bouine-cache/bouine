@@ -5217,7 +5217,7 @@ func TestAppendCanonicalQueryString_Policy(t *testing.T) {
 func TestAppendCanonicalQueryString_PercentEncoded(t *testing.T) {
 	t.Parallel()
 	var buf [256]byte
-	n := appendCanonicalQueryStringNoPolicy(buf[:], 0, "a=%31&b=2")
+	n := appendCanonicalQueryString(buf[:], 0, "a=%31&b=2", nil)
 	// Should produce sorted: a=1&b=2 (after percent-decode).
 	result := string(buf[:n])
 	assert.Contains(t, result, "a=")
@@ -5228,8 +5228,15 @@ func TestAppendCanonicalQueryString_MoreThan8Params(t *testing.T) {
 	t.Parallel()
 	var buf [512]byte
 	raw := "a=1&b=2&c=3&d=4&e=5&f=6&g=7&h=8&i=9"
-	n := appendCanonicalQueryStringNoPolicy(buf[:], 0, raw)
+	n := appendCanonicalQueryString(buf[:], 0, raw, nil)
 	require.Greater(t, n, 0)
+}
+
+func TestAppendCanonicalQuerySlowString_NilPolicy(t *testing.T) {
+	t.Parallel()
+	var buf [512]byte
+	n := appendCanonicalQuerySlowString(buf[:], 0, "b=2&a=%31", nil)
+	assert.Equal(t, "a=1&b=2", string(buf[:n]))
 }
 
 func TestAppendCanonicalQuerySlowString_Policy(t *testing.T) {

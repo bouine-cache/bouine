@@ -12,12 +12,10 @@ import (
 	"github.com/bouine-cache/bouine/pkg/header"
 )
 
-// TestTryConditional304Fast pins the live client-conditional ladder
-// (fastheader.go): INM takes precedence, IMS falls back to Date when
-// the object has no Last-Modified, and invalid dates never match. The
-// ladder's dead Map-shaped twin (ClientConditionalMatch) was deleted
-// with the D8 sweep; these cases now exercise the one implementation
-// production serves with.
+// TestTryConditional304Fast pins the client-conditional ladder
+// (fastheader.go): INM takes precedence (RFC 9110 §13.1.2), IMS falls
+// back to Date when the object has no Last-Modified (RFC 9110 §13.1.3),
+// and invalid dates never match.
 func TestTryConditional304Fast(t *testing.T) {
 	t.Parallel()
 	h := testHandler(t, origin200("body"))

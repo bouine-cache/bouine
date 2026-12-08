@@ -957,11 +957,19 @@ func parseNoCacheFieldNames(ccHeader string) map[string]bool {
 }
 
 // buildKeyFromRaw computes the canonical cache key from a RawRequest.
-// Same decision as BuildKey — buildKey with the RawRequest-backed
-// adapter; only the source shape differs.
-// Zero-alloc on the hot path: the core's 512-byte stack buffer.
+// Same decision as BuildKey — buildKey over the same fields; the
+// RawRequest is string-native, so no conversion happens on this hit
+// path.
 func buildKeyFromRaw(req *api.RawRequest, policy *KeyPolicy) api.Key {
-	return buildKey(rawKeySrc{req}, req.Query, policy)
+	return buildKey(schemeOf(req), req.Host, req.Path, req.Query, req.Method, policy)
+}
+
+// schemeOf resolves the RawRequest's scheme with the http default.
+func schemeOf(req *api.RawRequest) string {
+	if v := req.Scheme; v != "" {
+		return v
+	}
+	return "http"
 }
 
 // appendCanonicalQueryString canonicalizes a query string (sorted params,

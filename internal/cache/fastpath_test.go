@@ -997,18 +997,16 @@ func TestParseNoCacheFieldNames(t *testing.T) {
 	})
 }
 
-func TestAppendCanonicalPathSeg_Empty(t *testing.T) {
+func TestAppendCanonicalPath_Empty(t *testing.T) {
 	t.Parallel()
-	var sbuf, bbuf [64]byte
-	assert.Equal(t, "/", string(sbuf[:appendCanonicalPathSeg(sbuf[:], 0, "")]))
-	assert.Equal(t, "/", string(bbuf[:appendCanonicalPathSeg(bbuf[:], 0, []byte{})]))
+	var buf [64]byte
+	assert.Equal(t, "/", string(buf[:appendCanonicalPath(buf[:], 0, "")]))
 }
 
-func TestAppendCanonicalPathSeg_DuplicateSlashes(t *testing.T) {
+func TestAppendCanonicalPath_DuplicateSlashes(t *testing.T) {
 	t.Parallel()
-	var sbuf, bbuf [64]byte
-	assert.Equal(t, "/a/b", string(sbuf[:appendCanonicalPathSeg(sbuf[:], 0, "/a//b")]))
-	assert.Equal(t, "/a/b", string(bbuf[:appendCanonicalPathSeg(bbuf[:], 0, []byte("/a//b"))]))
+	var buf [64]byte
+	assert.Equal(t, "/a/b", string(buf[:appendCanonicalPath(buf[:], 0, "/a//b")]))
 }
 
 func TestRelease_NilResponse(t *testing.T) {

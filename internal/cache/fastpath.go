@@ -972,9 +972,9 @@ func schemeOf(req *api.RawRequest) string {
 	return "http"
 }
 
-// appendCanonicalQueryString canonicalizes a query string (sorted params,
-// optional stripping). Mirrors appendCanonicalQuery but reads from a
-// raw query string instead of *url.URL.
+// appendCanonicalQueryString canonicalizes a query string (sorted
+// params, optional stripping). p == nil dispatches to the zero-policy
+// fast path (appendCanonicalQueryStringNoPolicy).
 func appendCanonicalQueryString(buf []byte, n int, raw string, p *KeyPolicy) int {
 	if raw == "" {
 		return n
@@ -1058,9 +1058,9 @@ func appendCanonicalQueryStringNoPolicy(buf []byte, n int, raw string) int {
 	return writeSortedPairs(buf, n, stackPairs[:np])
 }
 
-// appendCanonicalQuerySlowStringNoPolicy is the existing slow path with
-// no policy checking. Uses url.ParseQuery for percent-decoding to match
-// key.go's appendCanonicalQuerySlowNoPolicy canonical encoding.
+// appendCanonicalQuerySlowStringNoPolicy is the slow path with no
+// policy checking: url.ParseQuery for percent-decoding, then the
+// canonical encoding (url.QueryEscape'd sorted pairs).
 func appendCanonicalQuerySlowStringNoPolicy(buf []byte, n int, raw string) int {
 	params, _ := url.ParseQuery(raw)
 	keys := make([]string, 0, len(params))
@@ -1085,9 +1085,10 @@ func appendCanonicalQuerySlowStringNoPolicy(buf []byte, n int, raw string) int {
 	return n
 }
 
-// appendCanonicalQuerySlowString handles complex query strings with policy.
-// Uses url.ParseQuery for percent-decoding to match appendCanonicalQuerySlow's
-// canonical encoding. Called only with p != nil.
+// appendCanonicalQuerySlowString handles complex query strings with
+// policy: url.ParseQuery for percent-decoding, then the canonical
+// encoding (url.QueryEscape'd sorted pairs) with stripping, dedup and
+// stripEmpty applied. Called only with p != nil.
 //
 //nolint:gocyclo // 23: policy application is inherently branchy
 func appendCanonicalQuerySlowString(buf []byte, n int, raw string, p *KeyPolicy) int {

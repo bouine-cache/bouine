@@ -320,7 +320,7 @@ func TestBuildKey_NormaliseListHeader_NoComma(t *testing.T) {
 
 func TestBuildKey_PolicySlowPath(t *testing.T) {
 	t.Parallel()
-	// Exercise the policy slow path (appendCanonicalQuerySlow) with keepParams.
+	// Exercise the policy slow path (appendCanonicalQuerySlowString) with keepParams.
 	policy := NewKeyPolicy(nil, map[string]bool{"q": true}, nil, nil, false, false, nil, false)
 	assert.Equal(t, BuildKey(requestInfoFromURL("GET", "http://example.com/search?q=test"), policy), BuildKey(requestInfoFromURL("GET", "http://example.com/search?q=test&utm=x"), policy))
 }

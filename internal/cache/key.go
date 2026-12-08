@@ -86,8 +86,8 @@ func BuildKeyFast(method, uri, host, path []byte, tls bool, policy *KeyPolicy) a
 // would change the raw path: it percent-decodes %XX, resolves /./ and
 // /../ segments and trailing /. and /.., strips a fragment, and adds a
 // leading slash. `//` is deliberately NOT flagged: the canonical path
-// builders collapse duplicate slashes themselves (appendCanonicalPath
-// and its byte twin), so both key paths agree on that spelling already.
+// builder collapses duplicate slashes itself (appendCanonicalPath), so
+// both key paths agree on that spelling already.
 //
 // This is the parity guard for issue #847 (audit AUD-04): the H1 fast
 // path hashes the raw path while the slow path hashes fasthttp's

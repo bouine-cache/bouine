@@ -957,85 +957,11 @@ func parseNoCacheFieldNames(ccHeader string) map[string]bool {
 }
 
 // buildKeyFromRaw computes the canonical cache key from a RawRequest.
-// It mirrors BuildKey but reads from RawRequest fields instead of
-// RawRequest, avoiding the allocation of a full request struct.
-//
-// Zero-alloc on the hot path: uses a 512-byte stack buffer.
+// Same decision as BuildKey — buildKey with the RawRequest-backed
+// adapter; only the source shape differs.
+// Zero-alloc on the hot path: the core's 512-byte stack buffer.
 func buildKeyFromRaw(req *api.RawRequest, policy *KeyPolicy) api.Key {
-	var buf [512]byte
-	n := 0
-
-	// Scheme.
-	scheme := req.Scheme
-	if scheme == "" {
-		scheme = "http"
-	}
-	n += copyOverflow(buf[:], n, scheme)
-	n = appendByte(buf[:], n, '|')
-
-	// Host (canonical), unless the route opts out (include_host: false
-	// emits the empty segment — see BuildKey).
-	if includeHostKey(policy) {
-		n = appendCanonicalHost(buf[:], n, req.Host)
-	}
-	n = appendByte(buf[:], n, '|')
-
-	// Path (canonical).
-	n = appendCanonicalPathString(buf[:], n, req.Path)
-	n = appendByte(buf[:], n, '|')
-
-	// Query (canonical sorted, with optional param stripping).
-	n = appendCanonicalQueryString(buf[:], n, req.Query, policy)
-	n = appendByte(buf[:], n, '|')
-
-	// Method (HEAD→GET).
-	method := req.Method
-	if method == "HEAD" {
-		method = "GET"
-	}
-	n += copyOverflow(buf[:], n, method)
-
-	if n <= len(buf) {
-		return NewKey(buf[:n])
-	}
-
-	// Overflow: redo with a heap buffer.
-	heap := make([]byte, n)
-	n = 0
-	n += copyOverflow(heap, n, scheme)
-	n = appendByte(heap, n, '|')
-	if includeHostKey(policy) {
-		n = appendCanonicalHost(heap, n, req.Host)
-	}
-	n = appendByte(heap, n, '|')
-	n = appendCanonicalPathString(heap, n, req.Path)
-	n = appendByte(heap, n, '|')
-	n = appendCanonicalQueryString(heap, n, req.Query, policy)
-	n = appendByte(heap, n, '|')
-	n += copyOverflow(heap, n, method)
-	return NewKey(heap[:n])
-}
-
-// appendCanonicalPathString canonicalizes a path string (collapse
-// duplicate slashes, "" → "/"). Mirrors appendCanonicalPath but reads
-// from a string instead of *url.URL.
-func appendCanonicalPathString(buf []byte, n int, p string) int {
-	if p == "" {
-		p = "/"
-	}
-	prev := byte(0)
-	for i := 0; i < len(p); i++ {
-		c := p[i]
-		if c == '/' && prev == '/' {
-			continue
-		}
-		if n < len(buf) {
-			buf[n] = c
-		}
-		n++
-		prev = c
-	}
-	return n
+	return buildKey(rawKeySrc{req}, req.Query, policy)
 }
 
 // appendCanonicalQueryString canonicalizes a query string (sorted params,
@@ -1160,33 +1086,8 @@ func appendCanonicalQuerySlowString(buf []byte, n int, raw string, p *KeyPolicy)
 	params, _ := url.ParseQuery(raw)
 	keys := make([]string, 0, len(params))
 	for k := range params {
-		if p.keepParams != nil && !p.keepParams[k] {
+		if p.shouldStripParamDecoded(k, params[k]) {
 			continue
-		}
-		if p.stripParams != nil && p.stripParams[k] {
-			continue
-		}
-		stripped := false
-		for i := range p.stripPrefixes {
-			if strings.HasPrefix(k, p.stripPrefixes[i]) {
-				stripped = true
-				break
-			}
-		}
-		if stripped {
-			continue
-		}
-		if p.stripEmpty && p.keepParams == nil {
-			allEmpty := true
-			for _, v := range params[k] {
-				if v != "" {
-					allEmpty = false
-					break
-				}
-			}
-			if allEmpty {
-				continue
-			}
 		}
 		keys = append(keys, k)
 	}

@@ -58,168 +58,27 @@ func BuildKeyFromURL(rawURL string, policy *KeyPolicy) api.Key {
 	return BuildKey(ri, policy)
 }
 
-// BuildKey constructs the canonical primary cache key from a request.
-// The key is deterministic and stable across nodes.
+// BuildKey constructs the canonical primary cache key from a
+// request. The key is deterministic and stable across nodes.
+// Delegates the assembly to buildKey — the single primary-key
+// builder every serving path shares.
 //
-// Zero-alloc on the hot path: uses a 512-byte stack buffer. If the
-// canonical key exceeds 512 bytes (rare — the project caps URLs at 8 KiB),
-// it falls back to a heap buffer via buildKeyHeap.
+// Zero-alloc on the hot path: 512-byte stack buffer in the core;
+// heap only when the canonical key overflows it (rare — the project
+// caps URLs at 8 KiB).
 func BuildKey(ri RequestInfo, policy *KeyPolicy) api.Key {
-	var buf [512]byte
-	n := 0
-
-	// Scheme.
-	if ri.TLS {
-		n += copyOverflow(buf[:], n, "https|")
-	} else {
-		n += copyOverflow(buf[:], n, "http|")
-	}
-
-	// Host (canonical). include_host: false emits the empty segment
-	// ("http||/") instead of removing the delimiter so the canonical
-	// form stays unambiguous against paths carrying '|' and the
-	// overflow-length arithmetic is unchanged.
-	if includeHostKey(policy) {
-		n = appendCanonicalHost(buf[:], n, ri.GetHost())
-	}
-	n = appendByte(buf[:], n, '|')
-
-	// Path (canonical).
-	n = appendCanonicalPathString(buf[:], n, ri.GetPath())
-	n = appendByte(buf[:], n, '|')
-
-	// Query (canonical sorted, with optional param stripping).
-	n = appendCanonicalQueryString(buf[:], n, extractRawQuery(ri.GetURI()), policy)
-	n = appendByte(buf[:], n, '|')
-
-	// Method (HEAD→GET).
-	if ri.GetMethod() == "HEAD" {
-		n += copyOverflow(buf[:], n, "GET")
-	} else {
-		n += copyOverflow(buf[:], n, ri.GetMethod())
-	}
-
-	if n <= len(buf) {
-		return NewKey(buf[:n])
-	}
-
-	// Overflow: redo with a heap buffer sized to fit.
-	return buildKeyHeap(ri, policy, n)
-}
-
-// buildKeyHeap handles the rare case where the canonical key exceeds the
-// 512-byte stack buffer. It allocates a heap buffer and rebuilds the key.
-func buildKeyHeap(ri RequestInfo, policy *KeyPolicy, n int) api.Key {
-	heap := make([]byte, n)
-	n = 0
-
-	if ri.TLS {
-		n += copyOverflow(heap, n, "https|")
-	} else {
-		n += copyOverflow(heap, n, "http|")
-	}
-
-	if includeHostKey(policy) {
-		n = appendCanonicalHost(heap, n, ri.GetHost())
-	}
-	n = appendByte(heap, n, '|')
-
-	n = appendCanonicalPathString(heap, n, ri.GetPath())
-	n = appendByte(heap, n, '|')
-
-	n = appendCanonicalQueryString(heap, n, extractRawQuery(ri.GetURI()), policy)
-	n = appendByte(heap, n, '|')
-
-	if ri.GetMethod() == "HEAD" {
-		n += copyOverflow(heap, n, "GET")
-	} else {
-		n += copyOverflow(heap, n, ri.GetMethod())
-	}
-
-	return NewKey(heap[:n])
+	return buildKey(requestInfoSrc{ri}, extractRawQuery(ri.GetURI()), policy)
 }
 
 // BuildKeyFast constructs the canonical primary cache key directly from
-// *fasthttp.RequestCtx byte slices, avoiding the 4 string() conversions
-// that BuildKey requires (Method, URI, Host, Path). Only the query string
-// portion of the URI is converted to string (for strings.* parsing), which
-// is typically short. The method is compared as []byte to avoid allocation.
-//
-// Zero-alloc on the hot path when the URL has no query string.
+// *fasthttp.RequestCtx byte slices. Same decision as BuildKey — buildKey
+// with the fasthttp-backed adapter; only the source shape differs.
+// Zero-alloc on the hot path when the URL has no query string (the raw
+// query crosses into the string-parsed canonicalizer exactly as the
+// previous inline builder did).
 func BuildKeyFast(method, uri, host, path []byte, tls bool, policy *KeyPolicy) api.Key {
-	var buf [512]byte
-	n := 0
-
-	// Scheme.
-	if tls {
-		n += copyOverflowBytes(buf[:], n, sHTTPS)
-	} else {
-		n += copyOverflowBytes(buf[:], n, sHTTP)
-	}
-
-	// Host (canonical), unless the route opts out (include_host: false
-	// emits the empty segment — see BuildKey).
-	if includeHostKey(policy) {
-		n = appendCanonicalHostBytes(buf[:], n, host)
-	}
-	n = appendByte(buf[:], n, '|')
-
-	// Path (canonical).
-	n = appendCanonicalPathBytes(buf[:], n, path)
-	n = appendByte(buf[:], n, '|')
-
-	// Query (canonical sorted, with optional param stripping).
-	rawQuery := extractRawQueryBytes(uri)
-	if len(rawQuery) > 0 {
-		n = appendCanonicalQueryString(buf[:], n, string(rawQuery), policy)
-	}
-	n = appendByte(buf[:], n, '|')
-
-	// Method (HEAD→GET).
-	if bytesEqual(method, headBytes) {
-		n += copyOverflowBytes(buf[:], n, sGET)
-	} else {
-		n += copyOverflowBytesFromBytes(buf[:], n, method)
-	}
-
-	if n <= len(buf) {
-		return NewKey(buf[:n])
-	}
-
-	// Overflow: redo with a heap buffer sized to fit.
-	heap := make([]byte, n)
-	n = 0
-	if tls {
-		n += copyOverflowBytes(heap, n, sHTTPS)
-	} else {
-		n += copyOverflowBytes(heap, n, sHTTP)
-	}
-	if includeHostKey(policy) {
-		n = appendCanonicalHostBytes(heap, n, host)
-	}
-	n = appendByte(heap, n, '|')
-	n = appendCanonicalPathBytes(heap, n, path)
-	n = appendByte(heap, n, '|')
-	if len(rawQuery) > 0 {
-		n = appendCanonicalQueryString(heap, n, string(rawQuery), policy)
-	}
-	n = appendByte(heap, n, '|')
-	if bytesEqual(method, headBytes) {
-		n += copyOverflowBytes(heap, n, sGET)
-	} else {
-		n += copyOverflowBytesFromBytes(heap, n, method)
-	}
-	return NewKey(heap[:n])
+	return buildKey(fastKeySrc{method, host, path, tls}, string(extractRawQueryBytes(uri)), policy)
 }
-
-// Pre-allocated string constants for scheme/method to avoid repeated
-// string literal allocations in copyOverflowBytes.
-var (
-	sHTTPS    = "https|"
-	sHTTP     = "http|"
-	sGET      = "GET"
-	headBytes = []byte("HEAD")
-)
 
 // pathNeedsNormalization reports whether fasthttp's URI normalization
 // would change the raw path: it percent-decodes %XX, resolves /./ and
@@ -263,83 +122,6 @@ func pathNeedsNormalization[path string | []byte](p path) bool {
 	return false
 }
 
-// bytesEqual compares two byte slices without allocation.
-func bytesEqual(a, b []byte) bool {
-	if len(a) != len(b) {
-		return false
-	}
-	for i, v := range a {
-		if v != b[i] {
-			return false
-		}
-	}
-	return true
-}
-
-// copyOverflowBytesFromBytes is the []byte variant of copyOverflowBytes.
-func copyOverflowBytesFromBytes(dst []byte, n int, src []byte) int {
-	if n < len(dst) {
-		copy(dst[n:], src)
-	}
-	return len(src)
-}
-
-// copyOverflowBytes is the []byte variant of copyOverflow.
-func copyOverflowBytes(dst []byte, n int, src string) int {
-	if n < len(dst) {
-		copy(dst[n:], src)
-	}
-	return len(src)
-}
-
-// appendCanonicalHostBytes is the []byte variant of appendCanonicalHost.
-func appendCanonicalHostBytes(buf []byte, n int, host []byte) int {
-	for i := range len(host) {
-		c := host[i]
-		if c >= 'A' && c <= 'Z' {
-			c += 'a' - 'A'
-		}
-		if n < len(buf) {
-			buf[n] = c
-		}
-		n++
-	}
-	if hasSuffixBytes(buf, n, ":80") {
-		n -= 3
-	} else if hasSuffixBytes(buf, n, ":443") {
-		n -= 4
-	}
-	return n
-}
-
-// hasSuffixBytes is the []byte variant of hasSuffix.
-func hasSuffixBytes(buf []byte, n int, s string) bool {
-	if n < len(s) || n > len(buf) {
-		return false
-	}
-	return string(buf[n-len(s):n]) == s
-}
-
-// appendCanonicalPathBytes is the []byte variant of appendCanonicalPathString.
-func appendCanonicalPathBytes(buf []byte, n int, p []byte) int {
-	if len(p) == 0 {
-		p = []byte("/")
-	}
-	prev := byte(0)
-	for i := 0; i < len(p); i++ {
-		c := p[i]
-		if c == '/' && prev == '/' {
-			continue
-		}
-		if n < len(buf) {
-			buf[n] = c
-		}
-		n++
-		prev = c
-	}
-	return n
-}
-
 // extractRawQueryBytes extracts the raw query string from a URI as []byte.
 // Returns nil if there is no query component.
 func extractRawQueryBytes(uri []byte) []byte {
@@ -379,27 +161,6 @@ func copyOverflow(dst []byte, n int, src string) int {
 		copy(dst[n:], src)
 	}
 	return len(src)
-}
-
-func appendCanonicalHost(buf []byte, n int, host string) int {
-	// Lowercase + strip default port.
-	for i := range len(host) {
-		c := host[i]
-		if c >= 'A' && c <= 'Z' {
-			c += 'a' - 'A'
-		}
-		if n < len(buf) {
-			buf[n] = c
-		}
-		n++
-	}
-	// Strip :80 or :443 suffix.
-	if hasSuffix(buf, n, ":80") {
-		n -= 3
-	} else if hasSuffix(buf, n, ":443") {
-		n -= 4
-	}
-	return n
 }
 
 // hasSuffix reports whether buf[:n] ends with s. n must not exceed len(buf).

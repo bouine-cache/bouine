@@ -71,11 +71,10 @@ func (h *Handler) VariantsOf(primaryKey api.Key) []api.Key {
 
 // StrippedParamNames returns the names of the query parameters the
 // policy strips from rawQuery, in first-appearance order,
-// deduplicated. It mirrors appendCanonicalQuerySlowString's strip
-// decision on the decoded view — allowlist, blocklist, prefixes, then
-// stripEmpty-when-all-values-empty — so the derivation explain
-// reports cannot drift from the key the data plane computes. Dedup
-// never appears here: it trims duplicate values, not names.
+// deduplicated. It evaluates shouldStripParamDecoded — the same
+// decision appendCanonicalQuerySlowString applies — so the
+// derivation explain reports is the key the data plane computes.
+// Dedup never appears here: it trims duplicate values, not names.
 // Exported for the admin explain plane (issue #814); cold-path only.
 func (p *KeyPolicy) StrippedParamNames(rawQuery string) []string {
 	if p == nil || !p.HasQueryPolicy() || rawQuery == "" {
@@ -100,7 +99,7 @@ func (p *KeyPolicy) StrippedParamNames(rawQuery string) []string {
 	}
 	var out []string
 	for _, k := range order {
-		if p.shouldStripParamSlow(k, params[k]) {
+		if p.shouldStripParamDecoded(k, params[k]) {
 			out = append(out, k)
 		}
 	}
@@ -114,32 +113,4 @@ func containsParam(names []string, k string) (int, bool) {
 		}
 	}
 	return 0, false
-}
-
-// shouldStripParamSlow applies the decoded-view strip decision the
-// slow canonicalizer uses (appendCanonicalQuerySlowString): allowlist,
-// blocklist, prefixes, then stripEmpty when every occurrence of the
-// name carries an empty value. Must stay in sync with it — drift here
-// means the explain derivation lies about the stored key.
-func (p *KeyPolicy) shouldStripParamSlow(k string, values []string) bool {
-	if p.keepParams != nil && !p.keepParams[k] {
-		return true
-	}
-	if p.stripParams != nil && p.stripParams[k] {
-		return true
-	}
-	for i := range p.stripPrefixes {
-		if strings.HasPrefix(k, p.stripPrefixes[i]) {
-			return true
-		}
-	}
-	if p.stripEmpty && p.keepParams == nil {
-		for _, v := range values {
-			if v != "" {
-				return false
-			}
-		}
-		return len(values) > 0
-	}
-	return false
 }

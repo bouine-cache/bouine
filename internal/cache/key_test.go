@@ -92,12 +92,11 @@ func TestBuildKey_ExcludeHost_OverflowParity(t *testing.T) {
 	require.NotEqual(t, api.Key{}, k1)
 }
 
-// TestExcludeHost_KeyBuilderParity pins the three primary-key builders
-// against each other under include_host: false. They are separate
-// implementations kept in lockstep (stack and heap variants inside
-// each); a divergence routes the same URL to different stored objects
-// on the slow path vs the H1 fast path, which is a wrong-body hazard,
-// not a performance one.
+// TestExcludeHost_KeyBuilderParity pins the three builder wrappers
+// against each other under include_host: false. They share buildKey,
+// so a divergence means a wrapper extracted the wrong fields — the
+// same URL then lands on different stored objects on the slow path
+// vs the H1 fast path, a wrong-body hazard, not a perf one.
 func TestExcludeHost_KeyBuilderParity(t *testing.T) {
 	t.Parallel()
 	pol := hostAgnostic()

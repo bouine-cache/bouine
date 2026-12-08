@@ -15,9 +15,7 @@ import (
 //
 // Zero-alloc on the hit path: 512-byte stack buffer; heap only when
 // the canonical key overflows it (rare — the project caps URLs at
-// 8 KiB), redoing every segment from the same inputs. The parameters
-// do not escape, so the wrappers' byte-to-string conversions stay
-// stack-allocated the way the previous inline builders' already did.
+// 8 KiB), redoing every segment from the same inputs.
 func buildKey(scheme, host, path, rawQuery, method string, policy *KeyPolicy) api.Key {
 	var buf [512]byte
 	n := appendKeySegs(buf[:], scheme, host, path, rawQuery, method, policy)
@@ -65,7 +63,10 @@ func appendKeySegs(dst []byte, scheme, host, path, rawQuery, method string, poli
 // occurrence of the name carries an empty value — shared by the
 // slow-path canonicalizer (appendCanonicalQuerySlowString) and the
 // explain derivation (StrippedParamNames). One decision; the
-// explain derivation cannot drift from the stored key.
+// explain derivation cannot drift from the stored key. Unlike its
+// pre-unification explain twin, a nil value list (a name past a bad
+// escape in the raw query) still strips — consistent with the
+// canonicalizer, which emits nothing for such names.
 func (p *KeyPolicy) shouldStripParamDecoded(k string, values []string) bool {
 	if p.keepParams != nil && !p.keepParams[k] {
 		return true

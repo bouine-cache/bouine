@@ -73,10 +73,10 @@ func BuildKey(ri RequestInfo, policy *KeyPolicy) api.Key {
 
 // BuildKeyFast constructs the canonical primary cache key directly
 // from *fasthttp.RequestCtx byte slices. Same decision as BuildKey —
-// buildKey over the same fields; only this wrapper's byte-to-string
-// conversion differs (slow path only, so the conversion budget is
-// not the hit path's; the parameters do not escape, so they stay
-// stack-allocated like the previous inline builder's).
+// buildKey over the same fields. The method/host/path conversions
+// stay on the stack; the raw-query conversion allocates when a query
+// is present (as before the unification), so the zero-alloc
+// Handler_CacheHit_ReusableWriter gate holds for query-less URLs.
 func BuildKeyFast(method, uri, host, path []byte, tls bool, policy *KeyPolicy) api.Key {
 	return buildKey(schemeFromTLS(tls), string(host), string(path),
 		string(extractRawQueryBytes(uri)), string(method), policy)

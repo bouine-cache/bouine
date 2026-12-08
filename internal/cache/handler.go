@@ -1422,6 +1422,64 @@ func (h *Handler) lookupForRefresh(key api.Key) *api.Object {
 	return obj
 }
 
+// spawnBounded runs one bounded background fill on an owned goroutine.
+// The caller owns the gate (shutdown check, semaphore acquire, wg.Add,
+// gauge-up) and already holds a pool slot with wg.Add(1) called;
+// spawnBounded owns the rest of the lifecycle: it builds the worker
+// context, releases the waitgroup and the pool slot on exit, and cancels
+// the work when shutdown races the fill so store.Put never lands on a
+// closed store.
+//
+// The worker context is detached from the caller's on purpose. Trigger
+// sites return before the work runs, and the *fasthttp.RequestCtx whose
+// buffers their request state aliased is Reset for the next keep-alive
+// connection the moment they do; keeping it as a context parent leaves a
+// live reference whose Value lookups race that reset (SpanFromContext
+// walks into the RequestCtx's userdata map). The context is therefore
+// built here from context.Background, never from the caller's.
+// timeout > 0 bounds the work with WithTimeout (refresh); 0 leaves it
+// cancellable only (revalidation, shed refill). onExit runs after the
+// pool slot is released (refresh's in-flight gauge); nil when the
+// caller has none.
+func (h *Handler) spawnBounded(
+	sem chan struct{},
+	wg *sync.WaitGroup,
+	timeout time.Duration,
+	onExit func(),
+	work func(ctx context.Context),
+) {
+	go func() {
+		defer func() {
+			wg.Done()
+			<-sem
+			if onExit != nil {
+				onExit()
+			}
+		}()
+
+		var bgCtx context.Context
+		var bgCancel context.CancelFunc
+		if timeout > 0 {
+			bgCtx, bgCancel = context.WithTimeout(context.Background(), timeout)
+		} else {
+			bgCtx, bgCancel = context.WithCancel(context.Background())
+		}
+		defer bgCancel()
+
+		// Cancel the work if the handler is shutting down so we don't
+		// call store.Put on a closed store.
+		go func() {
+			select {
+			case <-h.done:
+				bgCancel()
+			case <-bgCtx.Done():
+			}
+		}()
+
+		work(bgCtx)
+	}()
+}
+
 // triggerBgRefresh is called by the scheduler when a key's refreshAt
 // has elapsed. It checks if the object is still fresh in the store,
 // then spawns a background goroutine to perform the conditional fetch.
@@ -1468,31 +1526,11 @@ func (h *Handler) triggerBgRefresh(key api.Key) {
 
 	h.refreshWg.Add(1)
 	h.refreshMetrics.IncInFlight()
-	go func() {
-		defer func() {
-			h.refreshWg.Done()
-			<-h.refreshSem
-			h.refreshMetrics.DecInFlight()
-		}()
-
-		bgCtx, bgCancel := context.WithTimeout(
-			context.Background(),
-			h.refreshTimeout,
-		)
-		defer bgCancel()
-
-		// Cancel the refresh if the handler is shutting down so
-		// we don't call store.Put on a closed store.
-		go func() {
-			select {
-			case <-h.done:
-				bgCancel()
-			case <-bgCtx.Done():
-			}
-		}()
-
-		h.doBackgroundRefresh(bgCtx, key, obj, staleHits)
-	}()
+	h.spawnBounded(h.refreshSem, &h.refreshWg, h.refreshTimeout,
+		h.refreshMetrics.DecInFlight,
+		func(bgCtx context.Context) {
+			h.doBackgroundRefresh(bgCtx, key, obj, staleHits)
+		})
 }
 
 // doBackgroundRefresh performs a conditional fetch to refresh the
@@ -3636,33 +3674,14 @@ func (h *Handler) triggerBgRevalidate(ri RequestInfo, key api.Key, stale *api.Ob
 	}
 	// Detach from the client's context so the background fetch is not
 	// cancelled when the response is sent, but wrap it in a cancellable
-	// context so Close can signal shutdown.
-	//
-	// Use context.Background, not context.WithoutCancel(ctx): the
-	// RequestCtx is handed back to fasthttp's worker the moment our
-	// handler returns and is Reset for the next request. Retaining it
-	// as a context parent keeps a live reference whose Value lookups
-	// race with that reset (SpanFromContext on the derived context
-	// walks into the RequestCtx's userdata map).
-	bgCtx, bgCancel := context.WithCancel(context.Background())
+	// context so Close can signal shutdown; spawnBounded explains why
+	// the derived context must start from Background rather than
+	// context.WithoutCancel(ctx).
 	h.revalWg.Add(1)
-	go func() {
-		defer func() {
-			h.revalWg.Done()
-			<-h.revalSem
-		}()
-		defer bgCancel()
-		// Cancel the background fetch if the handler is shutting down so
-		// we don't call store.Put on a closed store.
-		go func() {
-			select {
-			case <-h.done:
-				bgCancel()
-			case <-bgCtx.Done():
-			}
-		}()
-		h.doBackgroundRevalidate(bgCtx, bgReq, key, stale)
-	}()
+	h.spawnBounded(h.revalSem, &h.revalWg, 0, nil,
+		func(bgCtx context.Context) {
+			h.doBackgroundRevalidate(bgCtx, bgReq, key, stale)
+		})
 }
 
 // doBackgroundRevalidate fetches a fresh copy of stale and stores it.
@@ -4485,25 +4504,11 @@ func (h *Handler) triggerShedRefill(ri RequestInfo, key api.Key) {
 		Header: ri.Header,
 		TLS:    ri.TLS,
 	}
-	bgCtx, bgCancel := context.WithCancel(context.Background())
 	h.revalWg.Add(1)
-	go func() {
-		defer func() {
-			h.revalWg.Done()
-			<-h.rewarmSem
-		}()
-		defer bgCancel()
-		// Cancel the refill if the handler is shutting down so we do not
-		// call store.Put on a closed store.
-		go func() {
-			select {
-			case <-h.done:
-				bgCancel()
-			case <-bgCtx.Done():
-			}
-		}()
-		h.doShedRefill(bgCtx, bgReq, key)
-	}()
+	h.spawnBounded(h.rewarmSem, &h.revalWg, 0, nil,
+		func(bgCtx context.Context) {
+			h.doShedRefill(bgCtx, bgReq, key)
+		})
 }
 
 // doShedRefill fetches the object from origin and stores it, serving no

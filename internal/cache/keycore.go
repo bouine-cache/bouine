@@ -6,39 +6,36 @@ import (
 	"github.com/bouine-cache/bouine/pkg/api"
 )
 
-// keySource exposes the four per-request key segments in the shape
-// each representation already holds: string for the header.Map
-// (RequestInfo) and RawRequest sources, []byte for the fasthttp
-// source. Canonicalization — host lowercase + default-port strip,
-// path duplicate-slash collapse, query strip + sort, HEAD→GET — is
-// buildKey's decision, single-sourced here; adapters only read
-// their own fields. Scheme is the one field every representation
-// resolves to a plain literal, so it crosses as string.
-type keySource[S string | []byte] interface {
-	scheme() string // "http"/"https", resolved from the source's own field
-	host() S        // raw host (canonicalization is the core's)
-	path() S        // raw path
-	method() S      // raw method; HEAD→GET is the core's decision
-}
-
 // buildKey assembles the canonical primary key
-// scheme|host|path|query|method from any source. This is the single
-// primary-key builder: the three serving paths (slow, fasthttp,
-// RawRequest) previously hand-mirrored this assembly; their parity
-// tests now pin the adapters, not a second decision.
+// scheme|host|path|query|method from the four request fields every
+// representation already produces as strings. This is the single
+// primary-key builder: the three serving paths previously
+// hand-mirrored this assembly; their parity tests now pin the field
+// extraction at the wrappers, not a second decision.
 //
-// Zero-alloc on the hit path: 512-byte stack buffer, overflow-redo
-// on the heap re-deriving every segment from the source — the same
-// contract the RawRequest and fasthttp builders had.
-func buildKey[S string | []byte, T keySource[S]](src T, rawQuery string, policy *KeyPolicy) api.Key {
+// Zero-alloc on the hit path: 512-byte stack buffer; heap only when
+// the canonical key overflows it (rare — the project caps URLs at
+// 8 KiB), redoing every segment from the same inputs. The parameters
+// do not escape, so the wrappers' byte-to-string conversions stay
+// stack-allocated the way the previous inline builders' already did.
+func buildKey(scheme, host, path, rawQuery, method string, policy *KeyPolicy) api.Key {
 	var buf [512]byte
-	n := appendKeySegs(buf[:], src, rawQuery, policy)
+	n := appendKeySegs(buf[:], scheme, host, path, rawQuery, method, policy)
 	if n <= len(buf) {
 		return NewKey(buf[:n])
 	}
 	heap := make([]byte, n)
-	n = appendKeySegs(heap, src, rawQuery, policy)
+	n = appendKeySegs(heap, scheme, host, path, rawQuery, method, policy)
 	return NewKey(heap[:n])
+}
+
+// schemeFromTLS resolves the key scheme from the transport flag the
+// header.Map and fasthttp sources carry.
+func schemeFromTLS(tls bool) string {
+	if tls {
+		return "https"
+	}
+	return "http"
 }
 
 // appendKeySegs writes the canonical segments into dst and returns
@@ -46,21 +43,21 @@ func buildKey[S string | []byte, T keySource[S]](src T, rawQuery string, policy 
 // can detect overflow). include_host: false emits the empty segment
 // so the canonical form stays unambiguous against paths carrying
 // '|' and the overflow-length arithmetic is unchanged.
-func appendKeySegs[S string | []byte, T keySource[S]](dst []byte, src T, rawQuery string, policy *KeyPolicy) (n int) {
-	n += copyOverflow(dst, n, src.scheme())
+func appendKeySegs(dst []byte, scheme, host, path, rawQuery, method string, policy *KeyPolicy) (n int) {
+	n += copyOverflow(dst, n, scheme)
 	n = appendByte(dst, n, '|')
 	if includeHostKey(policy) {
-		n = appendCanonicalHostSeg(dst, n, src.host())
+		n = appendCanonicalHost(dst, n, host)
 	}
 	n = appendByte(dst, n, '|')
-	n = appendCanonicalPathSeg(dst, n, src.path())
+	n = appendCanonicalPath(dst, n, path)
 	n = appendByte(dst, n, '|')
 	n = appendCanonicalQueryString(dst, n, rawQuery, policy)
 	n = appendByte(dst, n, '|')
-	if isHeadSeg(src.method()) {
+	if method == "HEAD" {
 		return n + copyOverflow(dst, n, "GET")
 	}
-	return n + copySeg(dst, n, src.method())
+	return n + copyOverflow(dst, n, method)
 }
 
 // shouldStripParamDecoded is the decoded-view strip decision —
@@ -92,29 +89,10 @@ func (p *KeyPolicy) shouldStripParamDecoded(k string, values []string) bool {
 	return false
 }
 
-// isHeadSeg reports whether the raw method bytes are HEAD.
-func isHeadSeg[S string | []byte](m S) bool {
-	return len(m) == 4 && m[0] == 'H' && m[1] == 'E' && m[2] == 'A' && m[3] == 'D'
-}
-
-// copySeg is the overflow-aware segment copy for both shapes: bytes
-// that fit are written, the true source length is always returned.
-func copySeg[S string | []byte](dst []byte, n int, src S) int {
-	l := len(src)
-	if n < len(dst) {
-		limit := min(l, len(dst)-n)
-		for i := 0; i < limit; i++ {
-			dst[n+i] = src[i]
-		}
-	}
-	return l
-}
-
-// appendCanonicalHostSeg lowercases the host and strips a trailing
+// appendCanonicalHost lowercases the host and strips a trailing
 // default port (:80, :443).
-func appendCanonicalHostSeg[S string | []byte](dst []byte, n int, host S) int {
-	l := len(host)
-	for i := 0; i < l; i++ {
+func appendCanonicalHost(dst []byte, n int, host string) int {
+	for i := range len(host) {
 		c := host[i]
 		if 'A' <= c && c <= 'Z' {
 			c += 'a' - 'A'
@@ -133,16 +111,16 @@ func appendCanonicalHostSeg[S string | []byte](dst []byte, n int, host S) int {
 	return n
 }
 
-// appendCanonicalPathSeg collapses duplicate slashes, "" → "/".
-func appendCanonicalPathSeg[S string | []byte](dst []byte, n int, p S) int {
-	if len(p) == 0 {
+// appendCanonicalPath collapses duplicate slashes, "" → "/".
+func appendCanonicalPath(dst []byte, n int, p string) int {
+	if p == "" {
 		if n < len(dst) {
 			dst[n] = '/'
 		}
 		return n + 1
 	}
 	prev := byte(0)
-	for i := range len(p) {
+	for i := 0; i < len(p); i++ {
 		c := p[i]
 		if c == '/' && prev == '/' {
 			continue
@@ -155,48 +133,3 @@ func appendCanonicalPathSeg[S string | []byte](dst []byte, n int, p S) int {
 	}
 	return n
 }
-
-// requestInfoSrc adapts the slow path's RequestInfo (header.Map view).
-type requestInfoSrc struct{ ri RequestInfo }
-
-func (s requestInfoSrc) scheme() string {
-	if s.ri.TLS {
-		return "https"
-	}
-	return "http"
-}
-
-func (s requestInfoSrc) host() string   { return s.ri.GetHost() }
-func (s requestInfoSrc) path() string   { return s.ri.GetPath() }
-func (s requestInfoSrc) method() string { return s.ri.GetMethod() }
-
-// fastKeySrc adapts the fasthttp byte slices BuildKeyFast reads.
-type fastKeySrc struct {
-	rawMethod, rawHost, rawPath []byte
-	tls                         bool
-}
-
-func (s fastKeySrc) scheme() string {
-	if s.tls {
-		return "https"
-	}
-	return "http"
-}
-
-func (s fastKeySrc) host() []byte   { return s.rawHost }
-func (s fastKeySrc) path() []byte   { return s.rawPath }
-func (s fastKeySrc) method() []byte { return s.rawMethod }
-
-// rawKeySrc adapts the H1 fast path's *api.RawRequest.
-type rawKeySrc struct{ req *api.RawRequest }
-
-func (s rawKeySrc) scheme() string {
-	if v := s.req.Scheme; v != "" {
-		return v
-	}
-	return "http"
-}
-
-func (s rawKeySrc) host() string   { return s.req.Host }
-func (s rawKeySrc) path() string   { return s.req.Path }
-func (s rawKeySrc) method() string { return s.req.Method }

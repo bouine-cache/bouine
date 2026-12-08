@@ -67,17 +67,19 @@ func BuildKeyFromURL(rawURL string, policy *KeyPolicy) api.Key {
 // heap only when the canonical key overflows it (rare — the project
 // caps URLs at 8 KiB).
 func BuildKey(ri RequestInfo, policy *KeyPolicy) api.Key {
-	return buildKey(requestInfoSrc{ri}, extractRawQuery(ri.GetURI()), policy)
+	return buildKey(schemeFromTLS(ri.TLS), ri.GetHost(), ri.GetPath(),
+		extractRawQuery(ri.GetURI()), ri.GetMethod(), policy)
 }
 
-// BuildKeyFast constructs the canonical primary cache key directly from
-// *fasthttp.RequestCtx byte slices. Same decision as BuildKey — buildKey
-// with the fasthttp-backed adapter; only the source shape differs.
-// Zero-alloc on the hot path when the URL has no query string (the raw
-// query crosses into the string-parsed canonicalizer exactly as the
-// previous inline builder did).
+// BuildKeyFast constructs the canonical primary cache key directly
+// from *fasthttp.RequestCtx byte slices. Same decision as BuildKey —
+// buildKey over the same fields; only this wrapper's byte-to-string
+// conversion differs (slow path only, so the conversion budget is
+// not the hit path's; the parameters do not escape, so they stay
+// stack-allocated like the previous inline builder's).
 func BuildKeyFast(method, uri, host, path []byte, tls bool, policy *KeyPolicy) api.Key {
-	return buildKey(fastKeySrc{method, host, path, tls}, string(extractRawQueryBytes(uri)), policy)
+	return buildKey(schemeFromTLS(tls), string(host), string(path),
+		string(extractRawQueryBytes(uri)), string(method), policy)
 }
 
 // pathNeedsNormalization reports whether fasthttp's URI normalization

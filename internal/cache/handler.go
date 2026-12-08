@@ -4903,8 +4903,6 @@ func (h *Handler) skipStoreReason(resMap header.Map, bodyLen int) string {
 // upstream pool) on the Handler itself. Keeping both off the parameter
 // list removes the adjacent time.Duration run whose transposition
 // compiled and silently served wrong grace windows.
-//
-//nolint:gocyclo // 16: TTL/freshness conditionals are inherently branchy
 func (h *Handler) buildObject(key api.Key, ri RequestInfo, res fetchResult, resMap header.Map, presetTTL *time.Duration, now time.Time) *api.Object {
 	// Parse Cache-Control (may be multiple headers — merge first).
 	// CDN-Cache-Control overrides Cache-Control for shared caches (RFC 9213):

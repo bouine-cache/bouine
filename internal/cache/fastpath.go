@@ -1089,8 +1089,6 @@ func appendCanonicalQuerySlowStringNoPolicy(buf []byte, n int, raw string) int {
 // policy: url.ParseQuery for percent-decoding, then the canonical
 // encoding (url.QueryEscape'd sorted pairs) with stripping, dedup and
 // stripEmpty applied. Called only with p != nil.
-//
-//nolint:gocyclo // 23: policy application is inherently branchy
 func appendCanonicalQuerySlowString(buf []byte, n int, raw string, p *KeyPolicy) int {
 	params, _ := url.ParseQuery(raw)
 	keys := make([]string, 0, len(params))

@@ -1,6 +1,7 @@
 package cache
 
 import (
+	"bytes"
 	"net/url"
 	"sort"
 	"strconv"
@@ -127,21 +128,10 @@ func pathNeedsNormalization[path string | []byte](p path) bool {
 // extractRawQueryBytes extracts the raw query string from a URI as []byte.
 // Returns nil if there is no query component.
 func extractRawQueryBytes(uri []byte) []byte {
-	if i := bytesIndexByte(uri, '?'); i >= 0 {
+	if i := bytes.IndexByte(uri, '?'); i >= 0 {
 		return uri[i+1:]
 	}
 	return nil
-}
-
-// bytesIndexByte is a thin wrapper around bytes.IndexByte to avoid
-// importing the bytes package (already imported via sort/strconv/strings).
-func bytesIndexByte(b []byte, c byte) int {
-	for i, v := range b {
-		if v == c {
-			return i
-		}
-	}
-	return -1
 }
 
 // appendByte writes a single byte at offset n into dst. If n is past

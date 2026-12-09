@@ -451,6 +451,10 @@ func TestRefusesSharedStorage(t *testing.T) {
 		"RFC 9111 §5.2.2.3: must-understand + an understood status escapes the no-store block")
 	require.False(t, refusesSharedStorage(ParseCacheControl("max-age=60"), 200))
 	require.False(t, refusesSharedStorage(Directives{}, 200))
+	require.False(t, refusesSharedStorage(ParseCacheControl("no-store"), 304),
+		"a 304 is a conditional-reply shape (RFC 9110 §15.4.5), not a storage-policy verdict: it must not arm the memo")
+	require.False(t, refusesSharedStorage(ParseCacheControl("private"), 304),
+		"the 304 guard precedes the directive gates for private too")
 }
 
 // TestFetchAndStore_MemoSelfHealsOnStorableFlip pins the safety net

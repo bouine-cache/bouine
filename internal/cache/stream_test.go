@@ -590,6 +590,109 @@ func TestIsResponseCacheableBytes_Equivalence(t *testing.T) {
 	}
 }
 
+// TestIsResponseCacheable_UpstreamFallbackSizeCap pins the
+// upstream-fallback shape of isResponseCacheable (sf.resp == nil,
+// issue #598): the size gate must read the buffered body instead of
+// dereferencing the nil response. Before the guard, a cacheable
+// response on a max_object_size route panicked on this branch.
+func TestIsResponseCacheable_UpstreamFallbackSizeCap(t *testing.T) {
+	t.Parallel()
+	store := storage.NewHotStore(storage.HotConfig{MaxBytes: 1 << 20, NumShards: 2})
+	defer store.Close(context.Background())
+	h := NewHandler(HandlerConfig{
+		Upstream: func(ctx *fasthttp.RequestCtx) {
+			ctx.Response.Header.Set(header.CacheControl, "max-age=60")
+			ctx.SetStatusCode(200)
+		},
+		Store:         store,
+		MaxObjectSize: 4,
+	})
+
+	ri := requestInfoFromCtx(testCtx("GET", "http://example.com/upstream-size"))
+
+	hm := header.NewMap(1)
+	hm.Set(header.CacheControl, "max-age=60")
+	sf := &streamFetchResult{
+		StatusCode: 200,
+		Header:     fromHeaderMap(hm),
+		body:       []byte("toolarge"),
+		buffered:   true,
+	}
+	require.False(t, h.isResponseCacheable(sf, ri, sf.Header.ToMap()),
+		"oversized upstream-fallback body must be refused by the size cap")
+
+	sf.body = []byte("ok")
+	require.True(t, h.isResponseCacheable(sf, ri, sf.Header.ToMap()),
+		"in-cap upstream-fallback body must stay cacheable")
+}
+
+// TestIsResponseCacheableBytes_AllowSetCookieFreshnessKinds pins the
+// client-state freshness rule under the allow_set_cookie opt-in: the
+// byte path must enforce the Map path's isBlockedByClientState gate
+// (explicit max-age/s-maxage only). Before the unification, a
+// Set-Cookie response with Expires-only or heuristic freshness was
+// stored on a streaming fill but refused on a buffered fill — the same
+// response keying differently by fill path.
+func TestIsResponseCacheableBytes_AllowSetCookieFreshnessKinds(t *testing.T) {
+	t.Parallel()
+
+	type tc struct {
+		name      string
+		headers   map[string]string
+		cacheable bool
+	}
+	cases := []tc{
+		{"explicit max-age", map[string]string{"Set-Cookie": "a=b", "Cache-Control": "max-age=60"}, true},
+		{"explicit s-maxage", map[string]string{"Set-Cookie": "a=b", "Cache-Control": "s-maxage=60"}, true},
+		{"expires only", map[string]string{"Set-Cookie": "a=b", "Expires": "Mon, 01 Jan 2035 00:00:00 GMT"}, false},
+		{"heuristic last-modified", map[string]string{"Set-Cookie": "a=b", "Last-Modified": "Mon, 01 Jan 2024 00:00:00 GMT"}, false},
+		{"set-login expires only", map[string]string{"Set-Login": "in", "Expires": "Mon, 01 Jan 2035 00:00:00 GMT"}, false},
+	}
+
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			upstream := func(ctx *fasthttp.RequestCtx) {
+				for k, v := range c.headers {
+					ctx.Response.Header.Set(k, v)
+				}
+				ctx.SetStatusCode(200)
+				_, _ = ctx.WriteString("body")
+			}
+			store := storage.NewHotStore(storage.HotConfig{MaxBytes: 1 << 20, NumShards: 2})
+			defer store.Close(context.Background())
+			h := NewHandler(HandlerConfig{
+				Upstream:       upstream,
+				FastClient:     &testFastClient{handler: upstream},
+				Store:          store,
+				AllowSetCookie: true,
+			})
+
+			ctx := testCtx("GET", "http://example.com/setcookie")
+			ri := requestInfoFromCtx(ctx)
+
+			fc := &testFastClient{handler: upstream}
+			req := fasthttp.AcquireRequest()
+			req.SetRequestURI("http://example.com/setcookie")
+			resp := fasthttp.AcquireResponse()
+			require.NoError(t, fc.Do(context.Background(), req, resp))
+			sf := &streamFetchResult{resp: resp, Header: fromFastHTTPHeader(&resp.Header)}
+			gotBytes := h.isResponseCacheableBytes(sf, ri)
+
+			resMap := header.FromFastHTTP(&resp.Header)
+			gotMap := h.isResponseCacheable(sf, ri, resMap)
+
+			require.Equal(t, c.cacheable, gotBytes,
+				"byte path disagrees with the expected client-state freshness rule for %s", c.name)
+			require.Equal(t, gotMap, gotBytes,
+				"byte and Map cacheability paths disagree for %s", c.name)
+
+			fasthttp.ReleaseRequest(req)
+			fasthttp.ReleaseResponse(resp)
+		})
+	}
+}
+
 // TestServeRequest_CacheKeyGatedByLogging pins the LogCacheKeys gate:
 // the cacheKey user value is stored only when access-log key sampling
 // needs it. The value is read exclusively by the access-log sampler

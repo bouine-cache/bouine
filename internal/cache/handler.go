@@ -1585,11 +1585,20 @@ func (h *Handler) doBackgroundRefresh(ctx context.Context, key api.Key, stale *a
 
 	resMap := res.Header.ToMap()
 	if IsCacheableWithDefault(res.StatusCode, ri.Header, resMap, h.fp.neg, h.fp.defaultTTL) {
+		// Compression-enabled routes key one variant per AE bucket
+		// (ADR-0075): the refreshed object keeps the stamped Vary and
+		// the compressed bytes a foreground fill would store, or the
+		// refresh silently reverts a compressed variant to identity
+		// bytes under the same bucketed variant key.
+		if h.compression != nil {
+			stampAEDependentVary(&resMap, nil)
+		}
 		if reason := h.skipStoreReason(resMap, len(res.Body)); reason != "" {
 			h.refreshMetrics.IncSkips(reason)
 			return
 		}
 		h.detectVaryDrift(ctx, stale, ri, res.StatusCode, effectiveVary(resMap, h.policy))
+		resMap, _ = h.compressStoredFill(ri, resMap, &res)
 		obj := h.buildObject(key, ri, res, resMap, nil, time.Now())
 		obj.Hits = 0
 		h.storeObject(ctx, key, obj, ri, true, staleHits, res.bodyOwned)
@@ -3034,12 +3043,12 @@ func (h *Handler) fetchAndStore(ctx *fasthttp.RequestCtx, lookupKey, primaryKey 
 		// by construction; store-served followers never pass through
 		// here and keep their zero added latency.
 		time.Sleep(fillRefetchDelay(waveSize(ctx)))
-		h.streamMiss(ctx, primaryKey, ri, newInflightStream())
+		h.streamMiss(ctx, primaryKey, obj, ri, newInflightStream())
 		return
 	}
 	sfKey, fillFlight := fetchFlightKey(h, primaryKey, lookupKey, obj, ri)
 	if sfKey == (api.Key{}) {
-		h.streamMiss(ctx, primaryKey, ri, newInflightStream())
+		h.streamMiss(ctx, primaryKey, obj, ri, newInflightStream())
 		return
 	}
 	if fillFlight && h.unstorableMemo.bypass(primaryKey) {
@@ -3055,7 +3064,7 @@ func (h *Handler) fetchAndStore(ctx *fasthttp.RequestCtx, lookupKey, primaryKey 
 		if h.FillBypassInc != nil {
 			h.FillBypassInc.Inc()
 		}
-		h.streamMiss(ctx, primaryKey, ri, newInflightStream())
+		h.streamMiss(ctx, primaryKey, obj, ri, newInflightStream())
 		return
 	}
 	// Try to become the streaming leader for this key.
@@ -3078,7 +3087,7 @@ func (h *Handler) fetchAndStore(ctx *fasthttp.RequestCtx, lookupKey, primaryKey 
 				// the leader released us at header time. Fetch our own
 				// response — outside singleflight, since a live stream
 				// cannot be replayed to a second client (ADR-0042).
-				h.streamMiss(ctx, primaryKey, ri, newInflightStream())
+				h.streamMiss(ctx, primaryKey, obj, ri, newInflightStream())
 				return
 			}
 			if errors.Is(res.Err, ErrFetchShed) {
@@ -3100,7 +3109,7 @@ func (h *Handler) fetchAndStore(ctx *fasthttp.RequestCtx, lookupKey, primaryKey 
 	}
 	// Leader: remove from inflight map when done.
 	defer h.inflightStreams.delete(sfKey)
-	h.streamMiss(ctx, primaryKey, ri, inflight)
+	h.streamMiss(ctx, primaryKey, obj, ri, inflight)
 }
 
 // dropStaleOwnerHints invalidates the H1 fast path's peer hints
@@ -3735,10 +3744,19 @@ func (h *Handler) doBackgroundRevalidate(ctx context.Context, ri RequestInfo, ke
 	bgParsed := newParsedResponse(res.StatusCode, ri.Header, bgResMap)
 
 	if bgParsed.isCacheableWithDefault(h.fp.neg, h.fp.defaultTTL) {
+		// Compression-enabled routes key one variant per AE bucket
+		// (ADR-0075): the revalidated object keeps the stamped Vary and
+		// the compressed bytes a foreground fill would store, or the
+		// revalidation silently reverts a compressed variant to
+		// identity bytes under the same bucketed variant key.
+		if h.compression != nil {
+			stampAEDependentVary(&bgResMap, nil)
+		}
 		if h.skipStoreReason(bgResMap, len(res.Body)) != "" {
 			return
 		}
 		h.detectVaryDrift(ctx, stale, ri, res.StatusCode, effectiveVary(bgResMap, h.policy))
+		bgResMap, _ = h.compressStoredFill(ri, bgResMap, &res)
 		obj := h.buildObject(key, ri, res, bgResMap, nil, time.Now())
 		// Keep the variant's link to its primary key (ADR-0068): the
 		// owner needs it to register a forwarded variant in the
@@ -4587,6 +4605,14 @@ func (h *Handler) doShedRefill(ctx context.Context, ri RequestInfo, key api.Key)
 		h.skipStoreReason(resMap, len(res.Body)) != "" {
 		return
 	}
+	// Compression-enabled routes key one variant per AE bucket
+	// (ADR-0075): the refilled object keeps the stamped Vary and the
+	// compressed bytes a foreground fill would store, or the refill
+	// silently stores identity bytes under a bucketed variant key.
+	if h.compression != nil {
+		stampAEDependentVary(&resMap, nil)
+	}
+	resMap, _ = h.compressStoredFill(ri, resMap, &res)
 	obj := h.buildObject(key, ri, res, resMap, nil, time.Now())
 	h.storeObject(ctx, key, obj, ri, true, 0, res.bodyOwned)
 	h.forwardToOwnerIfRemote(ctx, obj)

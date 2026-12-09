@@ -66,7 +66,14 @@ type streamFetchResult struct {
 type inflightStream struct {
 	done   chan struct{} // closed when the fetch finished or shed
 	stored chan struct{} // closed when the fill settled in the store (ADR-0066)
-	res    fetchResult   // set by leader before closing done; Err set on failure/shed
+	// stale is the stored object this fill replaces, as the lookup
+	// found it (nil on a cold miss). Leader-only: written once by
+	// streamMiss before any store path runs, read only by the
+	// leader's store gates — the same goroutine — for Vary drift
+	// detection (ADR-0058), which the buffered fill paths run at
+	// their store gates and the streaming fill paths must too.
+	stale *api.Object
+	res   fetchResult // set by leader before closing done; Err set on failure/shed
 	// stored closes when the fill has settled in the store: after the
 	// leader's store attempt on a cacheable fill, or at the leader's
 	// verdict when nothing will be stored (fetch error, shed, SSE
@@ -381,15 +388,20 @@ func (h *Handler) streamBypass(ctx *fasthttp.RequestCtx, xCacheHeader string) {
 
 // streamMiss fetches the origin response, streams it to the client while
 // concurrently buffering for cache storage. Handles singleflight: the
-// leader streams, followers wait for the buffered result.
+// leader streams, followers wait for the buffered result. stale is the
+// stored object this fill replaces (nil on a cold miss): carried on the
+// flight so the store gates can run the same Vary drift detection the
+// buffered fill paths run (ADR-0058).
 //
 //nolint:gocyclo,funlen // 16 branches / 51 statements: SSE/unshareable + upstream-fallback cacheability branches mirror the FastClient paths; splitting them would hide the symmetry
 func (h *Handler) streamMiss(
 	ctx *fasthttp.RequestCtx,
 	primaryKey api.Key,
+	stale *api.Object,
 	ri RequestInfo,
 	inflight *inflightStream,
 ) {
+	inflight.stale = stale
 	sf, err := h.doFetchStream(ctx)
 	if err != nil {
 		publishInflightErr(inflight, err)
@@ -987,8 +999,18 @@ func (h *Handler) streamMissBuffered(
 		if h.maxObjectSize > 0 && int64(len(res.Body)) > h.maxObjectSize {
 			return
 		}
+		// One effectiveVary pass feeds both the drift check and the
+		// store key — the miss path must not pay for it twice.
+		vary := effectiveVary(resMap, h.policy)
+		// Drift check inside the store gate (ADR-0058), mirroring
+		// writeAndMaybeStore: only a declaration that WILL be stored
+		// may purge the stored one. Cold fills (no stale object) skip
+		// it — there is no stored declaration to compare against.
+		if inflight.stale != nil {
+			h.detectVaryDrift(ctx, inflight.stale, ri, sf.StatusCode, vary)
+		}
 		storeKey := primaryKey
-		if vary := effectiveVary(resMap, h.policy); vary != "" {
+		if vary != "" {
 			storeKey = VariantKey(primaryKey, vary, ri.Header, h.policy)
 			if storeKey != primaryKey {
 				if !h.reserveVariantSlot(ctx, primaryKey, storeKey) {
@@ -1060,51 +1082,69 @@ func (h *Handler) compressBufferedFill(
 	resMap header.Map,
 	res *fetchResult,
 ) bool {
-	p := h.compression
-	if len(resMap.Get(header.ContentEncoding)) > 0 {
+	m, ok := h.compressStoredFill(ri, resMap, res)
+	if !ok {
 		return false
+	}
+	dst := &ctx.Response.Header
+	dst.SetCanonical(header.S2b(header.ContentEncoding), header.S2b(m.Get(header.ContentEncoding)))
+	dst.SetContentLength(len(res.Body))
+	return true
+}
+
+// compressStoredFill is the store-only half of compressBufferedFill: the
+// same eligibility gates and the same stored-object mutation — compressed
+// body, Content-Encoding plus a corrected Content-Length on a detached map
+// adopted by res.Header — with no client response to mirror. Called by the
+// background fill paths (refresh, revalidate, shed refill), whose outbound
+// Accept-Encoding is normalized to the bucket token: without compression
+// there, a 200 revalidation replaced a compressed variant with identity
+// bytes under the same AE-bucketed variant key — the key kept claiming
+// the bucket while the bytes stopped matching it. Returns the map to
+// build the stored object from.
+func (h *Handler) compressStoredFill(ri RequestInfo, resMap header.Map, res *fetchResult) (header.Map, bool) {
+	p := h.compression
+	if p == nil {
+		return resMap, false
+	}
+	if len(resMap.Get(header.ContentEncoding)) > 0 {
+		return resMap, false
 	}
 	if carriesClientState(res.Header) || ri.Header.Has(header.Authorization) {
-		return false
+		return resMap, false
 	}
 	ct := resMap.Get(header.ContentType)
-	if header.IsEventStreamContentType([]byte(ct)) {
-		return false
-	}
-	if !p.allowsContentType(ct) {
-		return false
+	if header.IsEventStreamContentType([]byte(ct)) || !p.allowsContentType(ct) {
+		return resMap, false
 	}
 	bucket := "identity"
 	if h.policy == nil || !h.policy.verbatimEncoding() {
 		bucket = encodingBucket(ri.Header.Get(header.AcceptEncoding))
 	}
 	if bucket == "identity" || !p.allowsCoding(bucket) {
-		return false
+		return resMap, false
 	}
 	raw := int64(len(res.Body))
 	if raw < p.minSize || (p.maxSize > 0 && raw > p.maxSize) {
-		return false
+		return resMap, false
 	}
 	compressed, ok := compressBytes(bucket, res.Body)
 	if !ok {
-		return false
+		return resMap, false
 	}
 	res.Body = compressed
 	res.bodyOwned = true
-	// Mutate a DETACHED clone of resMap: res.Header already wraps resMap
-	// by value (a Map is two slice headers), so inserting entries into
+	// Mutate a DETACHED clone of resMap: res.Header may wrap resMap by
+	// value (a Map is two slice headers), so inserting entries into
 	// resMap in place leaves res.Header holding the pre-insert lengths
-	// and its next Get reads out of range. The caller adopts the new map
-	// from res.Header after this returns true.
+	// and its next Get reads out of range. The caller adopts the new
+	// map from the return value.
 	m := resMap.Clone()
 	m.Set(header.ContentEncoding, bucket)
 	var clBuf [16]byte
 	m.Set(header.ContentLength, string(strconv.AppendInt(clBuf[:0], int64(len(compressed)), 10)))
 	res.Header = fromHeaderMap(m)
-	dst := &ctx.Response.Header
-	dst.SetCanonical(header.S2b(header.ContentEncoding), header.S2b(bucket))
-	dst.SetContentLength(len(compressed))
-	return true
+	return m, true
 }
 
 // streamMissTee handles the streaming cacheable path: tee origin body
@@ -1483,6 +1523,14 @@ func (h *Handler) settleTeeFill(
 	defer close(inflight.stored)
 	if cacheExceeded || (h.maxObjectSize > 0 && totalBytes > h.maxObjectSize) {
 		return
+	}
+	// Drift check inside the store gate (ADR-0058), mirroring
+	// writeAndMaybeStore: only a declaration that WILL be stored may
+	// purge the stored one. Cold fills (no stale object) skip it —
+	// there is no stored declaration to compare against, and the
+	// effectiveVary pass must stay off the tee's settle budget.
+	if inflight.stale != nil {
+		h.detectVaryDrift(context.Background(), inflight.stale, ri, res.StatusCode, effectiveVary(resMap, h.policy))
 	}
 	bgCtx := context.Background()
 	obj := h.storeStreamedObject(bgCtx, storeKey, primaryKey, ri, res, resMap, fillTTL)

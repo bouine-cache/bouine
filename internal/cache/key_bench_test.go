@@ -2,81 +2,58 @@ package cache
 
 import (
 	"testing"
+
+	"github.com/bouine-cache/bouine/pkg/api"
 )
 
-func BenchmarkBuildKey_NoPolicy(b *testing.B) {
-	ri := requestInfoFromURL("GET", "http://example.com/page?a=1&b=2&c=3&d=4")
+// Gate benchmarks for the query path of the primary-key build — the
+// composition seam that regressed unnoticed before it was gated
+// (the query-present key build had no BenchmarkGate_* entry; only the
+// query-less hit gates existed). buildKeyFromRaw is the string-native
+// H1 hit-path builder: zero allocations expected with or without a
+// policy, query present or not.
+
+// BenchmarkGate_KeyBuild_QueryNoPolicy: nil policy, 4-param query —
+// the default hot shape.
+func BenchmarkGate_KeyBuild_QueryNoPolicy(b *testing.B) {
+	req := &api.RawRequest{
+		Method: "GET",
+		Path:   "/page",
+		Host:   "example.com",
+		Query:  "b=2&a=1&c=3&d=4",
+		Scheme: "http",
+	}
 	b.ReportAllocs()
 	b.ResetTimer()
 	for range b.N {
-		_ = BuildKey(ri, nil)
+		_ = buildKeyFromRaw(req, nil)
 	}
 }
 
-func BenchmarkBuildKey_KeepParams(b *testing.B) {
-	policy := NewKeyPolicy(nil, map[string]bool{"a": true, "b": true}, nil, nil, false, false, nil, false)
-	ri := requestInfoFromURL("GET", "http://example.com/page?a=1&b=2&utm_source=x&c=3&d=4")
-	b.ReportAllocs()
-	b.ResetTimer()
-	for range b.N {
-		_ = BuildKey(ri, policy)
-	}
-}
-
-func BenchmarkBuildKey_StripPrefix(b *testing.B) {
-	policy := NewKeyPolicy(nil, nil, nil, []string{"utm_", "fbclid", "gclid", "_ga"}, false, false, nil, false)
-	ri := requestInfoFromURL("GET", "http://example.com/page?a=1&b=2&utm_source=x&c=3&d=4")
-	b.ReportAllocs()
-	b.ResetTimer()
-	for range b.N {
-		_ = BuildKey(ri, policy)
-	}
-}
-
-func BenchmarkBuildKey_StripEmpty(b *testing.B) {
-	policy := NewKeyPolicy(nil, nil, nil, nil, true, false, nil, false)
-	ri := requestInfoFromURL("GET", "http://example.com/page?a=1&b=&c=3&d=4&e=")
-	b.ReportAllocs()
-	b.ResetTimer()
-	for range b.N {
-		_ = BuildKey(ri, policy)
-	}
-}
-
-func BenchmarkBuildKey_Dedup(b *testing.B) {
-	policy := NewKeyPolicy(nil, nil, nil, nil, false, true, nil, false)
-	ri := requestInfoFromURL("GET", "http://example.com/page?a=1&b=2&c=3&a=4&d=5")
-	b.ReportAllocs()
-	b.ResetTimer()
-	for range b.N {
-		_ = BuildKey(ri, policy)
-	}
-}
-
-func BenchmarkBuildKey_AllPolicies(b *testing.B) {
+// BenchmarkGate_KeyBuild_QueryPolicy: every query gate active
+// (blocklist, prefixes, strip-empty, dedup) over a query that
+// exercises the composed per-name rules — empty-first duplicate,
+// prefix-stripped tracker, plain survivor.
+func BenchmarkGate_KeyBuild_QueryPolicy(b *testing.B) {
 	policy := NewKeyPolicy(
 		map[string]bool{"tracker": true},
 		nil,
-		map[string]bool{"x-debug": true},
+		nil,
 		[]string{"utm_", "fbclid"},
 		true, true,
 		nil,
 		false,
 	)
-	ri := requestInfoFromURL("GET", "http://example.com/page?a=1&b=2&utm_source=x&c=3&a=4&tracker=x&d=")
-	b.ReportAllocs()
-	b.ResetTimer()
-	for range b.N {
-		_ = BuildKey(ri, policy)
+	req := &api.RawRequest{
+		Method: "GET",
+		Path:   "/page",
+		Host:   "example.com",
+		Query:  "a=&a=1&b=2&utm_source=x&c=3&a=4&tracker=t&d=",
+		Scheme: "http",
 	}
-}
-
-func BenchmarkBuildKey_ExcludeHost(b *testing.B) {
-	policy := NewKeyPolicy(nil, nil, nil, nil, false, false, nil, true)
-	ri := requestInfoFromURL("GET", "http://example.com/page?a=1&b=2&c=3&d=4")
 	b.ReportAllocs()
 	b.ResetTimer()
 	for range b.N {
-		_ = BuildKey(ri, policy)
+		_ = buildKeyFromRaw(req, policy)
 	}
 }

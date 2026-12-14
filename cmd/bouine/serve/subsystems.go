@@ -9,7 +9,7 @@ import (
 	"os"
 	"strings"
 
-	bouinecf "github.com/bouine-cache/bouine/internal/cloudflare"
+	"github.com/bouine-cache/bouine/internal/cloudflare"
 	"github.com/bouine-cache/bouine/internal/cluster"
 	"github.com/bouine-cache/bouine/internal/config"
 	"github.com/bouine-cache/bouine/internal/dashboard/templates"
@@ -196,7 +196,7 @@ func (e *engine) initCluster(
 	return clusterNode, peerFetcher, broadcaster, clusterNode.Members, clusterMetrics
 }
 
-func (e *engine) initCloudflare(dpMetrics *observability.DataPlaneMetrics, closeCtx context.Context) *cfPropagator {
+func (e *engine) initCloudflare(dpMetrics *observability.DataPlaneMetrics, closeCtx context.Context) *cloudflare.Propagator {
 	cfAPIToken := e.cfg.Cloudflare.APIToken
 	if cfAPIToken == "" {
 		cfAPIToken = os.Getenv("CF_API_TOKEN")
@@ -210,9 +210,9 @@ func (e *engine) initCloudflare(dpMetrics *observability.DataPlaneMetrics, close
 			}
 		}
 	}
-	var cfInvalidator bouinecf.Invalidator
+	var cfInvalidator cloudflare.Invalidator
 	if e.cfg.Cloudflare.ZoneID != "" && (cfAPIToken != "" || len(cfAPITokens) > 0) {
-		cfClient, cfErr := bouinecf.New(bouinecf.Config{
+		cfClient, cfErr := cloudflare.New(cloudflare.Config{
 			ZoneID:    e.cfg.Cloudflare.ZoneID,
 			APIToken:  cfAPIToken,
 			APITokens: cfAPITokens,
@@ -241,7 +241,7 @@ func (e *engine) initCloudflare(dpMetrics *observability.DataPlaneMetrics, close
 	if e.cfg.Cloudflare.Propagate.Writes && e.cfg.Cloudflare.Batch.MaxBatchSize == 0 {
 		e.logger.Warn("cloudflare propagate.writes enabled without batching: every origin write sends one purge-by-URL call; enable cloudflare.batch under write-heavy traffic")
 	}
-	return buildCFPropagator(cfInvalidator, e.cfg.Cloudflare, dpMetrics, e.logger, closeCtx)
+	return cloudflare.NewPropagator(cfInvalidator, e.cfg.Cloudflare, dpMetrics, e.logger, closeCtx)
 }
 
 // buildClusterMeta constructs the cluster metadata card for the dashboard.

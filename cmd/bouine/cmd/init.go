@@ -486,11 +486,12 @@ func (r *initRunner) report(cmd *cobra.Command, path, current string, results []
 	_, _ = fmt.Fprintf(&sb, "remotes file: %s\n", path)
 	for _, res := range results {
 		status := "OK"
-		if !res.Verified {
+		switch {
+		case !res.Verified:
 			status = "FAIL: " + failText(res)
-		} else if res.Peers > 0 {
+		case res.Peers > 0:
 			status = fmt.Sprintf("OK (%d peers)", res.Peers)
-		} else if res.Error != "" {
+		case res.Error != "":
 			// The smoke test (cluster peers) failed on a verified remote:
 			// the remote answers but the peer probe did not. Plain "OK"
 			// would hide that (the JSON error carries it, text did not).

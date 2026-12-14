@@ -20,58 +20,72 @@ func newVersionCmd() *cobra.Command {
 				buildinfo.Version, buildinfo.Commit, buildinfo.Date); err != nil {
 				return err
 			}
-			// When a remote is selected (--remote/-l or the file's
-			// current-remote) also query the daemon so version
+			// When a named remote or selector is active (see
+			// remoteSelected), also query the daemon so version
 			// mismatches (e.g. CLI newer than daemon) are visible.
-			// --server alone stays CLI-only: it is usually an ad-hoc
-			// probe target, not a named deployment.
-			remoteSelected := (lookupFlag(cmd, flagRemote) != nil && lookupFlag(cmd, flagRemote).Changed) ||
-				(lookupFlag(cmd, flagSelector) != nil && lookupFlag(cmd, flagSelector).Changed) ||
-				currentRemoteSet(cmd)
-			if remoteSelected {
-				remotes, err := resolveRemotes(cmd)
-				if err != nil {
-					return err
-				}
-				for _, r := range remotes {
-					client, err := clientForRemote(cmd.Context(), r)
-					if err != nil {
-						return err
-					}
-					ver, err := client.Version(cmd.Context())
-					if err != nil {
-						return fmt.Errorf("remote %q: %w", r.Name, err)
-					}
-					line := fmt.Sprintf("daemon %s: %s (commit %s, built %s)",
-						r.Name, ver.Version, ver.Commit, ver.Date)
-					// Name the answering pod (issue #971): behind a
-					// load-balanced admin Service it is arbitrary.
-					if ver.Node != "" {
-						line += "  node " + ver.Node
-					}
-					if _, err := fmt.Fprintln(out, line); err != nil {
-						return err
-					}
-					// Per-peer daemon versions from the gossiped peer
-					// list (issue #971): a rolling upgrade shows up as
-					// a mismatch and is warned about, never hidden. A
-					// peers failure is not fatal: a standalone daemon
-					// answers 503 and a boot-phase minimal admin 404 on
-					// /v1/cluster/peers, and the daemon line above is
-					// already printed.
-					peers, err := client.Peers(cmd.Context())
-					if err != nil {
-						if _, werr := fmt.Fprintf(out, "  peers: unavailable (%v)\n", err); werr != nil {
-							return werr
-						}
-					} else if err := printPeerVersions(out, ver.Version, peers); err != nil {
-						return err
-					}
-				}
+			if remoteSelected(cmd) {
+				return printRemoteVersions(cmd)
 			}
 			return nil
 		},
 	}
+}
+
+// remoteSelected reports whether a named remote or selector is active
+// (--remote/-l, --selector, or the file's current-remote). --server
+// alone does not count: it is usually an ad-hoc probe target, not a
+// named deployment.
+func remoteSelected(cmd *cobra.Command) bool {
+	return (lookupFlag(cmd, flagRemote) != nil && lookupFlag(cmd, flagRemote).Changed) ||
+		(lookupFlag(cmd, flagSelector) != nil && lookupFlag(cmd, flagSelector).Changed) ||
+		currentRemoteSet(cmd)
+}
+
+// printRemoteVersions queries every selected remote for its daemon
+// version and per-peer versions (issue #971) so CLI/daemon mismatches
+// are visible.
+func printRemoteVersions(cmd *cobra.Command) error {
+	remotes, err := resolveRemotes(cmd)
+	if err != nil {
+		return err
+	}
+	out := cmd.OutOrStdout()
+	for _, r := range remotes {
+		client, err := clientForRemote(cmd.Context(), r)
+		if err != nil {
+			return err
+		}
+		ver, err := client.Version(cmd.Context())
+		if err != nil {
+			return fmt.Errorf("remote %q: %w", r.Name, err)
+		}
+		line := fmt.Sprintf("daemon %s: %s (commit %s, built %s)",
+			r.Name, ver.Version, ver.Commit, ver.Date)
+		// Name the answering pod (issue #971): behind a
+		// load-balanced admin Service it is arbitrary.
+		if ver.Node != "" {
+			line += "  node " + ver.Node
+		}
+		if _, err := fmt.Fprintln(out, line); err != nil {
+			return err
+		}
+		// Per-peer daemon versions from the gossiped peer
+		// list (issue #971): a rolling upgrade shows up as
+		// a mismatch and is warned about, never hidden. A
+		// peers failure is not fatal: a standalone daemon
+		// answers 503 and a boot-phase minimal admin 404 on
+		// /v1/cluster/peers, and the daemon line above is
+		// already printed.
+		peers, err := client.Peers(cmd.Context())
+		if err != nil {
+			if _, werr := fmt.Fprintf(out, "  peers: unavailable (%v)\n", err); werr != nil {
+				return werr
+			}
+		} else if err := printPeerVersions(out, ver.Version, peers); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // printPeerVersions renders the per-peer daemon versions (issue #971)

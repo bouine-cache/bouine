@@ -6,6 +6,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/bouine-cache/bouine/cmd/bouine/internal/cli"
 	"github.com/bouine-cache/bouine/pkg/api"
 	"github.com/bouine-cache/bouine/pkg/bouineapi"
 )
@@ -16,12 +17,12 @@ func newPurgeCmd() *cobra.Command {
 		Short: "Purge a URL from the cache",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return runInvalidation(cmd, "purge "+args[0], func(c *bouineapi.Client) (closureResult, error) {
+			return cli.RunInvalidation(cmd, "purge "+args[0], func(c *bouineapi.Client) (cli.ClosureResult, error) {
 				res, err := c.Purge(cmd.Context(), args[0])
 				if err != nil {
-					return closureResult{}, err
+					return cli.ClosureResult{}, err
 				}
-				return closureResult{text: res.Status, payload: res}, nil
+				return cli.ClosureResult{Text: res.Status, Payload: res}, nil
 			})
 		},
 	}
@@ -53,12 +54,12 @@ func newBanCmd() *cobra.Command {
 					return fmt.Errorf("unknown predicate key %q", k)
 				}
 			}
-			return runInvalidation(cmd, "ban "+strings.Join(args, " "), func(c *bouineapi.Client) (closureResult, error) {
+			return cli.RunInvalidation(cmd, "ban "+strings.Join(args, " "), func(c *bouineapi.Client) (cli.ClosureResult, error) {
 				res, err := c.Ban(cmd.Context(), expr)
 				if err != nil {
-					return closureResult{}, err
+					return cli.ClosureResult{}, err
 				}
-				return closureResult{text: fmt.Sprintf("%s (count: %d)", res.Status, res.Count), payload: res}, nil
+				return cli.ClosureResult{Text: fmt.Sprintf("%s (count: %d)", res.Status, res.Count), Payload: res}, nil
 			})
 		},
 	}
@@ -85,20 +86,20 @@ func newRefreshCmd() *cobra.Command {
 					return fmt.Errorf("url and --surrogate-key are mutually exclusive")
 				}
 			}
-			return runInvalidation(cmd, plan, func(c *bouineapi.Client) (closureResult, error) {
+			return cli.RunInvalidation(cmd, plan, func(c *bouineapi.Client) (cli.ClosureResult, error) {
 				var (
-					res closureResult
+					res cli.ClosureResult
 					err error
 				)
 				if surrogateKey != "" {
 					r, e := c.RefreshSurrogate(cmd.Context(), surrogateKey)
-					res, err = closureResult{text: fmt.Sprintf("%s (count: %d)", r.Status, r.Count), payload: r}, e
+					res, err = cli.ClosureResult{Text: fmt.Sprintf("%s (count: %d)", r.Status, r.Count), Payload: r}, e
 				} else {
 					r, e := c.Refresh(cmd.Context(), args[0])
-					res, err = closureResult{text: r.Status, payload: r}, e
+					res, err = cli.ClosureResult{Text: r.Status, Payload: r}, e
 				}
 				if err != nil {
-					return closureResult{}, err
+					return cli.ClosureResult{}, err
 				}
 				return res, nil
 			})

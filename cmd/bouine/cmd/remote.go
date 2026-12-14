@@ -6,6 +6,8 @@ import (
 
 	"github.com/spf13/cobra"
 	"gopkg.in/yaml.v3"
+
+	"github.com/bouine-cache/bouine/cmd/bouine/internal/cli"
 )
 
 func newRemoteCmd() *cobra.Command {
@@ -22,8 +24,8 @@ func newRemoteCmd() *cobra.Command {
 		Short: "Set current-remote in the remotes file",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			path := remotesFilePath(cmd)
-			rf, err := loadRemotesFile(path)
+			path := cli.RemotesFilePath(cmd)
+			rf, err := cli.LoadRemotesFile(path)
 			if err != nil {
 				return err
 			}
@@ -45,8 +47,8 @@ func newRemoteCmd() *cobra.Command {
 		Short: "Remove a remote from the remotes file",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			path := remotesFilePath(cmd)
-			rf, err := loadRemotesFile(path)
+			path := cli.RemotesFilePath(cmd)
+			rf, err := cli.LoadRemotesFile(path)
 			if err != nil {
 				return err
 			}
@@ -74,7 +76,7 @@ func newRemoteCmd() *cobra.Command {
 }
 
 func listRemotes(cmd *cobra.Command) error {
-	rf, err := loadRemotesFile(remotesFilePath(cmd))
+	rf, err := cli.LoadRemotesFile(cli.RemotesFilePath(cmd))
 	if err != nil {
 		return err
 	}
@@ -104,7 +106,7 @@ func currentMark(cur bool) string {
 	return ""
 }
 
-func credSource(r remoteEntry) string {
+func credSource(r cli.RemoteEntry) string {
 	switch {
 	case r.TokenEnv != "":
 		return "env:" + r.TokenEnv
@@ -158,7 +160,7 @@ func setCurrentRemote(path, name string) error {
 	return writeRemotesRaw(path, out)
 }
 
-func writeRemotesFile(path string, rf *remotesFile) error {
+func writeRemotesFile(path string, rf *cli.RemotesFile) error {
 	out, err := yaml.Marshal(rf)
 	if err != nil {
 		return err

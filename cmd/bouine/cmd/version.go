@@ -5,6 +5,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/bouine-cache/bouine/cmd/bouine/internal/cli"
 	"github.com/bouine-cache/bouine/internal/buildinfo"
 	"github.com/bouine-cache/bouine/pkg/api"
 )
@@ -36,8 +37,8 @@ func newVersionCmd() *cobra.Command {
 // alone does not count: it is usually an ad-hoc probe target, not a
 // named deployment.
 func remoteSelected(cmd *cobra.Command) bool {
-	return (lookupFlag(cmd, flagRemote) != nil && lookupFlag(cmd, flagRemote).Changed) ||
-		(lookupFlag(cmd, flagSelector) != nil && lookupFlag(cmd, flagSelector).Changed) ||
+	return (cli.LookupFlag(cmd, cli.FlagRemote) != nil && cli.LookupFlag(cmd, cli.FlagRemote).Changed) ||
+		(cli.LookupFlag(cmd, cli.FlagSelector) != nil && cli.LookupFlag(cmd, cli.FlagSelector).Changed) ||
 		currentRemoteSet(cmd)
 }
 
@@ -45,13 +46,13 @@ func remoteSelected(cmd *cobra.Command) bool {
 // version and per-peer versions (issue #971) so CLI/daemon mismatches
 // are visible.
 func printRemoteVersions(cmd *cobra.Command) error {
-	remotes, err := resolveRemotes(cmd)
+	remotes, err := cli.ResolveRemotes(cmd)
 	if err != nil {
 		return err
 	}
 	out := cmd.OutOrStdout()
 	for _, r := range remotes {
-		client, err := clientForRemote(cmd.Context(), r)
+		client, err := cli.ClientForRemote(cmd.Context(), r)
 		if err != nil {
 			return err
 		}
@@ -118,6 +119,6 @@ func printPeerVersions(out interface{ Write([]byte) (int, error) }, daemonVersio
 // currentRemoteSet reports whether the remotes file names a current-remote
 // (so plain `bouine version` resolves to that daemon).
 func currentRemoteSet(cmd *cobra.Command) bool {
-	rf, err := loadRemotesFile(configFilePath(cmd))
+	rf, err := cli.LoadRemotesFile(cli.ConfigFilePath(cmd))
 	return err == nil && rf.CurrentRemote != ""
 }

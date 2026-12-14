@@ -12,6 +12,7 @@ import (
 	"github.com/charmbracelet/lipgloss"
 	"github.com/spf13/cobra"
 
+	"github.com/bouine-cache/bouine/cmd/bouine/internal/cli"
 	"github.com/bouine-cache/bouine/pkg/bouineapi"
 )
 
@@ -53,11 +54,11 @@ func newStatusCmd() *cobra.Command {
 // on a ticker. Each frame is rendered whole (buffered) so an
 // interrupted frame never leaves partial output.
 func runStatus(ctx context.Context, cmd *cobra.Command, node, watch bool, interval time.Duration) error {
-	format, err := outputFormat(cmd)
+	format, err := cli.OutputFormat(cmd)
 	if err != nil {
 		return err
 	}
-	client, err := adminClient(cmd)
+	client, err := cli.AdminClient(cmd)
 	if err != nil {
 		return err
 	}
@@ -65,7 +66,7 @@ func runStatus(ctx context.Context, cmd *cobra.Command, node, watch bool, interv
 	// styled frame inline and --watch runs the fullscreen alternate-
 	// screen TUI. Piped output and --format json keep the line-based
 	// rendering so scripts never see escape sequences.
-	if format == formatText && statusIsTTY(os.Stdout.Fd()) {
+	if format == cli.FormatText && statusIsTTY(os.Stdout.Fd()) {
 		if watch {
 			return runStatusTUI(ctx, client, node, interval)
 		}
@@ -106,7 +107,7 @@ func printStatusReport(ctx context.Context, cmd *cobra.Command, client *bouineap
 	if err != nil {
 		return err
 	}
-	if format == formatJSON {
+	if format == cli.FormatJSON {
 		out, err := json.MarshalIndent(report, "", "  ")
 		if err != nil {
 			return fmt.Errorf("marshal status: %w", err)

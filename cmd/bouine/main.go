@@ -9,11 +9,12 @@ import (
 	"os"
 
 	"github.com/bouine-cache/bouine/cmd/bouine/cmd"
+	"github.com/bouine-cache/bouine/cmd/bouine/internal/cli"
 )
 
 func main() {
 	root := cmd.Root()
 	if err := root.Execute(); err != nil {
-		os.Exit(cmd.Fatal(root, os.Stderr, err))
+		os.Exit(cli.Fatal(root, os.Stderr, err))
 	}
 }

@@ -1,4 +1,4 @@
-package cmd
+package cli
 
 import (
 	"errors"
@@ -14,23 +14,30 @@ import (
 	"github.com/bouine-cache/bouine/pkg/bouineapi"
 )
 
+// Flag and environment names for the remotes file and remote
+// selection (issue #953, ADR-0076).
 const (
 	flagRemotesFile = "remotes-file"
 	flagConfigFile  = "config-file"
-	flagRemote      = "remote"
-	flagSelector    = "selector"
+	FlagRemote      = "remote"
+	FlagSelector    = "selector"
 
 	envRemotesFile = "BOUINE_REMOTES_FILE" //nolint:gosec // env var name, not a credential value
 	envConfigFile  = "BOUINE_CONFIG_FILE"  //nolint:gosec // env var name, not a credential value
 )
 
-type remotesFile struct {
+// RemotesFile is the parsed remotes file: the current-remote pin and
+// the named remotes.
+type RemotesFile struct {
 	path          string
 	CurrentRemote string        `yaml:"current-remote"`
-	Remotes       []remoteEntry `yaml:"remotes"`
+	Remotes       []RemoteEntry `yaml:"remotes"`
 }
 
-type remoteEntry struct {
+// RemoteEntry is one named remote in the remotes file: a server
+// address, a credential source (token env or file), optional
+// kubeconfig pins for kube:// servers, and selection labels.
+type RemoteEntry struct {
 	Labels        map[string]string `yaml:"labels"`
 	Name          string            `yaml:"name"`
 	Server        string            `yaml:"server"`
@@ -41,16 +48,16 @@ type remoteEntry struct {
 	AllowInsecure bool              `yaml:"allow-insecure"`
 }
 
-// configFilePath resolves --config-file > $BOUINE_CONFIG_FILE >
+// ConfigFilePath resolves --config-file > $BOUINE_CONFIG_FILE >
 // $XDG_CONFIG_HOME/bouine/config.yaml (~/.config/bouine/config.yaml).
 // For backward compatibility, if config.yaml does not exist but the old
 // remotes.yaml does, the old path is used instead. --remotes-file and
 // $BOUINE_REMOTES_FILE are honored as aliases.
-func configFilePath(cmd *cobra.Command) string {
-	if f := flagOrEnv(cmd, flagRemotesFile, envRemotesFile, ""); f != "" {
+func ConfigFilePath(cmd *cobra.Command) string {
+	if f := FlagOrEnv(cmd, flagRemotesFile, envRemotesFile, ""); f != "" {
 		return f
 	}
-	if f := flagOrEnv(cmd, flagConfigFile, envConfigFile, ""); f != "" {
+	if f := FlagOrEnv(cmd, flagConfigFile, envConfigFile, ""); f != "" {
 		return f
 	}
 	base := ""
@@ -73,16 +80,16 @@ func configFilePath(cmd *cobra.Command) string {
 	return cfg
 }
 
-// remotesFilePath resolves to the main config file (config.yaml, falling
+// RemotesFilePath resolves to the main config file (config.yaml, falling
 // back to the legacy remotes.yaml).
-func remotesFilePath(cmd *cobra.Command) string {
-	return configFilePath(cmd)
+func RemotesFilePath(cmd *cobra.Command) string {
+	return ConfigFilePath(cmd)
 }
 
-// loadRemotesFile reads and validates the remotes file. A missing or
+// LoadRemotesFile reads and validates the remotes file. A missing or
 // empty file is not an error; it yields an empty file.
-func loadRemotesFile(path string) (*remotesFile, error) {
-	rf := &remotesFile{path: path}
+func LoadRemotesFile(path string) (*RemotesFile, error) {
+	rf := &RemotesFile{path: path}
 	if path == "" {
 		return rf, nil
 	}
@@ -99,16 +106,16 @@ func loadRemotesFile(path string) (*remotesFile, error) {
 	if err := yaml.Unmarshal(data, rf); err != nil {
 		return nil, fmt.Errorf("parse remotes file %s: %w", path, err)
 	}
-	if err := validateRemotes(rf, path); err != nil {
+	if err := ValidateRemotes(rf, path); err != nil {
 		return nil, err
 	}
 	return rf, nil
 }
 
-// validateRemotes enforces the remotes-file invariants. It runs on load
+// ValidateRemotes enforces the remotes-file invariants. It runs on load
 // and again before any atomic write so a corrupted file is never
 // persisted (issue #967).
-func validateRemotes(rf *remotesFile, path string) error {
+func ValidateRemotes(rf *RemotesFile, path string) error {
 	seen := map[string]bool{}
 	for _, r := range rf.Remotes {
 		if r.Name == "" {
@@ -136,7 +143,7 @@ func validateRemotes(rf *remotesFile, path string) error {
 
 // resolveToken returns the credential for a remote entry. A token-file
 // must be mode 0600. A literal token in the file is unsupported.
-func (r remoteEntry) resolveToken() (string, error) {
+func (r RemoteEntry) resolveToken() (string, error) {
 	switch {
 	case r.TokenEnv != "":
 		v := os.Getenv(r.TokenEnv)
@@ -165,8 +172,8 @@ func (r remoteEntry) resolveToken() (string, error) {
 	return "", nil
 }
 
-// toRemote converts an entry to a bouineapi.Remote.
-func (r remoteEntry) toRemote() (bouineapi.Remote, error) {
+// ToRemote converts an entry to a bouineapi.Remote.
+func (r RemoteEntry) ToRemote() (bouineapi.Remote, error) {
 	token, err := r.resolveToken()
 	if err != nil {
 		return bouineapi.Remote{}, err
@@ -174,7 +181,7 @@ func (r remoteEntry) toRemote() (bouineapi.Remote, error) {
 	return bouineapi.Remote{Name: r.Name, Server: r.Server, Token: token, Labels: r.Labels, Context: r.Context, Kubeconfig: r.Kubeconfig}, nil
 }
 
-// resolveRemotes applies the resolution matrix from issue #953:
+// ResolveRemotes applies the resolution matrix from issue #953:
 // --server/$BOUINE_SERVER, --remote and --selector: --server may combine
 // with --remote/--selector as an additional ad-hoc target (fan-out over
 // both); --remote and --selector remain mutually exclusive. Without any
@@ -191,10 +198,13 @@ func remotesFileFallback(out []bouineapi.Remote, err error, serverSet bool, remo
 	return nil, err
 }
 
-func resolveRemotes(cmd *cobra.Command) ([]bouineapi.Remote, error) {
-	serverSet := lookupFlag(cmd, flagServer) != nil && lookupFlag(cmd, flagServer).Changed || os.Getenv(envServer) != ""
-	remoteFlag := flagOrEnv(cmd, flagRemote, "", "")
-	selector := flagOrEnv(cmd, flagSelector, "", "")
+// ResolveRemotes resolves the remotes a command targets: the
+// --remote/--selector selection, the ad-hoc --server remote, the
+// file's current-remote, or the built-in default.
+func ResolveRemotes(cmd *cobra.Command) ([]bouineapi.Remote, error) {
+	serverSet := LookupFlag(cmd, FlagServer) != nil && LookupFlag(cmd, FlagServer).Changed || os.Getenv(EnvServer) != ""
+	remoteFlag := FlagOrEnv(cmd, FlagRemote, "", "")
+	selector := FlagOrEnv(cmd, FlagSelector, "", "")
 
 	if remoteFlag != "" && selector != "" {
 		return nil, errors.New("--remote and --selector are mutually exclusive")
@@ -202,12 +212,12 @@ func resolveRemotes(cmd *cobra.Command) ([]bouineapi.Remote, error) {
 
 	var out []bouineapi.Remote
 	if serverSet {
-		server := flagOrEnv(cmd, flagServer, envServer, defaultServer)
-		token := flagOrEnv(cmd, flagToken, envToken, "")
+		server := FlagOrEnv(cmd, FlagServer, EnvServer, DefaultServer)
+		token := FlagOrEnv(cmd, FlagToken, EnvToken, "")
 		out = append(out, bouineapi.Remote{Name: "adhoc", Server: server, Token: token})
 	}
 
-	rf, err := loadRemotesFile(remotesFilePath(cmd))
+	rf, err := LoadRemotesFile(RemotesFilePath(cmd))
 	if err != nil {
 		return remotesFileFallback(out, err, serverSet, remoteFlag, selector)
 	}
@@ -235,10 +245,10 @@ func resolveRemotes(cmd *cobra.Command) ([]bouineapi.Remote, error) {
 	if rf.CurrentRemote != "" {
 		return findRemote(rf.CurrentRemote, rf)
 	}
-	return []bouineapi.Remote{{Name: "default", Server: defaultServer, Token: flagOrEnv(cmd, flagToken, envToken, "")}}, nil
+	return []bouineapi.Remote{{Name: "default", Server: DefaultServer, Token: FlagOrEnv(cmd, FlagToken, EnvToken, "")}}, nil
 }
 
-func selectByLabels(selector string, rf *remotesFile) ([]bouineapi.Remote, error) {
+func selectByLabels(selector string, rf *RemotesFile) ([]bouineapi.Remote, error) {
 	pairs := strings.Split(selector, ",")
 	var matched []bouineapi.Remote
 	for _, e := range rf.Remotes {
@@ -253,7 +263,7 @@ func selectByLabels(selector string, rf *remotesFile) ([]bouineapi.Remote, error
 	return matched, nil
 }
 
-func findRemote(name string, rf *remotesFile) ([]bouineapi.Remote, error) {
+func findRemote(name string, rf *RemotesFile) ([]bouineapi.Remote, error) {
 	if e := findRemoteEntry(name, rf); e != nil {
 		return []bouineapi.Remote{mustRemote(*e)}, nil
 	}
@@ -265,7 +275,7 @@ func findRemote(name string, rf *remotesFile) ([]bouineapi.Remote, error) {
 }
 
 // findRemoteEntry returns the raw entry for name, or nil.
-func findRemoteEntry(name string, rf *remotesFile) *remoteEntry {
+func findRemoteEntry(name string, rf *RemotesFile) *RemoteEntry {
 	for i := range rf.Remotes {
 		if rf.Remotes[i].Name == name {
 			return &rf.Remotes[i]
@@ -276,8 +286,8 @@ func findRemoteEntry(name string, rf *remotesFile) *remoteEntry {
 
 // mustRemote converts an entry, returning a zero Remote on error; the
 // caller surfaces the error via warnDuplicateTokens or the fan-out.
-func mustRemote(e remoteEntry) bouineapi.Remote {
-	r, err := e.toRemote()
+func mustRemote(e RemoteEntry) bouineapi.Remote {
+	r, err := e.ToRemote()
 	if err != nil {
 		r = bouineapi.Remote{Name: e.Name, Server: e.Server, Labels: e.Labels, Context: e.Context, Kubeconfig: e.Kubeconfig}
 	}

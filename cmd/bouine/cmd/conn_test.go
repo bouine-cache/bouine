@@ -10,6 +10,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/bouine-cache/bouine/cmd/bouine/internal/cli"
 )
 
 // stubAdmin serves canned admin API responses so command tests can run
@@ -53,7 +55,7 @@ func TestFlagOrEnvPrecedence(t *testing.T) {
 	require.NoError(t, root.PersistentFlags().Set("server", "flag.example:9000"))
 	t.Setenv("BOUINE_SERVER", "env.example:9000")
 
-	got := flagOrEnv(root, flagServer, envServer, defaultServer)
+	got := cli.FlagOrEnv(root, cli.FlagServer, cli.EnvServer, cli.DefaultServer)
 	assert.Equal(t, "flag.example:9000", got, "flag must beat env")
 }
 
@@ -62,7 +64,7 @@ func TestFlagOrEnvEmptyFlagWins(t *testing.T) {
 	require.NoError(t, root.PersistentFlags().Set("token", ""))
 	t.Setenv("BOUINE_TOKEN", "env-secret")
 
-	got := flagOrEnv(root, flagToken, envToken, "")
+	got := cli.FlagOrEnv(root, cli.FlagToken, cli.EnvToken, "")
 	assert.Equal(t, "", got, "explicitly cleared flag must beat env")
 }
 
@@ -70,13 +72,13 @@ func TestFlagOrEnvEnvBeatsDefault(t *testing.T) {
 	root := Root()
 	t.Setenv("BOUINE_SERVER", "env.example:9000")
 
-	assert.Equal(t, "env.example:9000", flagOrEnv(root, flagServer, envServer, defaultServer))
+	assert.Equal(t, "env.example:9000", cli.FlagOrEnv(root, cli.FlagServer, cli.EnvServer, cli.DefaultServer))
 }
 
 func TestFlagOrEnvDefault(t *testing.T) {
 	root := Root()
-	assert.Equal(t, defaultServer, flagOrEnv(root, flagServer, envServer, defaultServer))
-	assert.Equal(t, "", flagOrEnv(root, flagToken, envToken, ""))
+	assert.Equal(t, cli.DefaultServer, cli.FlagOrEnv(root, cli.FlagServer, cli.EnvServer, cli.DefaultServer))
+	assert.Equal(t, "", cli.FlagOrEnv(root, cli.FlagToken, cli.EnvToken, ""))
 }
 
 func TestAdminClientEnvWiring(t *testing.T) {
@@ -84,7 +86,7 @@ func TestAdminClientEnvWiring(t *testing.T) {
 	t.Setenv("BOUINE_TOKEN", "env-secret")
 
 	root := Root()
-	client, err := adminClient(root)
+	client, err := cli.AdminClient(root)
 	require.NoError(t, err)
 	assert.Equal(t, "http://env.example:9000", client.BaseURL)
 	assert.Equal(t, "env-secret", client.Token)
@@ -101,7 +103,7 @@ func TestAdminClientFlagOverridesEnv(t *testing.T) {
 	// persistent flags during Execute.
 	require.NoError(t, root.PersistentFlags().Set("server", "flag.example:9000"))
 	require.NoError(t, root.PersistentFlags().Set("token", "flag-secret"))
-	client, err := adminClient(purge)
+	client, err := cli.AdminClient(purge)
 	require.NoError(t, err)
 	assert.Equal(t, "http://flag.example:9000", client.BaseURL)
 	assert.Equal(t, "flag-secret", client.Token)
@@ -109,25 +111,25 @@ func TestAdminClientFlagOverridesEnv(t *testing.T) {
 
 func TestOutputFormat(t *testing.T) {
 	root := Root()
-	format, err := outputFormat(root)
+	format, err := cli.OutputFormat(root)
 	require.NoError(t, err)
-	assert.Equal(t, formatText, format)
+	assert.Equal(t, cli.FormatText, format)
 
 	root = Root()
-	require.NoError(t, root.PersistentFlags().Set("format", formatJSON))
-	format, err = outputFormat(root)
+	require.NoError(t, root.PersistentFlags().Set("format", cli.FormatJSON))
+	format, err = cli.OutputFormat(root)
 	require.NoError(t, err)
-	assert.Equal(t, formatJSON, format)
+	assert.Equal(t, cli.FormatJSON, format)
 
 	root = Root()
-	t.Setenv("BOUINE_FORMAT", formatJSON)
-	format, err = outputFormat(root)
+	t.Setenv("BOUINE_FORMAT", cli.FormatJSON)
+	format, err = cli.OutputFormat(root)
 	require.NoError(t, err)
-	assert.Equal(t, formatJSON, format)
+	assert.Equal(t, cli.FormatJSON, format)
 
 	root = Root()
 	require.NoError(t, root.PersistentFlags().Set("format", "xml"))
-	_, err = outputFormat(root)
+	_, err = cli.OutputFormat(root)
 	assert.Error(t, err)
 }
 

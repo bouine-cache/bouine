@@ -9,16 +9,18 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/bouine-cache/bouine/cmd/bouine/internal/cli"
 )
 
 func TestUpsertRemoteEntryNewFile(t *testing.T) {
-	out, err := upsertRemoteEntry(nil, remoteEntry{
+	out, err := upsertRemoteEntry(nil, cli.RemoteEntry{
 		Name: "prod", Server: "kube://cache/bouine-admin:9000", TokenEnv: "BOUINE_TOKEN_PROD",
 		Labels: map[string]string{"tier": "edge"},
 	}, "prod")
 	require.NoError(t, err)
 
-	rf, err := loadRemotesFile(writeTemp(t, out))
+	rf, err := cli.LoadRemotesFile(writeTemp(t, out))
 	require.NoError(t, err)
 	require.Equal(t, "prod", rf.CurrentRemote)
 	require.Len(t, rf.Remotes, 1)
@@ -37,7 +39,7 @@ remotes:
   - name: keep
     server: 10.0.0.1:9000
 `
-	data, err := upsertRemoteEntry([]byte(original), remoteEntry{
+	data, err := upsertRemoteEntry([]byte(original), cli.RemoteEntry{
 		Name: "old", Server: "https://edge.example.net:9000", TokenFile: "/tmp/x.token",
 	}, "")
 	require.NoError(t, err)
@@ -48,7 +50,7 @@ remotes:
 	assert.Contains(t, s, "https://edge.example.net:9000")
 	assert.NotContains(t, s, "127.0.0.1:9000")
 
-	rf, err := loadRemotesFile(writeTemp(t, data))
+	rf, err := cli.LoadRemotesFile(writeTemp(t, data))
 	require.NoError(t, err)
 	require.Len(t, rf.Remotes, 2)
 	assert.Equal(t, "old", rf.CurrentRemote)
@@ -65,45 +67,45 @@ remotes:
 `)
 	// A manual --server re-run (labels, credential) carries no pins: it
 	// must not silently drop what the discovery run pinned (#967).
-	out, err := upsertRemoteEntry(pinned, remoteEntry{
+	out, err := upsertRemoteEntry(pinned, cli.RemoteEntry{
 		Name: "innerspace", Server: "kube://thylong-innerspace/bouine-admin:9000", TokenEnv: "BOUINE_TOKEN_INNERSPACE",
 	}, "")
 	require.NoError(t, err)
-	rf, err := loadRemotesFile(writeTemp(t, out))
+	rf, err := cli.LoadRemotesFile(writeTemp(t, out))
 	require.NoError(t, err)
 	require.Len(t, rf.Remotes, 1)
 	assert.Equal(t, "default", rf.Remotes[0].Context, "same-server upsert keeps the context pin")
 	assert.Equal(t, "/infra/kubeconfig-innerspace.yaml", rf.Remotes[0].Kubeconfig, "same-server upsert keeps the kubeconfig pin")
 
 	// A discovery re-run that sets new pins wins.
-	out, err = upsertRemoteEntry(out, remoteEntry{
+	out, err = upsertRemoteEntry(out, cli.RemoteEntry{
 		Name: "innerspace", Server: "kube://thylong-innerspace/bouine-admin:9000",
 		Context: "other", Kubeconfig: "/new/kc.yaml", TokenEnv: "BOUINE_TOKEN_INNERSPACE",
 	}, "")
 	require.NoError(t, err)
-	rf, err = loadRemotesFile(writeTemp(t, out))
+	rf, err = cli.LoadRemotesFile(writeTemp(t, out))
 	require.NoError(t, err)
 	assert.Equal(t, "other", rf.Remotes[0].Context)
 	assert.Equal(t, "/new/kc.yaml", rf.Remotes[0].Kubeconfig)
 
 	// Repointing the server drops the stale pins of another cluster.
-	out, err = upsertRemoteEntry(out, remoteEntry{
+	out, err = upsertRemoteEntry(out, cli.RemoteEntry{
 		Name: "innerspace", Server: "kube://other-ns/bouine-admin:9000", TokenEnv: "BOUINE_TOKEN_INNERSPACE",
 	}, "")
 	require.NoError(t, err)
-	rf, err = loadRemotesFile(writeTemp(t, out))
+	rf, err = cli.LoadRemotesFile(writeTemp(t, out))
 	require.NoError(t, err)
 	assert.Empty(t, rf.Remotes[0].Context)
 	assert.Empty(t, rf.Remotes[0].Kubeconfig)
 }
 
 func TestUpsertRemoteEntryIdempotent(t *testing.T) {
-	entry := remoteEntry{Name: "a", Server: "127.0.0.1:9000"}
+	entry := cli.RemoteEntry{Name: "a", Server: "127.0.0.1:9000"}
 	data, err := upsertRemoteEntry(nil, entry, "a")
 	require.NoError(t, err)
-	data, err = upsertRemoteEntry(data, remoteEntry{Name: "a", Server: "10.0.0.1:9000", Labels: map[string]string{"x": "y"}}, "a")
+	data, err = upsertRemoteEntry(data, cli.RemoteEntry{Name: "a", Server: "10.0.0.1:9000", Labels: map[string]string{"x": "y"}}, "a")
 	require.NoError(t, err)
-	rf, err := loadRemotesFile(writeTemp(t, data))
+	rf, err := cli.LoadRemotesFile(writeTemp(t, data))
 	require.NoError(t, err)
 	require.Len(t, rf.Remotes, 1)
 	assert.Equal(t, "10.0.0.1:9000", rf.Remotes[0].Server)
@@ -111,7 +113,7 @@ func TestUpsertRemoteEntryIdempotent(t *testing.T) {
 }
 
 func TestUpsertRemoteEntryRejectsNonMappingRoot(t *testing.T) {
-	_, err := upsertRemoteEntry([]byte("- just\n- a\n- list\n"), remoteEntry{Name: "a", Server: "s"}, "")
+	_, err := upsertRemoteEntry([]byte("- just\n- a\n- list\n"), cli.RemoteEntry{Name: "a", Server: "s"}, "")
 	require.Error(t, err)
 }
 
@@ -119,7 +121,7 @@ func TestWriteRemotesAtomic(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "remotes.yaml")
 
-	payload, err := upsertRemoteEntry(nil, remoteEntry{Name: "a", Server: "127.0.0.1:9000"}, "a")
+	payload, err := upsertRemoteEntry(nil, cli.RemoteEntry{Name: "a", Server: "127.0.0.1:9000"}, "a")
 	require.NoError(t, err)
 	require.NoError(t, writeRemotesAtomic(path, payload, true))
 
@@ -128,14 +130,14 @@ func TestWriteRemotesAtomic(t *testing.T) {
 	assert.Equal(t, os.FileMode(0o600), fi.Mode().Perm())
 
 	// second write keeps a backup of the first generation
-	payload2, err := upsertRemoteEntry(payload, remoteEntry{Name: "b", Server: "10.0.0.1:9000"}, "b")
+	payload2, err := upsertRemoteEntry(payload, cli.RemoteEntry{Name: "b", Server: "10.0.0.1:9000"}, "b")
 	require.NoError(t, err)
 	require.NoError(t, writeRemotesAtomic(path, payload2, true))
 	bak, err := os.ReadFile(path + ".bak")
 	require.NoError(t, err)
 	assert.Contains(t, string(bak), "name: a")
 
-	rf, err := loadRemotesFile(path)
+	rf, err := cli.LoadRemotesFile(path)
 	require.NoError(t, err)
 	assert.Len(t, rf.Remotes, 2)
 	assert.Equal(t, "b", rf.CurrentRemote)
@@ -144,7 +146,7 @@ func TestWriteRemotesAtomic(t *testing.T) {
 func TestWriteRemotesAtomicRejectsInvalidPayloadAndKeepsOriginal(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "remotes.yaml")
-	good, err := upsertRemoteEntry(nil, remoteEntry{Name: "a", Server: "127.0.0.1:9000"}, "a")
+	good, err := upsertRemoteEntry(nil, cli.RemoteEntry{Name: "a", Server: "127.0.0.1:9000"}, "a")
 	require.NoError(t, err)
 	require.NoError(t, writeRemotesAtomic(path, good, true))
 
@@ -161,7 +163,7 @@ func TestWriteRemotesAtomicRejectsInvalidPayloadAndKeepsOriginal(t *testing.T) {
 func TestWriteRemotesAtomicConcurrent(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "remotes.yaml")
-	payload, err := upsertRemoteEntry(nil, remoteEntry{Name: "a", Server: "127.0.0.1:9000"}, "a")
+	payload, err := upsertRemoteEntry(nil, cli.RemoteEntry{Name: "a", Server: "127.0.0.1:9000"}, "a")
 	require.NoError(t, err)
 	var wg sync.WaitGroup
 	for i := 0; i < 8; i++ {
@@ -174,7 +176,7 @@ func TestWriteRemotesAtomicConcurrent(t *testing.T) {
 		}()
 	}
 	wg.Wait()
-	rf, err := loadRemotesFile(path)
+	rf, err := cli.LoadRemotesFile(path)
 	require.NoError(t, err)
 	assert.Len(t, rf.Remotes, 1)
 }
@@ -189,7 +191,7 @@ func TestUpdateRemotesFileConcurrentNoLostUpdates(t *testing.T) {
 		go func(name string) {
 			defer wg.Done()
 			mutate := func(data []byte) ([]byte, error) {
-				return upsertRemoteEntry(data, remoteEntry{Name: name, Server: "127.0.0.1:9000"}, "")
+				return upsertRemoteEntry(data, cli.RemoteEntry{Name: name, Server: "127.0.0.1:9000"}, "")
 			}
 			if err := updateRemotesFile(path, mutate, false); err != nil {
 				t.Error(err)
@@ -197,15 +199,15 @@ func TestUpdateRemotesFileConcurrentNoLostUpdates(t *testing.T) {
 		}(name)
 	}
 	wg.Wait()
-	rf, err := loadRemotesFile(path)
+	rf, err := cli.LoadRemotesFile(path)
 	require.NoError(t, err)
 	assert.Len(t, rf.Remotes, len(names), "locked read-modify-write must not lose concurrent upserts")
 }
 
 func TestUpsertRemoteEntryNullRemotesKey(t *testing.T) {
-	data, err := upsertRemoteEntry([]byte("current-remote: \"\"\nremotes:\n"), remoteEntry{Name: "a", Server: "127.0.0.1:9000"}, "a")
+	data, err := upsertRemoteEntry([]byte("current-remote: \"\"\nremotes:\n"), cli.RemoteEntry{Name: "a", Server: "127.0.0.1:9000"}, "a")
 	require.NoError(t, err)
-	rf, err := loadRemotesFile(writeTemp(t, data))
+	rf, err := cli.LoadRemotesFile(writeTemp(t, data))
 	require.NoError(t, err)
 	require.Len(t, rf.Remotes, 1)
 	assert.Equal(t, "a", rf.CurrentRemote)
@@ -259,30 +261,30 @@ func TestExpandHome(t *testing.T) {
 }
 
 func TestValidateEntries(t *testing.T) {
-	entries := []remoteEntry{{Name: "a", Server: "s"}, {Name: "b", Server: "s"}}
+	entries := []cli.RemoteEntry{{Name: "a", Server: "s"}, {Name: "b", Server: "s"}}
 	require.NoError(t, validateEntries(entries, nil))
 
 	err := validateEntries(nil, nil)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "no remotes selected")
 
-	err = validateEntries([]remoteEntry{{Name: " ", Server: "s"}}, nil)
+	err = validateEntries([]cli.RemoteEntry{{Name: " ", Server: "s"}}, nil)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "name must not be empty")
 
-	err = validateEntries([]remoteEntry{{Name: "a", Server: "s"}, {Name: "a", Server: "s2"}}, nil)
+	err = validateEntries([]cli.RemoteEntry{{Name: "a", Server: "s"}, {Name: "a", Server: "s2"}}, nil)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), `duplicate remote name "a"`)
 
-	err = validateEntries([]remoteEntry{{Name: "a", Server: ""}}, nil)
+	err = validateEntries([]cli.RemoteEntry{{Name: "a", Server: ""}}, nil)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "has no server")
 
-	err = validateEntries([]remoteEntry{{Name: "a", Server: "https://x", Context: "ctx"}}, nil)
+	err = validateEntries([]cli.RemoteEntry{{Name: "a", Server: "https://x", Context: "ctx"}}, nil)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "not kube://")
 
-	err = validateEntries([]remoteEntry{{Name: "a", Server: "https://x", Kubeconfig: "/kc"}}, nil)
+	err = validateEntries([]cli.RemoteEntry{{Name: "a", Server: "https://x", Kubeconfig: "/kc"}}, nil)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "not kube://")
 
@@ -292,13 +294,13 @@ func TestValidateEntries(t *testing.T) {
 	assert.Contains(t, err.Error(), "more than one remote")
 
 	// a pasted path colliding with another remote's existing token file
-	withFile := []remoteEntry{{Name: "a", Server: "s", TokenFile: "/t/x.token"}, {Name: "b", Server: "s"}}
+	withFile := []cli.RemoteEntry{{Name: "a", Server: "s", TokenFile: "/t/x.token"}, {Name: "b", Server: "s"}}
 	err = validateEntries(withFile, []pendingTokenWrite{{name: "b", path: "/t/x.token", token: "t"}})
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), `both "a" and "b"`)
 
 	// the pending's own entry pointing at the same path is fine
-	own := []remoteEntry{{Name: "a", Server: "s", TokenFile: "/t/x.token"}}
+	own := []cli.RemoteEntry{{Name: "a", Server: "s", TokenFile: "/t/x.token"}}
 	require.NoError(t, validateEntries(own, []pendingTokenWrite{{name: "a", path: "/t/x.token", token: "t"}}))
 }
 
@@ -341,13 +343,13 @@ func TestWarnIfTokenFileUnusable(t *testing.T) {
 }
 
 func TestValidateRemotes(t *testing.T) {
-	rf := &remotesFile{Remotes: []remoteEntry{{Name: "a", Server: "s", TokenEnv: "X", TokenFile: "f"}}}
-	err := validateRemotes(rf, "test")
+	rf := &cli.RemotesFile{Remotes: []cli.RemoteEntry{{Name: "a", Server: "s", TokenEnv: "X", TokenFile: "f"}}}
+	err := cli.ValidateRemotes(rf, "test")
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "both token-env and token-file")
 
-	rf = &remotesFile{Remotes: []remoteEntry{{Name: "", Server: "s"}}}
-	require.Error(t, validateRemotes(rf, "test"))
+	rf = &cli.RemotesFile{Remotes: []cli.RemoteEntry{{Name: "", Server: "s"}}}
+	require.Error(t, cli.ValidateRemotes(rf, "test"))
 }
 
 func writeTemp(t *testing.T, data []byte) string {

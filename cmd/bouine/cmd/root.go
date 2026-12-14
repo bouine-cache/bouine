@@ -4,6 +4,7 @@ package cmd
 import (
 	"github.com/spf13/cobra"
 
+	"github.com/bouine-cache/bouine/cmd/bouine/internal/cli"
 	"github.com/bouine-cache/bouine/cmd/bouine/serve"
 	"github.com/bouine-cache/bouine/internal/buildinfo"
 )
@@ -22,7 +23,7 @@ func Root() *cobra.Command {
 			// Fail fast on a bad --format before any command runs, so
 			// offline commands reject it too instead of silently
 			// ignoring it (issue #812).
-			_, err := outputFormat(cmd)
+			_, err := cli.OutputFormat(cmd)
 			return err
 		},
 	}
@@ -31,7 +32,7 @@ func Root() *cobra.Command {
 
 	root.CompletionOptions.DisableDefaultCmd = true
 
-	addGlobalFlags(root)
+	cli.AddGlobalFlags(root)
 
 	root.AddCommand(newVersionCmd())
 	root.AddCommand(serve.New())

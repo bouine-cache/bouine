@@ -339,3 +339,56 @@ func warnDuplicateTokens(cmd *cobra.Command, remotes []bouineapi.Remote) {
 		}
 	}
 }
+
+// CredSource renders how a remote authenticates (env, file, or none).
+func CredSource(r RemoteEntry) string {
+	switch {
+	case r.TokenEnv != "":
+		return "env:" + r.TokenEnv
+	case r.TokenFile != "":
+		return "file:" + r.TokenFile
+	}
+	return "none"
+}
+
+// LabelsString renders a label set in the compact {k=v,...} form.
+func LabelsString(labels map[string]string) string {
+	if len(labels) == 0 {
+		return "{}"
+	}
+	out := "{"
+	first := true
+	for k, v := range labels {
+		if !first {
+			out += ","
+		}
+		first = false
+		out += k + "=" + v
+	}
+	return out + "}"
+}
+
+// Mapping returns the root mapping node of a YAML document, or nil.
+func Mapping(node *yaml.Node) *yaml.Node {
+	if node.Kind == yaml.DocumentNode && len(node.Content) > 0 {
+		node = node.Content[0]
+	}
+	if node.Kind == yaml.MappingNode {
+		return node
+	}
+	return nil
+}
+
+// SetMappingValue sets key to value in a mapping node, preserving
+// order and comments by editing in place.
+func SetMappingValue(m *yaml.Node, key, value string) {
+	for i := 0; i+1 < len(m.Content); i += 2 {
+		if m.Content[i].Value == key {
+			m.Content[i+1].Value = value
+			return
+		}
+	}
+	m.Content = append(m.Content,
+		&yaml.Node{Kind: yaml.ScalarNode, Value: key},
+		&yaml.Node{Kind: yaml.ScalarNode, Value: value})
+}

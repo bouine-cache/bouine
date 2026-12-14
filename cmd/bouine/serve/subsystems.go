@@ -1,0 +1,305 @@
+package serve
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/tls"
+	"encoding/hex"
+	"fmt"
+	"os"
+	"strings"
+
+	bouinecf "github.com/bouine-cache/bouine/internal/cloudflare"
+	"github.com/bouine-cache/bouine/internal/cluster"
+	"github.com/bouine-cache/bouine/internal/config"
+	"github.com/bouine-cache/bouine/internal/dashboard/templates"
+	"github.com/bouine-cache/bouine/internal/observability"
+	"github.com/bouine-cache/bouine/internal/observability/tracing"
+	"github.com/bouine-cache/bouine/internal/origin"
+	"github.com/bouine-cache/bouine/internal/runtime/shutdown"
+	"github.com/bouine-cache/bouine/internal/runtime/supervised"
+	"github.com/bouine-cache/bouine/internal/storage/wal"
+	"github.com/bouine-cache/bouine/internal/storage/warm"
+	"github.com/bouine-cache/bouine/pkg/api"
+)
+
+// initSubsystems creates all subsystem instances and wires them together.
+func (e *engine) initSubsystems(ctx context.Context, seq *shutdown.Sequencer) (*runState, func(), error) {
+	originMetrics := origin.RegisterMetrics(e.metrics.Registry)
+	pools, err := e.buildPools(originMetrics)
+	if err != nil {
+		return nil, func() {}, err
+	}
+	// Register warm-tier metrics only when a warm tier is configured.
+	// Without this gate, single-node / ephemeral deployments (WarmDir == "")
+	// would still expose bouine_warm_* collectors reporting a 0-byte
+	// "unlimited" budget, which misleads operators and alert rules into
+	// thinking a warm tier exists and is healthy.
+	var warmMetrics *warm.Metrics
+	var walMetrics *wal.Metrics
+	if e.cfg.Storage.WarmDir != "" {
+		warmMetrics = warm.RegisterMetrics(e.metrics.Registry)
+		walMetrics = wal.RegisterMetrics(e.metrics.Registry)
+	}
+	store, err := e.buildStore(warmMetrics, walMetrics, pools)
+	if err != nil {
+		return nil, func() {}, err
+	}
+
+	dpMetrics := observability.NewDataPlaneMetrics(e.metrics.Registry)
+	dpMetrics.SetAccessLog(e.logger, observability.DefaultKeySampleRate)
+
+	dpMetrics.HotStoreMaxBytes.Set(float64(e.cfg.Storage.HotMaxBytes.Bytes()))
+	dpMetrics.WarmStoreMaxBytes.Set(float64(e.cfg.Storage.WarmMaxBytes.Bytes()))
+	// Record that metrics were initialized. If the process restarts,
+	// this counter will jump, explaining histogram count discontinuities.
+	dpMetrics.MetricsResetTotal.Inc()
+
+	startupMetrics := observability.NewStartupMetrics(e.metrics.Registry)
+
+	// Fall back to OTEL_EXPORTER_OTLP_ENDPOINT env var when the YAML
+	// config doesn't set tracing.endpoint. The chassis chart injects
+	// this env var pointing at the node-local OTel collector agent.
+	endpoint := e.cfg.Tracing.Endpoint
+	if endpoint == "" {
+		endpoint = os.Getenv("OTEL_EXPORTER_OTLP_ENDPOINT")
+	}
+
+	shutdownTracer, err := tracing.InitTracer(ctx, tracing.TracingConfig{
+		Endpoint:     endpoint,
+		ServiceName:  e.cfg.Tracing.ServiceName,
+		SamplingRate: e.cfg.Tracing.SamplingRate,
+	})
+	if err != nil {
+		e.logger.Warn("tracing init failed, continuing without traces", "error", err)
+	}
+
+	token := e.resolveAdminToken()
+	rings, snapshotPath := e.initRings()
+	dpMetrics.Rings = rings
+
+	clusterNode, peerFetcher, broadcaster, peersFn, clusterMetrics := e.initCluster(ctx, token)
+
+	cfCtx, cfCancel := context.WithCancel(context.Background()) //nolint:gosec // G118: cfCancel is stored in runState and called during shutdown
+	cfProp := e.initCloudflare(dpMetrics, cfCtx)                //nolint:contextcheck // detached lifecycle for CF async goroutines
+
+	headerRing := observability.NewOriginHeaderRing()
+	rings.HeaderRing = headerRing
+
+	rs := &runState{
+		store:          store,
+		pools:          pools,
+		dpMetrics:      dpMetrics,
+		rings:          rings,
+		headerRing:     headerRing,
+		snapshotPath:   snapshotPath,
+		token:          token,
+		clusterNode:    clusterNode,
+		peerFetcher:    peerFetcher,
+		broadcaster:    broadcaster,
+		peersFn:        peersFn,
+		clusterMetrics: clusterMetrics,
+		hotSets:        e.hotSetsMetric(),
+		reloads:        e.reloadMetrics(),
+		reloadG:        supervised.NewGroup(ctx, e.logger),
+		warmMetrics:    warmMetrics,
+		walMetrics:     walMetrics,
+		startupMetrics: startupMetrics,
+		cfProp:         cfProp,
+		cfCancel:       cfCancel,
+		seq:            seq,
+	}
+	return rs, shutdownTracer, nil
+}
+
+func (e *engine) resolveAdminToken() string {
+	// Env var takes precedence so operators can inject a token via Vault
+	// without baking it into the config ConfigMap.
+	if token := os.Getenv("BOUINE_ADMIN_TOKEN"); token != "" {
+		return token
+	}
+
+	token := e.cfg.Admin.Token
+	if token == "" {
+		tok := make([]byte, 16)
+		_, _ = rand.Read(tok)
+		token = hex.EncodeToString(tok)
+		e.logger.Warn("admin token not configured — using auto-generated token",
+			"token", token,
+			"hint", "set admin.token in config or BOUINE_ADMIN_TOKEN env var to silence this warning")
+	}
+	return token
+}
+
+func (e *engine) initRings() (*observability.Rings, string) {
+	hostname, _ := os.Hostname()
+	if hostname == "" {
+		hostname = "bouine"
+	}
+	rings := observability.NewRings(hostname)
+	rings.URL.SetSampleRate(e.cfg.URLRingSampleRate)
+	snapshotPath := ""
+	if e.cfg.Storage.WarmDir != "" {
+		snapshotPath = e.cfg.Storage.WarmDir + "/metrics.snap"
+	}
+	if snapshotPath != "" {
+		if err := rings.Load(snapshotPath); err != nil {
+			e.logger.Warn("rings snapshot load failed", "error", err)
+		}
+	}
+	return rings, snapshotPath
+}
+
+func (e *engine) initCluster(
+	ctx context.Context,
+	token string,
+) (*cluster.Cluster, *cluster.PeerFetcher, *cluster.Broadcaster, func() []api.PeerInfo, *cluster.Metrics) {
+	if e.cfg.Listen.Cluster == "" {
+		return nil, nil, nil, nil, nil
+	}
+
+	clusterNode, err := e.buildCluster(ctx)
+	if err != nil {
+		e.logger.Error("cluster init failed", "error", err)
+		return nil, nil, nil, nil, nil
+	}
+
+	var clusterTLS *tls.Config
+	if e.cfg.Cluster.TLS.CABundle != "" {
+		clusterTLS, err = buildClusterTLSConfig(e.cfg.Cluster.TLS)
+		if err != nil {
+			e.logger.Error("cluster TLS failed", "error", err)
+			return nil, nil, nil, nil, nil
+		}
+	}
+
+	clusterMetrics := cluster.RegisterMetrics(e.metrics.Registry)
+	clusterMetrics.SetMode(string(e.cfg.Cluster.Mode))
+	clusterNode.SetMetrics(clusterMetrics)
+
+	peerFetcher := cluster.NewPeerFetcherWithConfig(cluster.PeerFetcherConfig{
+		TLSConfig:           clusterTLS,
+		HopLimit:            e.cfg.Cluster.HopLimit,
+		MaxConnsPerHost:     e.cfg.Cluster.PeerMaxConnsPerHost,
+		MaxIdleConnDuration: e.cfg.Cluster.PeerMaxIdleConnDuration,
+		FetchConcurrency:    e.cfg.Cluster.PeerFetchConcurrency,
+		DialControl:         outboundFastOpenDialControl(e.cfg.Cluster.PeerTCPFastOpen, "peer", e.logger),
+	}, e.metrics.Registry, e.logger)
+	clusterNode.SetOnPeerRetired(peerFetcher.RetireAddress, peerFetcher.UnretireAddress)
+	broadcaster := cluster.NewBroadcaster(clusterNode, peerFetcher, token)
+
+	if e.cfg.Cluster.HopLimit > 0 && e.cfg.Cluster.Mode != config.ClusterModeStrong {
+		e.logger.Warn("cluster.hop_limit has no effect in non-strong mode",
+			"mode", e.cfg.Cluster.Mode, "hop_limit", e.cfg.Cluster.HopLimit)
+	}
+
+	return clusterNode, peerFetcher, broadcaster, clusterNode.Members, clusterMetrics
+}
+
+func (e *engine) initCloudflare(dpMetrics *observability.DataPlaneMetrics, closeCtx context.Context) *cfPropagator {
+	cfAPIToken := e.cfg.Cloudflare.APIToken
+	if cfAPIToken == "" {
+		cfAPIToken = os.Getenv("CF_API_TOKEN")
+	}
+	cfAPITokens := e.cfg.Cloudflare.APITokens
+	if len(cfAPITokens) == 0 {
+		if envTokens := os.Getenv("CF_API_TOKENS"); envTokens != "" {
+			cfAPITokens = strings.Split(envTokens, ",")
+			for i := range cfAPITokens {
+				cfAPITokens[i] = strings.TrimSpace(cfAPITokens[i])
+			}
+		}
+	}
+	var cfInvalidator bouinecf.Invalidator
+	if e.cfg.Cloudflare.ZoneID != "" && (cfAPIToken != "" || len(cfAPITokens) > 0) {
+		cfClient, cfErr := bouinecf.New(bouinecf.Config{
+			ZoneID:    e.cfg.Cloudflare.ZoneID,
+			APIToken:  cfAPIToken,
+			APITokens: cfAPITokens,
+			Timeout:   e.cfg.Cloudflare.Timeout,
+		})
+		if cfErr != nil {
+			e.logger.Warn("cloudflare init failed — propagation disabled", "error", cfErr)
+		} else {
+			cfInvalidator = cfClient
+			// Wire token rotation metrics when multi-token mode is active.
+			if pool := cfClient.TokenPool(); pool != nil {
+				pool.OnRotate(func(idx int) {
+					dpMetrics.CFTokenRotated.Inc()
+					dpMetrics.CFTokenAvailable.Set(float64(pool.AvailableCount()))
+				})
+			}
+			e.logger.Info("cloudflare invalidation enabled",
+				"zone", cfClient.ZoneID(),
+				"async", e.cfg.Cloudflare.IsAsync(),
+				"propagate", e.cfg.Cloudflare.Propagate,
+				"token_count", 1+len(cfAPITokens))
+		}
+	}
+	// Purge-by-URL calls draw from a per-account Cloudflare rate limit
+	// shared with admin purges; unbatched writes exhaust it fast.
+	if e.cfg.Cloudflare.Propagate.Writes && e.cfg.Cloudflare.Batch.MaxBatchSize == 0 {
+		e.logger.Warn("cloudflare propagate.writes enabled without batching: every origin write sends one purge-by-URL call; enable cloudflare.batch under write-heavy traffic")
+	}
+	return buildCFPropagator(cfInvalidator, e.cfg.Cloudflare, dpMetrics, e.logger, closeCtx)
+}
+
+// buildClusterMeta constructs the cluster metadata card for the dashboard.
+func (e *engine) buildClusterMeta(rs *runState) templates.ClusterMeta {
+	meta := templates.ClusterMeta{
+		ProtocolVersion:  cluster.ClusterProtocolVersion,
+		PeerFetchTimeout: cluster.PeerFetchTimeout.String(),
+	}
+	// Derived from the effective values (including defaults) so the
+	// card cannot drift from what the runtime actually does.
+	joinTimeout := e.cfg.Cluster.JoinTimeout
+	if joinTimeout == 0 {
+		joinTimeout = defaultJoinTimeout
+	}
+	meta.JoinRetryBudget = fmt.Sprintf("%s · %s step", joinTimeout, joinRetryInterval)
+	if rs.clusterNode != nil {
+		nodeCfg := rs.clusterNode.Config()
+		meta.VirtualNodes = nodeCfg.VirtualNodes
+		meta.Mode = string(rs.clusterNode.Mode())
+		if nodeCfg.PushPullInterval > 0 {
+			meta.GossipInterval = nodeCfg.PushPullInterval.String()
+		} else {
+			meta.GossipInterval = cluster.DefaultPushPullInterval.String()
+		}
+	} else {
+		meta.Mode = "single-node"
+	}
+	// An unset hop_limit resolves to the peer fetcher's MaxHops default,
+	// so show the effective value rather than a misleading 0.
+	meta.HopLimit = cluster.MaxHops
+	if e.cfg.Cluster.HopLimit > 0 {
+		meta.HopLimit = e.cfg.Cluster.HopLimit
+	}
+	return meta
+}
+
+// insightsPoolHealth returns a closure that snapshots all upstream pool
+// target health for the dashboard insights diagram.
+func insightsPoolHealth(rs *runState) func() map[string][]origin.TargetStatus {
+	return func() map[string][]origin.TargetStatus {
+		if rs.pools == nil {
+			return nil
+		}
+		out := make(map[string][]origin.TargetStatus, len(rs.pools))
+		for name, p := range rs.pools {
+			out[name] = p.Targets()
+		}
+		return out
+	}
+}
+
+// insightsHeaderAudit returns a closure that snapshots the origin header
+// audit ring for the dashboard insights engine.
+func insightsHeaderAudit(rs *runState) func() map[string]observability.HeaderAuditSummary {
+	return func() map[string]observability.HeaderAuditSummary {
+		if rs.headerRing == nil {
+			return nil
+		}
+		return rs.headerRing.HeaderAudit()
+	}
+}

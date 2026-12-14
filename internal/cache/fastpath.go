@@ -147,9 +147,8 @@ func (f *FastPathHandler) WithOnPeerStale(fn func(req *api.RawRequest, key api.K
 }
 
 // NewFastPathHandlerFromStore creates a FastPathHandler directly from a
-// storage.Store. This is used by the engine when the fast path is enabled
-// but no specific route handler is available (e.g. multi-route setups
-// where the store is shared across routes).
+// storage.Store, for engines with no single route handler to build from
+// (e.g. multi-route setups sharing one store).
 func NewFastPathHandlerFromStore(store storage.Store) *FastPathHandler {
 	return &FastPathHandler{
 		store: store,

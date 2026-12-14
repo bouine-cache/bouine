@@ -28,7 +28,7 @@ func New() *cobra.Command {
 		Use:   "serve",
 		Short: "Run the bouine daemon",
 		Long: "serve starts the bouine daemon. It boots every configured " +
-			"listener (HTTP/1.1, HTTP/2, admin), wires the pipeline " +
+			"listener (HTTP/1.1, admin), wires the pipeline " +
 			"router to the upstream pools, and blocks until " +
 			"SIGINT/SIGTERM.",
 		Args: cobra.NoArgs,

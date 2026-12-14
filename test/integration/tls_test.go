@@ -36,11 +36,11 @@ func bootTLSCluster(t *testing.T, hosts ...string) *driver.ClusterStack {
 	})
 }
 
-func TestTLS_TerminationAndH2(t *testing.T) {
+func TestTLS_Termination(t *testing.T) {
 	stack := bootTLSCluster(t)
 
 	// Prime the cache with the first request (MISS), then verify the
-	// second request is a HIT and negotiated HTTP/2 via ALPN.
+	// second request is a HIT. TLS terminates HTTP/1.1 only (ADR-0034).
 	resp := stack.GetTLS(t, 0, "/hit")
 	require.Equal(t, 200, resp.StatusCode, "HTTPS request should succeed")
 	assert.Equal(t, "MISS", driver.XCache(resp), "first request should be a MISS")

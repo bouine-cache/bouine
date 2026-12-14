@@ -1,9 +1,8 @@
 package serve
 
-// builder.go contains the wiring helpers that construct bouine subsystems
-// from configuration: buildStore, buildCluster, buildHandler, buildPools,
-// buildRouter, and the listenPort utility. Lifecycle orchestration (run,
-// startAdmin, startListeners, etc.) remains in engine.go.
+// builder.go builds what the config tree describes: the store, cluster
+// node, origin pools, the router and its route handlers (proxied, static,
+// and cache-disabled), and the key-policy helpers they share.
 
 import (
 	"context"

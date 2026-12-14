@@ -283,9 +283,9 @@ func (e *engine) run(ctx context.Context) error {
 	seq.Gate().MarkReady("store-loaded")
 	updateStartupMetrics(seq, rs.startupMetrics)
 
-	handler := e.buildDataPlane(rs)
-	e.publishBootSnapshot(rs)  // phase 2 snapshot (issue #951)
-	rs.wireGossipInvalidator() // after buildDataPlane: the callbacks iterate rs.handlers, which buildRouter appends
+	handler := e.buildDataPlane(rs) //nolint:contextcheck // fasthttp handlers take no ctx; the middleware chain derives per-request state from RequestCtx
+	e.publishBootSnapshot(rs)       // phase 2 snapshot (issue #951)
+	rs.wireGossipInvalidator()      // after buildDataPlane: the callbacks iterate rs.handlers, which buildRouter appends
 
 	e.startBackgroundTasks(g, rs)                                    // rings snapshot, store metrics
 	e.swapAdminHandler(ctx, rs, minimalAdmin, conditionsFn, drainFn) // swap full admin routes into the minimal server
@@ -305,34 +305,8 @@ func (e *engine) run(ctx context.Context) error {
 	// Cluster join runs in a supervised goroutine (startClusterJoin) and
 	// does not gate readiness. This avoids a StatefulSet bootstrapping
 	// deadlock where pod-0 can't join because pod-1 hasn't started, but
-	// pod-1 won't start until pod-0 is ready. When all conditions are met,
-	// log the total startup duration and record the histogram.
-	if seq.IsReady() {
-		startupDur := time.Since(startupBegin)
-		e.logger.Info("startup: complete", "duration", startupDur.String())
-		rs.startupMetrics.ObserveStartupDuration(startupDur.Seconds())
-	} else {
-		// Start a goroutine that waits for all conditions to be met,
-		// then logs and records. This covers the async cluster-join path.
-		go func() {
-			ticker := time.NewTicker(500 * time.Millisecond)
-			defer ticker.Stop()
-			for {
-				select {
-				case <-ctx.Done():
-					return
-				case <-ticker.C:
-					if seq.IsReady() {
-						startupDur := time.Since(startupBegin)
-						e.logger.Info("startup: complete", "duration", startupDur.String())
-						rs.startupMetrics.ObserveStartupDuration(startupDur.Seconds())
-						rs.startupMetrics.SetPhase("ready")
-						return
-					}
-				}
-			}
-		}()
-	}
+	// pod-1 won't start until pod-0 is ready.
+	e.logStartupCompletion(ctx, seq, rs, startupBegin)
 
 	// Pool probe/reaper goroutines started by reload swaps live on
 	// rs.reloadG; wait for them too so they don't outlive the engine
@@ -340,6 +314,36 @@ func (e *engine) run(ctx context.Context) error {
 	// context, so they stop when g.Wait() returns below.
 	go func() { _ = rs.reloadG.Wait() }()
 	return g.Wait()
+}
+
+// logStartupCompletion records the total startup duration once every
+// readiness condition is met: synchronously when already ready, or via
+// a ticker goroutine while the async cluster join is still in flight.
+func (e *engine) logStartupCompletion(ctx context.Context, seq *shutdown.Sequencer, rs *runState, startupBegin time.Time) {
+	if seq.IsReady() {
+		startupDur := time.Since(startupBegin)
+		e.logger.Info("startup: complete", "duration", startupDur.String())
+		rs.startupMetrics.ObserveStartupDuration(startupDur.Seconds())
+		return
+	}
+	go func() {
+		ticker := time.NewTicker(500 * time.Millisecond)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				if seq.IsReady() {
+					startupDur := time.Since(startupBegin)
+					e.logger.Info("startup: complete", "duration", startupDur.String())
+					rs.startupMetrics.ObserveStartupDuration(startupDur.Seconds())
+					rs.startupMetrics.SetPhase("ready")
+					return
+				}
+			}
+		}
+	}()
 }
 
 // initSubsystems creates all subsystem instances and wires them together.
@@ -658,62 +662,86 @@ func (e *engine) startBackgroundTasks(g *supervised.Group, rs *runState) {
 					rs.dpMetrics.WarmStoreSelfHeals.Add(float64(warmHealDelta))
 					lastWarmSelfHeals = s.WarmSelfHeals
 				}
-				// Aggregate streaming buffer bytes across all cache handlers.
-				var streamBufBytes int64
-				for _, h := range rs.handlers {
-					streamBufBytes += h.StreamingBufferBytes()
-				}
-				rs.dpMetrics.StreamingBufferBytes.Set(float64(streamBufBytes))
-				// WAL async metrics: poll dropped entries and last sync time.
-				if walStore, ok := rs.store.(interface {
-					WALStats() (int64, time.Time)
-				}); ok {
-					dropped, lastSync := walStore.WALStats()
-					if dropped > 0 {
-						rs.dpMetrics.WALDroppedEntries.Add(float64(dropped))
-					}
-					if !lastSync.IsZero() {
-						rs.dpMetrics.WALLastSyncTimestamp.Set(float64(lastSync.UnixNano()) / 1e9)
-					}
-				}
-				// WAL queue depth gauge.
-				if walStore, ok := rs.store.(interface {
-					WALQueueDepth() int
-				}); ok {
-					rs.walMetrics.SetQueueDepth(walStore.WALQueueDepth())
-				}
-				// Warm-tier over-budget bytes and mmap stats.
-				if rs.warmMetrics != nil {
-					if warmStore, ok := rs.store.(interface {
-						OverBudgetBytes() int64
-					}); ok {
-						rs.warmMetrics.SetOverBudgetBytes(warmStore.OverBudgetBytes())
-					}
-					if warmStore, ok := rs.store.(interface {
-						MmapStats() (int64, int64)
-					}); ok {
-						residentBytes, residentPageDelta := warmStore.MmapStats()
-						rs.warmMetrics.SetMmapResidentBytes(residentBytes)
-						if residentPageDelta > 0 {
-							rs.warmMetrics.IncMmapResidentPageDelta(residentPageDelta)
-						}
-					}
-				}
-				// Refresh gauges: poll scheduler heap and registry sizes.
-				for _, h := range rs.handlers {
-					if !h.RefreshEnabled() {
-						continue
-					}
-					scheduled, registry := h.RefreshStats()
-					route := h.RouteName()
-					if route != "" && rs.dpMetrics.RefreshScheduled != nil {
-						rs.dpMetrics.RefreshScheduled.WithLabelValues(route).Set(float64(scheduled))
-						rs.dpMetrics.RefreshRegistrySize.WithLabelValues(route).Set(float64(registry))
-					}
-				}
+				updateStreamingBufferGauge(rs)
+				updateWALGauges(rs)
+				updateWarmTierGauges(rs)
+				updateRefreshGauges(rs)
 			}
 		}
 	})
+}
+
+// updateStreamingBufferGauge aggregates streaming buffer bytes across
+// all cache handlers. Extracted from startBackgroundTasks so the poll
+// loop's complexity stays flat.
+func updateStreamingBufferGauge(rs *runState) {
+	var streamBufBytes int64
+	for _, h := range rs.handlers {
+		streamBufBytes += h.StreamingBufferBytes()
+	}
+	rs.dpMetrics.StreamingBufferBytes.Set(float64(streamBufBytes))
+}
+
+// updateWALGauges polls WAL dropped entries, last sync time, and queue
+// depth when the store exposes them. Extracted from startBackgroundTasks
+// so the poll loop's complexity stays flat.
+func updateWALGauges(rs *runState) {
+	if walStore, ok := rs.store.(interface {
+		WALStats() (int64, time.Time)
+	}); ok {
+		dropped, lastSync := walStore.WALStats()
+		if dropped > 0 {
+			rs.dpMetrics.WALDroppedEntries.Add(float64(dropped))
+		}
+		if !lastSync.IsZero() {
+			rs.dpMetrics.WALLastSyncTimestamp.Set(float64(lastSync.UnixNano()) / 1e9)
+		}
+	}
+	if walStore, ok := rs.store.(interface {
+		WALQueueDepth() int
+	}); ok {
+		rs.walMetrics.SetQueueDepth(walStore.WALQueueDepth())
+	}
+}
+
+// updateWarmTierGauges polls warm-tier over-budget bytes and mmap
+// resident-page stats when a warm tier is configured. Extracted from
+// startBackgroundTasks so the poll loop's complexity stays flat.
+func updateWarmTierGauges(rs *runState) {
+	if rs.warmMetrics == nil {
+		return
+	}
+	if warmStore, ok := rs.store.(interface {
+		OverBudgetBytes() int64
+	}); ok {
+		rs.warmMetrics.SetOverBudgetBytes(warmStore.OverBudgetBytes())
+	}
+	if warmStore, ok := rs.store.(interface {
+		MmapStats() (int64, int64)
+	}); ok {
+		residentBytes, residentPageDelta := warmStore.MmapStats()
+		rs.warmMetrics.SetMmapResidentBytes(residentBytes)
+		if residentPageDelta > 0 {
+			rs.warmMetrics.IncMmapResidentPageDelta(residentPageDelta)
+		}
+	}
+}
+
+// updateRefreshGauges polls the refresh scheduler heap and registry
+// sizes per enabled route. Extracted from startBackgroundTasks so the
+// poll loop's complexity stays flat.
+func updateRefreshGauges(rs *runState) {
+	for _, h := range rs.handlers {
+		if !h.RefreshEnabled() {
+			continue
+		}
+		scheduled, registry := h.RefreshStats()
+		route := h.RouteName()
+		if route != "" && rs.dpMetrics.RefreshScheduled != nil {
+			rs.dpMetrics.RefreshScheduled.WithLabelValues(route).Set(float64(scheduled))
+			rs.dpMetrics.RefreshRegistrySize.WithLabelValues(route).Set(float64(registry))
+		}
+	}
 }
 
 // updateReaperGraceHoldMetric delta-adds the reaper grace-hold counter
@@ -810,6 +838,54 @@ func (e *engine) adminPurgeFn(rs *runState, ctx context.Context) func(key api.Ke
 			rs.broadcaster.BroadcastPurge(ctx, key, "")
 		}
 		return nil
+	}
+}
+
+// adminBanFn builds the admin ban closure: local ban plus the cluster
+// broadcast. Split from swapAdminHandler to keep that builder under
+// the line budget, mirroring adminPurgeFn.
+func (e *engine) adminBanFn(rs *runState, ctx context.Context) func(expr api.BanExpr) (int, error) {
+	return func(expr api.BanExpr) (int, error) {
+		n, err := rs.store.Ban(ctx, expr)
+		if err != nil {
+			return n, err
+		}
+		if rs.broadcaster != nil {
+			rs.broadcaster.BroadcastBan(ctx, expr)
+		}
+		return n, nil
+	}
+}
+
+// adminRefreshFn builds the admin refresh closure: local soft purge
+// plus the cluster broadcast. Split from swapAdminHandler to keep that
+// builder under the line budget, mirroring adminPurgeFn.
+func (e *engine) adminRefreshFn(rs *runState, ctx context.Context) func(key api.Key) error {
+	return func(key api.Key) error {
+		if _, err := rs.softPurgeKey(ctx, key); err != nil {
+			return err
+		}
+		if rs.broadcaster != nil {
+			rs.broadcaster.BroadcastRefresh(ctx, key)
+		}
+		return nil
+	}
+}
+
+// adminRefreshSurrogateFn builds the admin surrogate refresh closure:
+// local soft purge plus the cluster broadcast. Split from
+// swapAdminHandler to keep that builder under the line budget,
+// mirroring adminPurgeFn.
+func (e *engine) adminRefreshSurrogateFn(rs *runState, ctx context.Context) func(sk string) (int, error) {
+	return func(sk string) (int, error) {
+		n, err := rs.softPurgeSurrogate(ctx, sk)
+		if err != nil {
+			return n, err
+		}
+		if rs.broadcaster != nil {
+			rs.broadcaster.BroadcastRefreshSurrogate(ctx, sk)
+		}
+		return n, nil
 	}
 }
 
@@ -1045,37 +1121,11 @@ func (e *engine) swapAdminHandler(ctx context.Context, rs *runState, minimalAdmi
 		OnBanned: func(bCtx context.Context, expr api.BanExpr) {
 			rs.cfProp.PropagateForBan(bCtx, expr)
 		},
-		PurgeFn:      e.adminPurgeFn(rs, ctx),
-		PurgeBatchFn: e.purgeBatchFn(rs, ctx),
-		BanFn: func(expr api.BanExpr) (int, error) {
-			n, err := rs.store.Ban(ctx, expr)
-			if err != nil {
-				return n, err
-			}
-			if rs.broadcaster != nil {
-				rs.broadcaster.BroadcastBan(ctx, expr)
-			}
-			return n, nil
-		},
-		RefreshFn: func(key api.Key) error {
-			if _, err := rs.softPurgeKey(ctx, key); err != nil {
-				return err
-			}
-			if rs.broadcaster != nil {
-				rs.broadcaster.BroadcastRefresh(ctx, key)
-			}
-			return nil
-		},
-		RefreshSurrogateFn: func(sk string) (int, error) {
-			n, err := rs.softPurgeSurrogate(ctx, sk)
-			if err != nil {
-				return n, err
-			}
-			if rs.broadcaster != nil {
-				rs.broadcaster.BroadcastRefreshSurrogate(ctx, sk)
-			}
-			return n, nil
-		},
+		PurgeFn:                     e.adminPurgeFn(rs, ctx),
+		PurgeBatchFn:                e.purgeBatchFn(rs, ctx),
+		BanFn:                       e.adminBanFn(rs, ctx),
+		RefreshFn:                   e.adminRefreshFn(rs, ctx),
+		RefreshSurrogateFn:          e.adminRefreshSurrogateFn(rs, ctx),
 		OnRefreshSurrogate:          rs.cfProp.PropagateForRefreshSurrogate,
 		PeerPurgeHandler:            e.peerPurgeApply(rs, ctx),
 		PeerBanHandler:              e.peerBanApply(rs, ctx),

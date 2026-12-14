@@ -94,25 +94,15 @@ func TestBuildKeyPolicy_DedupQueryParams(t *testing.T) {
 	require.NotNil(t, p)
 }
 
-func TestBuildKeepSet(t *testing.T) {
+func TestBuildStringSet(t *testing.T) {
 	t.Parallel()
-	assert.Nil(t, buildKeepSet(nil))
-	assert.Nil(t, buildKeepSet([]string{}))
-	m := buildKeepSet([]string{"a", "b", "c"})
+	assert.Nil(t, buildStringSet(nil))
+	assert.Nil(t, buildStringSet([]string{}))
+	m := buildStringSet([]string{"a", "b", "c"})
 	assert.True(t, m["a"])
 	assert.True(t, m["b"])
 	assert.True(t, m["c"])
 	assert.False(t, m["d"])
-}
-
-func TestBuildStripSet(t *testing.T) {
-	t.Parallel()
-	assert.Nil(t, buildStripSet(nil))
-	assert.Nil(t, buildStripSet([]string{}))
-	m := buildStripSet([]string{"x", "y"})
-	assert.True(t, m["x"])
-	assert.True(t, m["y"])
-	assert.False(t, m["z"])
 }
 
 func TestBuildExcludeHeaderSet(t *testing.T) {

@@ -69,3 +69,21 @@ func (s *Server) Close() {
 	_ = s.server.ShutdownWithContext(ctx)
 	_ = s.ln.Close()
 }
+
+// Get issues a GET against url with a fresh fasthttp client and
+// returns the acquired response. The caller must release it.
+func Get(t testing.TB, url string) (*fasthttp.Response, error) {
+	t.Helper()
+	client := &fasthttp.Client{}
+	req := fasthttp.AcquireRequest()
+	resp := fasthttp.AcquireResponse()
+	req.SetRequestURI(url)
+	req.Header.SetMethod("GET")
+	if err := client.Do(req, resp); err != nil {
+		fasthttp.ReleaseRequest(req)
+		fasthttp.ReleaseResponse(resp)
+		return nil, err
+	}
+	fasthttp.ReleaseRequest(req)
+	return resp, nil
+}

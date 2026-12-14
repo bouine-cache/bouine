@@ -13,6 +13,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/bouine-cache/bouine/internal/testutil/fasthttptest"
+	"github.com/bouine-cache/bouine/internal/testutil/poll"
 	"github.com/bouine-cache/bouine/internal/testutil/testkey"
 	"github.com/bouine-cache/bouine/pkg/api"
 	"github.com/bouine-cache/bouine/pkg/header"
@@ -661,6 +662,11 @@ func TestPeerFetcher_QueueWaitMeasuredWhenSaturated(t *testing.T) {
 		ctx.Response.SetStatusCode(fasthttp.StatusNotFound)
 	})
 	defer srv.Close()
+	// Registered after srv.Close so it runs first: a test body that
+	// aborts early must release the parked handlers, or srv.Close would
+	// wait on them forever.
+	unblock := sync.OnceFunc(func() { close(block) })
+	defer unblock()
 
 	reg := prometheus.NewRegistry()
 	f := NewPeerFetcherWithConfig(PeerFetcherConfig{}, reg, nil)
@@ -679,23 +685,32 @@ func TestPeerFetcher_QueueWaitMeasuredWhenSaturated(t *testing.T) {
 		}()
 	}
 
-	// This fetch queues behind the saturated slots; give the wait time
-	// to accumulate, then cancel via the caller context (the wait is
-	// released by ctx cancellation on the blocked select).
-	queuedCtx, cancelQueued := context.WithTimeout(context.Background(), 150*time.Millisecond)
+	// Wait until every slot is actually held before queueing the probe:
+	// otherwise the probe races the saturating goroutines for a free
+	// slot, wins on a slow runner, and records a near-zero wait instead
+	// of a queued one.
+	poll.Eventually(t, 10*time.Second, time.Millisecond, func() bool {
+		return len(f.fetchSem) == defaultPeerFetchConcurrency
+	})
+
+	// This fetch queues behind the saturated slots and is shed when the
+	// queue-wait bound expires; the shed path records the wait too.
+	queuedCtx, cancelQueued := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancelQueued()
-	_, _ = f.Fetch(queuedCtx,
+	_, err := f.Fetch(queuedCtx,
 		api.PeerInfo{Name: "slow", Addr: srv.Addr, AdminAddr: srv.Addr},
 		api.PeerFetchRequest{Key: testkey.Key(2)})
 
-	close(block)
+	unblock()
 	wg.Wait()
+	require.ErrorIs(t, err, ErrPeerFetchShed,
+		"the queued fetch must be shed once the wait bound expires")
 
-	// The histogram must have observed at least one wait of >=100ms:
-	// the queued fetch held the 150ms caller budget waiting for a slot
-	// that never freed (the RPCs blocked on the server's channel).
-	mfs, err := reg.Gather()
-	require.NoError(t, err)
+	// The histogram must have observed the queued fetch's full wait: it
+	// parked for peerFetchWaitTimeout on a slot the saturating RPCs held
+	// (they were blocked on the server's channel).
+	mfs, gatherErr := reg.Gather()
+	require.NoError(t, gatherErr)
 	found := false
 	for _, mf := range mfs {
 		if mf.GetName() != "bouine_peer_fetch_queue_wait_seconds" {
@@ -706,7 +721,7 @@ func TestPeerFetcher_QueueWaitMeasuredWhenSaturated(t *testing.T) {
 			h := met.GetHistogram()
 			assert.NotZero(t, h.GetSampleCount(),
 				"at least one queue wait must be observed")
-			assert.GreaterOrEqual(t, h.GetSampleSum(), float64(0.1),
+			assert.GreaterOrEqual(t, h.GetSampleSum(), peerFetchWaitTimeout.Seconds(),
 				"the queued fetch's wait must land in the histogram")
 			assert.Equal(t, int32(3), h.GetSchema(),
 				"native histogram schema must be present (3 = factor 1.1)")

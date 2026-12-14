@@ -84,20 +84,15 @@ func (e *engine) startListeners(g *supervised.Group, handler fasthttp.RequestHan
 	}
 }
 
-// buildFastPath wires the H1 fast path for the listeners from the
-// per-route handlers built in buildRouter (issue #696). Each route's
-// handler carries its route's pool attribution and KeyPolicy, so
-// fast-path hits land in the route's upstream_pool series and the
-// peer variant gate runs under the same policy as the slow path.
-// Returns nil when no fast path can be built.
+// buildFastPath wires the H1 fast path for the listeners from the route
+// handlers built in buildRouter (issue #696): fast-path hits land in the
+// route's upstream_pool series and the peer variant gate runs under the
+// route's KeyPolicy, matching the slow path. Nil when no fast path exists.
 func (e *engine) buildFastPath(rs *runState) api.FastPathHandler {
 	// SWR: wire onStale per route through that route's own cache
-	// Handler, so the background revalidation fetches from the
-	// route's upstream and applies the route's TTL/rewrite config.
-	// The old store-level wiring used the first refresh-enabled
-	// handler for every route (wrong upstream for all others) and
-	// wired nothing when no route configured refresh_before_expiry
-	// (stale objects never refreshed); per-route wiring fixes both.
+	// Handler, so background revalidation fetches from the route's
+	// upstream and applies the route's TTL/rewrite config (the old
+	// store-level wiring used one handler for every route).
 	// triggerBgRevalidate's revalSem bounds concurrency per handler.
 	for _, fp := range rs.fastPathHandlers {
 		owner := fp.Owner()
@@ -114,12 +109,11 @@ func (e *engine) buildFastPath(rs *runState) api.FastPathHandler {
 	}
 	e.wireFastPathPeerFetch(rs)
 
-	// The router owns route semantics; the routed wrapper selects the
-	// per-route handler by the router's first-match-wins table. The
-	// release target may be any per-route handler: cache.FastPathHandler
-	// returns responses to global sync.Pools independent of its
-	// receiver (pinned by TestRoutedFastPath_ReleaseCrossInstance), so
-	// one target serves every route.
+	// The router owns route semantics: the routed wrapper picks the
+	// per-route handler by the first-match-wins table, and the release
+	// target may be any per-route handler because responses return to
+	// global sync.Pools regardless of receiver (pinned by
+	// TestRoutedFastPath_ReleaseCrossInstance).
 	var release api.FastPathHandler
 	if len(rs.fastPathHandlers) > 0 {
 		release = rs.fastPathHandlers[0]
@@ -129,31 +123,26 @@ func (e *engine) buildFastPath(rs *runState) api.FastPathHandler {
 		return server.NewRoutedFastPath(r, release)
 	}
 	if release == nil {
-		// No cache-enabled route exists: no fast path, hits were
-		// impossible before this change too (nothing was stored
-		// through a cache handler).
+		// No cache-enabled route exists: no fast path — nothing is
+		// stored through a cache handler, so hits are impossible.
 		e.logger.Info("H1 fast path disabled: no cache-enabled route")
 		return nil
 	}
 	// Defensive: buildRouter always runs before startListeners
 	// (buildDataPlane → buildHandler → buildRouter), so a missing
-	// router is a wiring bug, not a config state. Log loudly instead
-	// of silently dropping the feature.
+	// router is a wiring bug, not a config state — log it loudly.
 	e.logger.Error("H1 fast path disabled: router not built (engine wiring bug)")
 	return nil
 }
 
-// wireFastPathPeerFetch wires the cluster peer branch (issue #636): on
-// a local miss the fast path asks the key's owner before falling
-// through to the slow path. Same closures the slow-path handlers use
-// (applyClusterClosures), so both paths hit the same ring and fetcher.
-// Always attempted (ADR-0069): the slow path has always done owner-first
-// peer fetch in strong mode; the fast path matches it.
-// Blocking is per-connection by design: TryHit runs on the connection's
-// h1parser goroutine, so a peer-fetch stall affects only that
-// connection. No strong-mode cluster (single node, weak mode) means
-// there is nothing to wire — Debug, not Error, because that is a normal
-// deployment shape now that the branch is default-on.
+// wireFastPathPeerFetch wires the cluster peer branch (issue #636):
+// on a local miss the fast path asks the key's owner before the slow
+// path, using the slow path's closures (applyClusterClosures) so both
+// hit the same ring and fetcher. Always attempted (ADR-0069): the slow
+// path has always fetched owner-first in strong mode. Blocking is
+// per-connection by design (TryHit runs on the connection's h1parser
+// goroutine). No strong-mode cluster means nothing to wire (Debug,
+// not Error: a normal deployment shape).
 func (e *engine) wireFastPathPeerFetch(rs *runState) {
 	fpOwnerFn, fpPeerFetch := clusterFastPathClosures(e, rs)
 	if fpOwnerFn == nil || fpPeerFetch == nil {

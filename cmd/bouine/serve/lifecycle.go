@@ -414,13 +414,11 @@ func (e *engine) startPoolGoroutines(rs *runState, newCfg *config.Config, newPoo
 	}
 }
 
-// wireRejoinCatchup registers the NotifyJoin rejoin catch-up (issue
-// #951 decision 13): when a peer joins (or rejoins after a partition),
-// a live member pushes the current (gen, resolvedHash) to it over the
-// same /v1/peer/config/reload endpoint; the joiner applies only if its
-// resolved hash matches, otherwise it reports stale_config. The
-// residual convergence alarm is the generation-skew alert on
-// StatusNode.ConfigGen.
+// wireRejoinCatchup registers the NotifyJoin rejoin catch-up (issue #951
+// decision 13): a live member pushes the current (gen, resolvedHash) to
+// a joining or rejoining peer over /v1/peer/config/reload; the joiner
+// applies only on a hash match, else reports stale_config. Residual
+// divergence surfaces via the generation-skew alert (StatusNode.ConfigGen).
 func (e *engine) wireRejoinCatchup(ctx context.Context, rs *runState) {
 	if rs.clusterNode == nil || rs.broadcaster == nil {
 		return

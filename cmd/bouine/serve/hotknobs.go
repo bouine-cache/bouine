@@ -78,12 +78,11 @@ func (e *engine) hotKnobsFn(knobs func() []hotKnob) func() []admin.HotKnob {
 	}
 }
 
-// hotApplyLocal finds req's knob and applies it through the registry
-// (dry runs validate and normalize only). It never fans out to peers:
-// the admin surface and the peer route share this core, and only the
-// admin surface propagates — that asymmetry is what makes the
-// fan-out loop-free. issuer names the originating node in the audit
-// log (empty for local admin requests).
+// hotApplyLocal finds req's knob and applies it through the registry (dry
+// runs validate and normalize only). It never fans out: only the admin
+// surface propagates (the peer route shares this core) — that asymmetry
+// is what keeps the fan-out loop-free. issuer names the originating node
+// in the audit log (empty for local admin requests).
 func (e *engine) hotApplyLocal(knobs func() []hotKnob, sets *prometheus.CounterVec, req admin.HotSetRequest, issuer string) (admin.HotSetResult, error) {
 	for _, k := range knobs() {
 		if k.key != req.Key {
@@ -117,8 +116,7 @@ func unknownHotKeyError(key string) error {
 // hotSetFn is the admin POST /v1/config/hot applier: one local
 // application, then a synchronous cluster fan-out so the fleet's
 // runtime overrides stay identical (issue #815 follow-up). Dry runs
-// never fan out. broadcast is nil on a single-node engine; the result
-// carries how many peers acknowledged.
+// never fan out; broadcast is nil on a single-node engine.
 func (e *engine) hotSetFn(knobs func() []hotKnob, sets *prometheus.CounterVec, broadcast func(context.Context, string, string) int) func(context.Context, admin.HotSetRequest) (admin.HotSetResult, error) {
 	return func(ctx context.Context, req admin.HotSetRequest) (admin.HotSetResult, error) {
 		res, err := e.hotApplyLocal(knobs, sets, req, "")
@@ -161,12 +159,11 @@ func applyHotKnob(k hotKnob, req admin.HotSetRequest, sets *prometheus.CounterVe
 	return res, nil
 }
 
-// hotKnobList builds the engine's hot knob set over the running
-// components (issue #815). Every knob added here is instantly
-// available to `bouine config get/set/diff`; knobs whose component is
-// missing report unavailable instead of failing the endpoint. File
-// values come from the last-loaded config (see hotCfg), so drift
-// reporting stays truthful across config reloads.
+// hotKnobList builds the engine's hot knob set over the running components
+// (issue #815). Every knob added here is instantly available to `bouine
+// config get/set/diff`; knobs whose component is missing report
+// unavailable, not a failed endpoint. File values come from hotCfg (the
+// last-loaded config), keeping drift reporting truthful across reloads.
 func (e *engine) hotKnobList(rs *runState) []hotKnob {
 	return e.hotKnobsFor(e.hotCfg.Load(), rs)
 }
@@ -184,15 +181,12 @@ func (e *engine) hotKnobsFor(cfg *config.Config, rs *runState) []hotKnob {
 	return append(knobs, poolKnobs(cfg, e.cfg, rs.pools)...)
 }
 
-// poolKnobs builds the per-pool scoped knobs — bouine config
-// pool:<name>.<field> (issue #815 follow-up): every pool contributes
-// its hot-appliable health fields, sorted by name so the GET document
-// is deterministic. File values come from cfg (the last-loaded config
-// on the admin GET path, the reloaded file during config reload);
-// live values come from the pool itself. bootCfg answers the
-// capability question only: which eject_for windows had a reaper
-// started at boot (issue #817 reloads must not claim to apply values
-// nothing will honor).
+// poolKnobs builds the per-pool scoped knobs (bouine config pool:<name>.
+// <field>, issue #815 follow-up): every pool contributes its hot-appliable
+// health fields, sorted by name for a deterministic GET document. File
+// values come from cfg; live values from the pool itself. bootCfg answers
+// capability only — which eject_for windows had a reaper started at boot
+// (issue #817 reloads must not claim to apply values nothing will honor).
 func poolKnobs(cfg *config.Config, bootCfg *config.Config, pools map[string]*origin.Pool) []hotKnob {
 	fileValues := make(map[string]config.HealthPolicy, len(cfg.UpstreamPools))
 	for _, pool := range cfg.UpstreamPools {
@@ -211,11 +205,10 @@ func poolKnobs(cfg *config.Config, bootCfg *config.Config, pools map[string]*ori
 	for _, name := range names {
 		health, present := fileValues[name]
 		if !present {
-			// Pool absent from this config (only possible when building
-			// the registry from a reloaded file): membership is cold-only,
-			// so no knob exists — the reload report lists the pool rows
-			// under needs_restart instead of applying zeros to a pool
-			// the file removed.
+			// Pool absent from this config (only possible from a reloaded
+			// file): membership is cold-only, so no knob exists — the
+			// reload report lists the pool rows under needs_restart
+			// instead of applying zeros to a removed pool.
 			continue
 		}
 		bootHealth := bootValues[name]
@@ -345,17 +338,14 @@ func poolConsecutive5xxKnob(poolName string, fileValue int, p *origin.Pool) hotK
 
 // poolEjectForKnob builds the pool:<name>.health.passive.eject_for
 // knob: how long a passively ejected target stays out before the
-// EjectReaper restores it. The reaper goroutine is started once at boot,
-// for pools whose resolved window is positive — an explicit eject_for,
-// or passive health with the window left unset (the built-in 30s
-// default) — so both dry runs and real sets on a reaper-less pool fail
-// with the same precise error.
+// EjectReaper restores it. The reaper runs only when started at boot
+// (see the reaperRuns note below), so dry runs and real sets on a
+// reaper-less pool fail with the same precise error.
 func poolEjectForKnob(poolName string, fileValue, bootValue time.Duration, bootConsecutive5xx int, p *origin.Pool) hotKnob {
 	// The reaper goroutine is started once, at boot, for pools whose
 	// boot config ran one — an explicit window, or passive health with
-	// the unset window resolving to the default — so the capability is
-	// derived from BOOT values, never the (possibly reloaded) file
-	// value.
+	// the unset window resolving to the 30s default — so the capability
+	// is derived from BOOT values, never the (possibly reloaded) file.
 	reaperRuns := bootValue > 0 || bootConsecutive5xx > 0
 	return hotKnob{
 		key: "pool:" + poolName + ".health.passive.eject_for",

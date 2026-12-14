@@ -72,12 +72,11 @@ const joinRetryInterval = 2 * time.Second
 //
 //nolint:govet // fieldalignment: admin-plane wiring struct, not on any hot path
 type runState struct {
-	store      storage.Store
-	pools      map[string]*origin.Pool
-	dpMetrics  *observability.DataPlaneMetrics
-	rings      *observability.Rings
-	headerRing *observability.OriginHeaderRing
-	handlers   []*cache.Handler // all cache.Handler instances; per-route knobs filtered via accessor methods
+	store     storage.Store
+	pools     map[string]*origin.Pool
+	dpMetrics *observability.DataPlaneMetrics
+	rings     *observability.Rings
+	handlers  []*cache.Handler // all cache.Handler instances; per-route knobs filtered via accessor methods
 
 	// fastPathHandlers holds one FastPathHandler per cache-enabled
 	// route (proxied and cached-static), built from that route's

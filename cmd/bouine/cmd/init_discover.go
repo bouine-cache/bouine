@@ -17,6 +17,7 @@ import (
 
 	"github.com/valyala/fasthttp"
 
+	"github.com/bouine-cache/bouine/cmd/bouine/internal/cli"
 	"github.com/bouine-cache/bouine/pkg/bouineapi"
 )
 
@@ -288,12 +289,12 @@ func defaultTokenEnv(name string) string {
 // probeLocalDaemon returns a "local" candidate when a bouine admin
 // server answers on the default loopback address, nil otherwise.
 func probeLocalDaemon(ctx context.Context) *initCandidate {
-	c := bouineapi.New(defaultServer)
+	c := bouineapi.New(cli.DefaultServer)
 	c.HTTPClient = &fasthttp.Client{ReadTimeout: time.Second, WriteTimeout: time.Second}
 	if _, err := c.Version(ctx); err != nil {
 		return nil
 	}
-	return &initCandidate{Name: "local", Server: defaultServer, Source: "local daemon", Labels: map[string]string{}}
+	return &initCandidate{Name: "local", Server: cli.DefaultServer, Source: "local daemon", Labels: map[string]string{}}
 }
 
 // parseLabels parses a comma-separated k=v list into a map.

@@ -1,4 +1,4 @@
-package cmd
+package cli
 
 import (
 	"context"
@@ -11,11 +11,11 @@ import (
 	"github.com/bouine-cache/bouine/pkg/bouineapi"
 )
 
-// clientForRemote builds the SDK client for one remote, attaching the
+// ClientForRemote builds the SDK client for one remote, attaching the
 // kube-apiserver-proxy transport for kube:// servers and enforcing the
 // version gate (daemons older than kubeProxyMinVersion do not strip the
 // /proxy prefix).
-func clientForRemote(ctx context.Context, r bouineapi.Remote) (*bouineapi.Client, error) {
+func ClientForRemote(ctx context.Context, r bouineapi.Remote) (*bouineapi.Client, error) {
 	c := bouineapi.New(r.Server).WithToken(r.Token)
 	if !strings.HasPrefix(r.Server, "kube://") {
 		return c, nil
@@ -90,12 +90,12 @@ func versionAtLeast(v string) bool {
 	return len(vp) >= len(mp)
 }
 
-// closureResult pairs the human-readable line with the JSON payload so
+// ClosureResult pairs the human-readable line with the JSON Payload so
 // single-remote output stays byte-for-byte identical to the pre-fan-out
 // CLI.
-type closureResult struct {
-	payload any
-	text    string
+type ClosureResult struct {
+	Payload any
+	Text    string
 }
 
 // outcomeJSON is the multi-remote JSON shape: a bare array of
@@ -107,16 +107,16 @@ type outcomeJSON struct {
 	OK     bool   `json:"ok"`
 }
 
-// runInvalidation executes one admin write command against the resolved
+// RunInvalidation executes one admin write command against the resolved
 // remotes. Single-remote invocations keep the exact legacy output; when
-// a selector matched several remotes it prints one line per remote (text)
+// a selector matched several remotes it prints one line per remote (Text)
 // or a JSON array, and returns an aggregate error so the exit code is 1.
-func runInvalidation(cmd *cobra.Command, plan string, fn func(*bouineapi.Client) (closureResult, error)) error {
-	remotes, err := resolveRemotes(cmd)
+func RunInvalidation(cmd *cobra.Command, plan string, fn func(*bouineapi.Client) (ClosureResult, error)) error {
+	remotes, err := ResolveRemotes(cmd)
 	if err != nil {
 		return err
 	}
-	dryRun, _ := cmd.Flags().GetBool(flagDryRun)
+	dryRun, _ := cmd.Flags().GetBool(FlagDryRun)
 	if dryRun {
 		for _, r := range remotes {
 			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "%s\t%s\n", r.Name, plan)
@@ -144,8 +144,8 @@ func checkWriteRemotes(cmd *cobra.Command, remotes []bouineapi.Remote) error {
 	return nil
 }
 
-func runSingle(cmd *cobra.Command, r bouineapi.Remote, fn func(*bouineapi.Client) (closureResult, error)) error {
-	client, err := clientForRemote(cmd.Context(), r)
+func runSingle(cmd *cobra.Command, r bouineapi.Remote, fn func(*bouineapi.Client) (ClosureResult, error)) error {
+	client, err := ClientForRemote(cmd.Context(), r)
 	if err != nil {
 		return err
 	}
@@ -153,11 +153,11 @@ func runSingle(cmd *cobra.Command, r bouineapi.Remote, fn func(*bouineapi.Client
 	if err != nil {
 		return err
 	}
-	return printResult(cmd, res.text, res.payload)
+	return PrintResult(cmd, res.Text, res.Payload)
 }
 
-func runFanout(cmd *cobra.Command, remotes []bouineapi.Remote, fn func(*bouineapi.Client) (closureResult, error)) error {
-	format, err := outputFormat(cmd)
+func runFanout(cmd *cobra.Command, remotes []bouineapi.Remote, fn func(*bouineapi.Client) (ClosureResult, error)) error {
+	format, err := OutputFormat(cmd)
 	if err != nil {
 		return err
 	}
@@ -170,7 +170,7 @@ func runFanout(cmd *cobra.Command, remotes []bouineapi.Remote, fn func(*bouineap
 		}
 		outcomes = append(outcomes, o)
 	}
-	if format == formatJSON {
+	if format == FormatJSON {
 		out, err := json.MarshalIndent(outcomes, "", "  ")
 		if err != nil {
 			return fmt.Errorf("marshal outcomes: %w", err)
@@ -183,8 +183,8 @@ func runFanout(cmd *cobra.Command, remotes []bouineapi.Remote, fn func(*bouineap
 	return nil
 }
 
-func runOneRemote(cmd *cobra.Command, format string, r bouineapi.Remote, fn func(*bouineapi.Client) (closureResult, error)) outcomeJSON {
-	client, err := clientForRemote(cmd.Context(), r)
+func runOneRemote(cmd *cobra.Command, format string, r bouineapi.Remote, fn func(*bouineapi.Client) (ClosureResult, error)) outcomeJSON {
+	client, err := ClientForRemote(cmd.Context(), r)
 	if err != nil {
 		reportRemoteError(cmd, format, r.Name, err)
 		return outcomeJSON{Remote: r.Name, OK: false, Error: err.Error()}
@@ -194,15 +194,15 @@ func runOneRemote(cmd *cobra.Command, format string, r bouineapi.Remote, fn func
 		reportRemoteError(cmd, format, r.Name, err)
 		return outcomeJSON{Remote: r.Name, OK: false, Error: err.Error()}
 	}
-	if format == formatText {
-		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "%s\t%s\n", r.Name, res.text)
+	if format == FormatText {
+		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "%s\t%s\n", r.Name, res.Text)
 	}
-	return outcomeJSON{Remote: r.Name, OK: true, Result: res.payload}
+	return outcomeJSON{Remote: r.Name, OK: true, Result: res.Payload}
 }
 
 func reportRemoteError(cmd *cobra.Command, format, name string, err error) {
 	_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "%s: %v\n", name, err)
-	if format == formatText {
+	if format == FormatText {
 		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "%s\tERROR: %v\n", name, err)
 	}
 }

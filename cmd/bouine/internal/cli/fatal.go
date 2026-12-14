@@ -1,4 +1,4 @@
-package cmd
+package cli
 
 import (
 	"encoding/json"
@@ -13,14 +13,14 @@ import (
 	"golang.org/x/term"
 )
 
-// fatalIsTTY is the terminal probe for the fatal-error reporter; a var so
+// IsFatalTTY is the terminal probe for the fatal-error reporter; a var so
 // tests can drive the styled path without a pty (same trick as statusIsTTY).
-var fatalIsTTY = func(fd uintptr) bool {
+var IsFatalTTY = func(fd uintptr) bool {
 	return term.IsTerminal(int(fd))
 }
 
-// fatalMark prefixes the headline of the styled error block.
-const fatalMark = "✖"
+// FatalMark prefixes the headline of the styled error block.
+const FatalMark = "✖"
 
 // Fatal reports err on w and returns the process exit code for it
 // (issue #967). A terminal gets a styled, human-readable block;
@@ -29,7 +29,7 @@ const fatalMark = "✖"
 // working unchanged.
 func Fatal(root *cobra.Command, w io.Writer, err error) int {
 	if isFatalTTY(w) {
-		writeFatalTTY(root, w, err)
+		WriteFatalTTY(root, w, err)
 	} else {
 		writeFatalJSON(w, err)
 	}
@@ -41,7 +41,7 @@ func Fatal(root *cobra.Command, w io.Writer, err error) int {
 // non-terms, /dev/null) takes the JSON path.
 func isFatalTTY(w io.Writer) bool {
 	f, ok := w.(*os.File)
-	return ok && fatalIsTTY(f.Fd())
+	return ok && IsFatalTTY(f.Fd())
 }
 
 // writeFatalJSON emits the structured JSON error line so log shippers
@@ -57,7 +57,7 @@ func writeFatalJSON(w io.Writer, err error) {
 	_ = json.NewEncoder(w).Encode(entry)
 }
 
-// writeFatalTTY renders the styled block a human sees on stderr:
+// WriteFatalTTY renders the styled block a human sees on stderr:
 //
 //	✖ unknown command "remotes" for "bouine"
 //
@@ -75,7 +75,7 @@ func writeFatalJSON(w io.Writer, err error) {
 // identically regardless of the terminal's tab stop. The usage hint is
 // appended only for usage-class errors, mirroring what Cobra prints
 // when its own error handling is not silenced.
-func writeFatalTTY(root *cobra.Command, w io.Writer, err error) {
+func WriteFatalTTY(root *cobra.Command, w io.Writer, err error) {
 	r := lipgloss.NewRenderer(w)
 	mark := r.NewStyle().Bold(true).Foreground(lipgloss.Color("196"))
 	headline := r.NewStyle().Bold(true)
@@ -88,7 +88,7 @@ func writeFatalTTY(root *cobra.Command, w io.Writer, err error) {
 	lines := strings.Split(text, "\n")
 
 	var b strings.Builder
-	b.WriteString(mark.Render(fatalMark))
+	b.WriteString(mark.Render(FatalMark))
 	b.WriteString(" ")
 	b.WriteString(headline.Render(lines[0]))
 	if len(lines) > 1 {

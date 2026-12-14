@@ -8,6 +8,7 @@ import (
 	"github.com/charmbracelet/lipgloss"
 	"github.com/spf13/cobra"
 
+	"github.com/bouine-cache/bouine/cmd/bouine/internal/cli"
 	"github.com/bouine-cache/bouine/pkg/api"
 	"github.com/bouine-cache/bouine/pkg/bouineapi"
 )
@@ -55,7 +56,7 @@ func newKeysFindCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			client, err := adminClient(cmd)
+			client, err := cli.AdminClient(cmd)
 			if err != nil {
 				return err
 			}
@@ -63,7 +64,7 @@ func newKeysFindCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			return printResult(cmd, renderKeysFind(res), res)
+			return cli.PrintResult(cmd, renderKeysFind(res), res)
 		},
 	}
 	c.Flags().Bool(flagKeysPeer, false, "also query the ring owner over the peer channel (cluster mode)")
@@ -96,7 +97,7 @@ func newKeysTopCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			client, err := adminClient(cmd)
+			client, err := cli.AdminClient(cmd)
 			if err != nil {
 				return err
 			}
@@ -104,7 +105,7 @@ func newKeysTopCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			return printResult(cmd, renderKeysTop(res), res)
+			return cli.PrintResult(cmd, renderKeysTop(res), res)
 		},
 	}
 	c.Flags().Int(flagKeysLimit, 20, "maximum prefixes to list (1..512)")
@@ -134,7 +135,7 @@ func newKeysRecentCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			client, err := adminClient(cmd)
+			client, err := cli.AdminClient(cmd)
 			if err != nil {
 				return err
 			}
@@ -142,7 +143,7 @@ func newKeysRecentCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			return printResult(cmd, renderKeysTop(res), res)
+			return cli.PrintResult(cmd, renderKeysTop(res), res)
 		},
 	}
 	c.Flags().Int(flagKeysLimit, 20, "maximum prefixes to list (1..512)")

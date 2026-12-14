@@ -16,6 +16,7 @@ import (
 	"github.com/spf13/cobra"
 	"gopkg.in/yaml.v3"
 
+	"github.com/bouine-cache/bouine/cmd/bouine/internal/cli"
 	"github.com/bouine-cache/bouine/pkg/bouineapi"
 )
 
@@ -142,9 +143,9 @@ func runInit(cmd *cobra.Command) error {
 	if err != nil {
 		return err
 	}
-	path := remotesFilePath(cmd)
+	path := cli.RemotesFilePath(cmd)
 	if path == "" {
-		return exitWith(ExitLocal, errors.New("cannot determine remotes file path (set --remotes-file, $BOUINE_REMOTES_FILE, XDG_CONFIG_HOME or HOME)"))
+		return cli.ExitWith(cli.ExitLocal, errors.New("cannot determine remotes file path (set --remotes-file, $BOUINE_REMOTES_FILE, XDG_CONFIG_HOME or HOME)"))
 	}
 	nonInteractive := opts.nonInteractive || opts.anyFlag || !initIsTTY(os.Stdin.Fd())
 
@@ -179,7 +180,7 @@ func runInit(cmd *cobra.Command) error {
 // are written only after the write was confirmed, so an abort leaves
 // every token file untouched (issue #972). It returns the per-remote
 // results and the verification failure count.
-func (r *initRunner) verifyAndConfirm(path string, entries []remoteEntry, pendings []pendingTokenWrite, opts initOptions, nonInteractive bool) ([]initRemoteResult, int, error) {
+func (r *initRunner) verifyAndConfirm(path string, entries []cli.RemoteEntry, pendings []pendingTokenWrite, opts initOptions, nonInteractive bool) ([]initRemoteResult, int, error) {
 	results, failed := r.verifyAll(entries, pendings, opts.noVerify)
 	if err := r.ctx.Err(); err != nil {
 		return nil, 0, err
@@ -197,7 +198,7 @@ func (r *initRunner) verifyAndConfirm(path string, entries []remoteEntry, pendin
 			if err := r.reportRefusal(path, results); err != nil {
 				return nil, 0, err
 			}
-			return nil, 0, exitWith(ExitTransient, fmt.Errorf("%d of %d remotes failed verification; nothing written (use --force to write anyway)", failed, len(entries)))
+			return nil, 0, cli.ExitWith(cli.ExitTransient, fmt.Errorf("%d of %d remotes failed verification; nothing written (use --force to write anyway)", failed, len(entries)))
 		}
 	} else if err := r.confirmWrite(path, failed > 0); err != nil {
 		// Interactive: the confirm IS the force. Answering "write anyway?"
@@ -224,7 +225,7 @@ func (r *initRunner) wrapCancel(err error) error {
 	}
 	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 		_, _ = fmt.Fprintln(r.out, "cancelled, nothing written")
-		return exitWith(ExitCancelled, err)
+		return cli.ExitWith(cli.ExitCancelled, err)
 	}
 	return err
 }
@@ -249,11 +250,11 @@ type pendingTokenWrite struct {
 // buildEntries turns candidates into remotes-file entries. Interactive
 // runs also return the pasted tokens waiting to be written; the
 // non-interactive path writes --token-file immediately (flag parity).
-func (r *initRunner) buildEntries(cands []initCandidate, opts initOptions, nonInteractive bool) ([]remoteEntry, []pendingTokenWrite, error) {
-	entries := make([]remoteEntry, 0, len(cands))
+func (r *initRunner) buildEntries(cands []initCandidate, opts initOptions, nonInteractive bool) ([]cli.RemoteEntry, []pendingTokenWrite, error) {
+	entries := make([]cli.RemoteEntry, 0, len(cands))
 	var pendings []pendingTokenWrite
 	for _, cand := range cands {
-		var entry remoteEntry
+		var entry cli.RemoteEntry
 		var pending *pendingTokenWrite
 		var err error
 		if nonInteractive {
@@ -274,33 +275,33 @@ func (r *initRunner) buildEntries(cands []initCandidate, opts initOptions, nonIn
 
 // validateEntries rejects invalid combinations before verification and
 // before any token file is written; persist-time validation would
-// otherwise fire only after token files exist. It mirrors validateRemotes
+// otherwise fire only after token files exist. It mirrors cli.ValidateRemotes
 // plus the interactive-only rules: no empty selection, empty or
 // duplicate remote names, missing server, a context pinned to a
 // non-kube:// server, and token-file paths shared by two remotes (one
 // file cannot hold two remotes' tokens).
-func validateEntries(entries []remoteEntry, pendings []pendingTokenWrite) error {
+func validateEntries(entries []cli.RemoteEntry, pendings []pendingTokenWrite) error {
 	if len(entries) == 0 {
-		return exitWith(ExitUsage, errors.New("no remotes selected"))
+		return cli.ExitWith(cli.ExitUsage, errors.New("no remotes selected"))
 	}
 	seenNames := make(map[string]bool, len(entries))
 	tokenFileOwner := make(map[string]string, len(entries))
 	for _, e := range entries {
 		if strings.TrimSpace(e.Name) == "" {
-			return exitWith(ExitUsage, errors.New("remote name must not be empty"))
+			return cli.ExitWith(cli.ExitUsage, errors.New("remote name must not be empty"))
 		}
 		if seenNames[e.Name] {
-			return exitWith(ExitUsage, fmt.Errorf("duplicate remote name %q", e.Name))
+			return cli.ExitWith(cli.ExitUsage, fmt.Errorf("duplicate remote name %q", e.Name))
 		}
 		seenNames[e.Name] = true
 		if e.Server == "" {
-			return exitWith(ExitUsage, fmt.Errorf("remote %q has no server", e.Name))
+			return cli.ExitWith(cli.ExitUsage, fmt.Errorf("remote %q has no server", e.Name))
 		}
 		if e.Context != "" && !strings.HasPrefix(e.Server, "kube://") {
-			return exitWith(ExitUsage, fmt.Errorf("remote %q sets context but its server is not kube://", e.Name))
+			return cli.ExitWith(cli.ExitUsage, fmt.Errorf("remote %q sets context but its server is not kube://", e.Name))
 		}
 		if e.Kubeconfig != "" && !strings.HasPrefix(e.Server, "kube://") {
-			return exitWith(ExitUsage, fmt.Errorf("remote %q sets kubeconfig but its server is not kube://", e.Name))
+			return cli.ExitWith(cli.ExitUsage, fmt.Errorf("remote %q sets kubeconfig but its server is not kube://", e.Name))
 		}
 		if e.TokenFile != "" {
 			tokenFileOwner[e.TokenFile] = e.Name
@@ -309,11 +310,11 @@ func validateEntries(entries []remoteEntry, pendings []pendingTokenWrite) error 
 	seenPaths := make(map[string]bool, len(pendings))
 	for _, p := range pendings {
 		if seenPaths[p.path] {
-			return exitWith(ExitUsage, fmt.Errorf("token file %s chosen for more than one remote; use a distinct file per remote", p.path))
+			return cli.ExitWith(cli.ExitUsage, fmt.Errorf("token file %s chosen for more than one remote; use a distinct file per remote", p.path))
 		}
 		seenPaths[p.path] = true
 		if owner, ok := tokenFileOwner[p.path]; ok && owner != p.name {
-			return exitWith(ExitUsage, fmt.Errorf("token file %s chosen for both %q and %q; use a distinct file per remote", p.path, owner, p.name))
+			return cli.ExitWith(cli.ExitUsage, fmt.Errorf("token file %s chosen for both %q and %q; use a distinct file per remote", p.path, owner, p.name))
 		}
 	}
 	return nil
@@ -323,7 +324,7 @@ func validateEntries(entries []remoteEntry, pendings []pendingTokenWrite) error 
 // /v1/status) and returns per-remote results plus the failure count.
 // A pasted token is verified directly instead of reading the token file,
 // which is written only after this step.
-func (r *initRunner) verifyAll(entries []remoteEntry, pendings []pendingTokenWrite, noVerify bool) ([]initRemoteResult, int) {
+func (r *initRunner) verifyAll(entries []cli.RemoteEntry, pendings []pendingTokenWrite, noVerify bool) ([]initRemoteResult, int) {
 	pasted := make(map[string]string, len(pendings))
 	for _, p := range pendings {
 		pasted[p.name] = p.token
@@ -371,7 +372,7 @@ func (r *initRunner) writePendingTokenFiles(pendings []pendingTokenWrite) error 
 		if _, err := os.Stat(p.path); errors.Is(err, os.ErrNotExist) {
 			continue
 		} else if err != nil {
-			return exitWith(ExitLocal, fmt.Errorf("stat token file %s: %w", p.path, err))
+			return cli.ExitWith(cli.ExitLocal, fmt.Errorf("stat token file %s: %w", p.path, err))
 		}
 		confirm := false
 		if err := huh.NewForm(huh.NewGroup(
@@ -399,7 +400,7 @@ func (r *initRunner) writePendingTokenFiles(pendings []pendingTokenWrite) error 
 			err = createTokenFile(p.path, p.token)
 		}
 		if err != nil {
-			return exitWith(ExitLocal, err)
+			return cli.ExitWith(cli.ExitLocal, err)
 		}
 	}
 	return nil
@@ -408,9 +409,9 @@ func (r *initRunner) writePendingTokenFiles(pendings []pendingTokenWrite) error 
 // persist upserts all entries into the remotes file with an atomic
 // write and returns the current-remote that was set ("" when
 // --no-current).
-func (r *initRunner) persist(path string, entries []remoteEntry, results []initRemoteResult, opts initOptions) (string, error) {
+func (r *initRunner) persist(path string, entries []cli.RemoteEntry, results []initRemoteResult, opts initOptions) (string, error) {
 	if len(results) == 0 {
-		return "", exitWith(ExitUsage, errors.New("no remotes to persist"))
+		return "", cli.ExitWith(cli.ExitUsage, errors.New("no remotes to persist"))
 	}
 	current := ""
 	if !opts.noCurrent {
@@ -439,7 +440,7 @@ func (r *initRunner) persist(path string, entries []remoteEntry, results []initR
 	// Read, mutate and write all happen under the flock inside
 	// updateRemotesFile, so concurrent init runs serialize.
 	if err := updateRemotesFile(path, mutate, true); err != nil {
-		return "", exitWith(ExitLocal, err)
+		return "", cli.ExitWith(cli.ExitLocal, err)
 	}
 	return current, nil
 }
@@ -459,12 +460,12 @@ func (r *initRunner) reportRefusal(path string, results []initRemoteResult) erro
 		}
 		_, _ = fmt.Fprintf(&sb, "%s\t%s\t%s\t%s\n", res.Name, res.Server, res.Cred, status)
 	}
-	return printResult(r.cmd, strings.TrimRight(sb.String(), "\n"), report)
+	return cli.PrintResult(r.cmd, strings.TrimRight(sb.String(), "\n"), report)
 }
 
 // smokeTest runs the post-write smoke test (cluster peers) per verified
 // remote and records the peer count in the results.
-func (r *initRunner) smokeTest(entries []remoteEntry, results []initRemoteResult) {
+func (r *initRunner) smokeTest(entries []cli.RemoteEntry, results []initRemoteResult) {
 	for i := range results {
 		if !results[i].Verified {
 			continue
@@ -502,11 +503,11 @@ func (r *initRunner) report(cmd *cobra.Command, path, current string, results []
 	if current != "" {
 		_, _ = fmt.Fprintf(&sb, "current-remote: %s\n", current)
 	}
-	if err := printResult(cmd, strings.TrimRight(sb.String(), "\n"), report); err != nil {
+	if err := cli.PrintResult(cmd, strings.TrimRight(sb.String(), "\n"), report); err != nil {
 		return err
 	}
 	if failed > 0 {
-		return exitWith(ExitPartial, fmt.Errorf("%d of %d remotes failed verification", failed, len(results)))
+		return cli.ExitWith(cli.ExitPartial, fmt.Errorf("%d of %d remotes failed verification", failed, len(results)))
 	}
 	return nil
 }
@@ -521,22 +522,22 @@ func (r *initRunner) resolveOptions() (initOptions, error) {
 	opts.force, _ = cmd.Flags().GetBool(flagInitForce)
 	opts.noVerify, _ = cmd.Flags().GetBool(flagInitNoVerify)
 	opts.noCurrent, _ = cmd.Flags().GetBool(flagInitNoCurrent)
-	opts.name = flagOrEnv(cmd, flagInitName, envInitName, "")
-	opts.kubeconfig = flagOrEnv(cmd, flagInitKubeconfig, envInitKubeconfig, "")
-	for _, c := range strings.Split(flagOrEnv(cmd, flagInitContext, envInitContexts, ""), ",") {
+	opts.name = cli.FlagOrEnv(cmd, flagInitName, envInitName, "")
+	opts.kubeconfig = cli.FlagOrEnv(cmd, flagInitKubeconfig, envInitKubeconfig, "")
+	for _, c := range strings.Split(cli.FlagOrEnv(cmd, flagInitContext, envInitContexts, ""), ",") {
 		if c = strings.TrimSpace(c); c != "" {
 			opts.contexts = append(opts.contexts, c)
 		}
 	}
-	labels, err := parseLabels(flagOrEnv(cmd, flagInitLabels, envInitLabels, ""))
+	labels, err := parseLabels(cli.FlagOrEnv(cmd, flagInitLabels, envInitLabels, ""))
 	if err != nil {
-		return opts, exitWith(ExitUsage, err)
+		return opts, cli.ExitWith(cli.ExitUsage, err)
 	}
 	opts.labels = labels
-	opts.tokenEnv = flagOrEnv(cmd, flagInitTokenEnv, envInitTokenEnv, "")
-	opts.tokenFile = flagOrEnv(cmd, flagInitTokenFile, envInitTokenFile, "")
+	opts.tokenEnv = cli.FlagOrEnv(cmd, flagInitTokenEnv, envInitTokenEnv, "")
+	opts.tokenFile = cli.FlagOrEnv(cmd, flagInitTokenFile, envInitTokenFile, "")
 	if opts.tokenEnv != "" && opts.tokenFile != "" {
-		return opts, exitWith(ExitUsage, errors.New("--token-env and --token-file are mutually exclusive"))
+		return opts, cli.ExitWith(cli.ExitUsage, errors.New("--token-env and --token-file are mutually exclusive"))
 	}
 	opts.anyFlag = r.anyInitFlagSet()
 	return opts, nil
@@ -545,12 +546,12 @@ func (r *initRunner) resolveOptions() (initOptions, error) {
 // anyInitFlagSet reports whether an init-specific flag or env var was
 // given; any of them switches the run to non-interactive mode.
 func (r *initRunner) anyInitFlagSet() bool {
-	for _, name := range []string{flagInitName, flagInitKubeconfig, flagInitScanKubeconfig, flagInitContext, flagInitLabels, flagInitTokenEnv, flagInitTokenFile, flagServer} {
-		if f := lookupFlag(r.cmd, name); f != nil && f.Changed {
+	for _, name := range []string{flagInitName, flagInitKubeconfig, flagInitScanKubeconfig, flagInitContext, flagInitLabels, flagInitTokenEnv, flagInitTokenFile, cli.FlagServer} {
+		if f := cli.LookupFlag(r.cmd, name); f != nil && f.Changed {
 			return true
 		}
 	}
-	return os.Getenv(envServer) != "" || os.Getenv(envInitName) != "" ||
+	return os.Getenv(cli.EnvServer) != "" || os.Getenv(envInitName) != "" ||
 		os.Getenv(envInitContexts) != "" || os.Getenv(envInitKubeconfig) != ""
 }
 
@@ -569,11 +570,11 @@ func (r *initRunner) candidatesNonInteractive(opts initOptions) ([]initCandidate
 	}
 	if r.serverFlagSet() {
 		if opts.name == "" {
-			return nil, exitWith(ExitUsage, errors.New("--name is required together with --server"))
+			return nil, cli.ExitWith(cli.ExitUsage, errors.New("--name is required together with --server"))
 		}
 		cands = append(cands, initCandidate{
 			Name:   opts.name,
-			Server: flagOrEnv(r.cmd, flagServer, envServer, defaultServer),
+			Server: cli.FlagOrEnv(r.cmd, cli.FlagServer, cli.EnvServer, cli.DefaultServer),
 			Labels: copyLabels(opts.labels),
 			Source: "manual",
 		})
@@ -584,7 +585,7 @@ func (r *initRunner) candidatesNonInteractive(opts initOptions) ([]initCandidate
 		}
 	}
 	if len(cands) == 0 {
-		return nil, exitWith(ExitUsage, errors.New("nothing to configure: pass --name with --server, or --scan-kubeconfig / --context to discover remotes from a kubeconfig"))
+		return nil, cli.ExitWith(cli.ExitUsage, errors.New("nothing to configure: pass --name with --server, or --scan-kubeconfig / --context to discover remotes from a kubeconfig"))
 	}
 	applyLabels(cands, opts.labels)
 	dedupeCandidateNames(cands)
@@ -593,7 +594,7 @@ func (r *initRunner) candidatesNonInteractive(opts initOptions) ([]initCandidate
 
 // serverFlagSet reports whether --server or $BOUINE_SERVER was given.
 func (r *initRunner) serverFlagSet() bool {
-	return (lookupFlag(r.cmd, flagServer) != nil && lookupFlag(r.cmd, flagServer).Changed) || os.Getenv(envServer) != ""
+	return (cli.LookupFlag(r.cmd, cli.FlagServer) != nil && cli.LookupFlag(r.cmd, cli.FlagServer).Changed) || os.Getenv(cli.EnvServer) != ""
 }
 
 // scanKubeCandidates lists bouine Services in the selected kubeconfig
@@ -607,7 +608,7 @@ func (r *initRunner) scanKubeCandidates(opts initOptions) ([]initCandidate, erro
 	if opts.scanKubeconfig {
 		all, err := kubeconfigContexts(kcPath)
 		if err != nil {
-			return nil, exitWith(ExitLocal, fmt.Errorf("scan kubeconfig %s: %w", kcPath, err))
+			return nil, cli.ExitWith(cli.ExitLocal, fmt.Errorf("scan kubeconfig %s: %w", kcPath, err))
 		}
 		contexts = all
 	}
@@ -615,7 +616,7 @@ func (r *initRunner) scanKubeCandidates(opts initOptions) ([]initCandidate, erro
 	for _, ctxName := range contexts {
 		svcs, err := listBouineServices(r.ctx, kcPath, ctxName)
 		if err != nil {
-			return nil, exitWith(ExitTransient, err)
+			return nil, cli.ExitWith(cli.ExitTransient, err)
 		}
 		cands = append(cands, serviceCandidatesForPath(kcPath, ctxName, svcs)...)
 	}
@@ -697,7 +698,7 @@ func (r *initRunner) scanSelectedContexts(kcPath string, contexts []string) []in
 
 // promptManualCandidate asks name and server when nothing was discovered.
 func (r *initRunner) promptManualCandidate() (initCandidate, error) {
-	name, server := "local", defaultServer
+	name, server := "local", cli.DefaultServer
 	err := huh.NewForm(huh.NewGroup(
 		huh.NewInput().Title("remote name").Value(&name).
 			Validate(func(s string) error {
@@ -751,7 +752,7 @@ func (r *initRunner) chooseCandidates(cands []initCandidate) ([]initCandidate, e
 // huh form. The credential select states the consequence of each choice
 // (issue #972); a pasted token is read with echo off and returned as a
 // pending write, not written here, so an aborted run touches no file.
-func (r *initRunner) promptEntry(cand initCandidate) (remoteEntry, *pendingTokenWrite, error) {
+func (r *initRunner) promptEntry(cand initCandidate) (cli.RemoteEntry, *pendingTokenWrite, error) {
 	name := cand.Name
 	labelsStr := labelsString(cand.Labels)
 	if labelsStr == "{}" {
@@ -768,7 +769,7 @@ func (r *initRunner) promptEntry(cand initCandidate) (remoteEntry, *pendingToken
 		huh.NewInput().Title("labels (k=v, comma-separated)").Value(&labelsStr),
 	)).WithProgramOptions(tea.WithContext(r.ctx)).Run()
 	if err != nil {
-		return remoteEntry{}, nil, err
+		return cli.RemoteEntry{}, nil, err
 	}
 	// The credential options are computed once from the final name, in a
 	// second form: binding the live-edited name via OptionsFunc raced with
@@ -783,25 +784,25 @@ func (r *initRunner) promptEntry(cand initCandidate) (remoteEntry, *pendingToken
 		).Value(&cred),
 	)).WithProgramOptions(tea.WithContext(r.ctx)).Run()
 	if err != nil {
-		return remoteEntry{}, nil, err
+		return cli.RemoteEntry{}, nil, err
 	}
 	labels, err := parseLabels(labelsStr)
 	if err != nil {
-		return remoteEntry{}, nil, exitWith(ExitUsage, err)
+		return cli.RemoteEntry{}, nil, cli.ExitWith(cli.ExitUsage, err)
 	}
-	entry := remoteEntry{Name: name, Server: cand.Server, Labels: labels, Context: cand.Context, Kubeconfig: cand.Kubeconfig}
+	entry := cli.RemoteEntry{Name: name, Server: cand.Server, Labels: labels, Context: cand.Context, Kubeconfig: cand.Kubeconfig}
 	switch cred {
 	case "file":
 		path, token, err := r.promptNewTokenFile(name)
 		if err != nil {
-			return remoteEntry{}, nil, err
+			return cli.RemoteEntry{}, nil, err
 		}
 		entry.TokenFile = path
 		return entry, &pendingTokenWrite{name: name, path: path, token: token}, nil
 	case "file-existing":
 		path, err := r.promptExistingTokenFile()
 		if err != nil {
-			return remoteEntry{}, nil, err
+			return cli.RemoteEntry{}, nil, err
 		}
 		warnIfTokenFileUnusable(r.errOut, path)
 		entry.TokenFile = path
@@ -817,7 +818,7 @@ func (r *initRunner) promptEntry(cand initCandidate) (remoteEntry, *pendingToken
 				}),
 		)).WithProgramOptions(tea.WithContext(r.ctx)).Run()
 		if err != nil {
-			return remoteEntry{}, nil, err
+			return cli.RemoteEntry{}, nil, err
 		}
 		entry.TokenEnv = envName
 	}
@@ -936,20 +937,20 @@ func (r *initRunner) confirmWrite(path string, partial bool) error {
 // With --token-file the token value is taken from $BOUINE_TOKEN or
 // $BOUINE_TOKEN_<NAME> and written to the file at 0600; the value never
 // lands in the remotes file or in output.
-func buildEntryNonInteractive(cand initCandidate, opts initOptions) (remoteEntry, error) {
-	entry := remoteEntry{Name: cand.Name, Server: cand.Server, Labels: cand.Labels, Context: cand.Context, Kubeconfig: cand.Kubeconfig}
+func buildEntryNonInteractive(cand initCandidate, opts initOptions) (cli.RemoteEntry, error) {
+	entry := cli.RemoteEntry{Name: cand.Name, Server: cand.Server, Labels: cand.Labels, Context: cand.Context, Kubeconfig: cand.Kubeconfig}
 	if opts.tokenFile != "" {
-		token := os.Getenv(envToken)
+		token := os.Getenv(cli.EnvToken)
 		if token == "" {
 			token = os.Getenv(defaultTokenEnv(cand.Name))
 		}
 		if token == "" {
-			return remoteEntry{}, exitWith(ExitUsage, fmt.Errorf("no token available: set $%s or $%s", envToken, defaultTokenEnv(cand.Name)))
+			return cli.RemoteEntry{}, cli.ExitWith(cli.ExitUsage, fmt.Errorf("no token available: set $%s or $%s", cli.EnvToken, defaultTokenEnv(cand.Name)))
 		}
 		// Non-interactive --token-file keeps its historical behavior:
 		// the file is (re)written from $BOUINE_TOKEN without prompting.
 		if err := overwriteTokenFile(opts.tokenFile, token); err != nil {
-			return remoteEntry{}, exitWith(ExitLocal, err)
+			return cli.RemoteEntry{}, cli.ExitWith(cli.ExitLocal, err)
 		}
 		entry.TokenFile = opts.tokenFile
 		return entry, nil
@@ -962,26 +963,26 @@ func buildEntryNonInteractive(cand initCandidate, opts initOptions) (remoteEntry
 }
 
 // verifyRemote probes GET /version then an authenticated GET /v1/status
-// (the kube:// version gate runs inside clientForRemote). A pasted token
+// (the kube:// version gate runs inside cli.ClientForRemote). A pasted token
 // is used directly instead of reading the token file, which is written
 // only after verification.
-func verifyRemote(ctx context.Context, entry remoteEntry, pastedToken string) error {
+func verifyRemote(ctx context.Context, entry cli.RemoteEntry, pastedToken string) error {
 	var remote bouineapi.Remote
 	if pastedToken != "" {
 		remote = bouineapi.Remote{Name: entry.Name, Server: entry.Server, Token: pastedToken, Labels: entry.Labels, Context: entry.Context, Kubeconfig: entry.Kubeconfig}
 	} else {
 		var err error
-		remote, err = entry.toRemote()
+		remote, err = entry.ToRemote()
 		if err != nil {
 			return err
 		}
 	}
-	client, err := clientForRemote(ctx, remote)
+	client, err := cli.ClientForRemote(ctx, remote)
 	if err != nil {
 		return err
 	}
 	// kube:// remotes were already probed and version-gated inside
-	// clientForRemote; probing /version again would only wrap the same
+	// cli.ClientForRemote; probing /version again would only wrap the same
 	// failure in a second prefix.
 	if !strings.HasPrefix(entry.Server, "kube://") {
 		if _, err := client.Version(ctx); err != nil {
@@ -998,12 +999,12 @@ func verifyRemote(ctx context.Context, entry remoteEntry, pastedToken string) er
 
 // smokeTestPeers runs the post-write smoke test (cluster peers) and
 // returns the peer count.
-func smokeTestPeers(ctx context.Context, entry remoteEntry) (int, error) {
-	remote, err := entry.toRemote()
+func smokeTestPeers(ctx context.Context, entry cli.RemoteEntry) (int, error) {
+	remote, err := entry.ToRemote()
 	if err != nil {
 		return 0, err
 	}
-	client, err := clientForRemote(ctx, remote)
+	client, err := cli.ClientForRemote(ctx, remote)
 	if err != nil {
 		return 0, err
 	}

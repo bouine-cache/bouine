@@ -1,4 +1,4 @@
-package cmd
+package cli
 
 import (
 	"errors"
@@ -29,8 +29,8 @@ type exitError struct {
 func (e *exitError) Error() string { return e.err.Error() }
 func (e *exitError) Unwrap() error { return e.err }
 
-// exitWith wraps err with a semantic exit code; nil err returns nil.
-func exitWith(code int, err error) error {
+// ExitWith wraps err with a semantic exit code; nil err returns nil.
+func ExitWith(code int, err error) error {
 	if err == nil {
 		return nil
 	}

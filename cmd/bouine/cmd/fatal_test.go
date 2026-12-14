@@ -13,9 +13,9 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-)
 
-// unknownCommandErr reproduces the exact error Cobra returns for a
+	"github.com/bouine-cache/bouine/cmd/bouine/internal/cli"
+) // unknownCommandErr reproduces the exact error Cobra returns for a
 // mistyped subcommand, suggestions included.
 func unknownCommandErr(t *testing.T, name string) error {
 	t.Helper()
@@ -32,7 +32,7 @@ func TestFatalNonTTYEmitsJSONLine(t *testing.T) {
 	err := unknownCommandErr(t, "remotes")
 
 	var buf bytes.Buffer
-	code := Fatal(Root(), &buf, err)
+	code := cli.Fatal(Root(), &buf, err)
 
 	out := buf.String()
 	require.True(t, strings.HasSuffix(out, "\n"), "JSON line must be newline-terminated")
@@ -46,7 +46,7 @@ func TestFatalNonTTYEmitsJSONLine(t *testing.T) {
 	_, perr := time.Parse(time.RFC3339Nano, entry["time"])
 	assert.NoError(t, perr, "time must be RFC3339Nano")
 
-	assert.Equal(t, ExitUsage, code)
+	assert.Equal(t, cli.ExitUsage, code)
 }
 
 func TestFatalNonTTYKeepsExitCode(t *testing.T) {
@@ -55,31 +55,31 @@ func TestFatalNonTTYKeepsExitCode(t *testing.T) {
 		err  error
 		code int
 	}{
-		{"usage", fmt.Errorf(`unknown command "remotes" for "bouine"`), ExitUsage},
-		{"partial", exitWith(ExitPartial, errors.New("config written but verification failed")), ExitPartial},
-		{"cancelled", exitWith(ExitCancelled, errAbortInit), ExitCancelled},
-		{"generic", errors.New("dial tcp 127.0.0.1:9000: connection refused"), ExitError},
+		{"usage", fmt.Errorf(`unknown command "remotes" for "bouine"`), cli.ExitUsage},
+		{"partial", cli.ExitWith(cli.ExitPartial, errors.New("config written but verification failed")), cli.ExitPartial},
+		{"cancelled", cli.ExitWith(cli.ExitCancelled, errAbortInit), cli.ExitCancelled},
+		{"generic", errors.New("dial tcp 127.0.0.1:9000: connection refused"), cli.ExitError},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			var buf bytes.Buffer
-			got := Fatal(Root(), &buf, tc.err)
+			got := cli.Fatal(Root(), &buf, tc.err)
 			assert.Equal(t, tc.code, got)
 		})
 	}
 }
 
 func TestFatalTTYWritesStyledUsageBlock(t *testing.T) {
-	orig := fatalIsTTY
-	fatalIsTTY = func(uintptr) bool { return true }
-	t.Cleanup(func() { fatalIsTTY = orig })
+	orig := cli.IsFatalTTY
+	cli.IsFatalTTY = func(uintptr) bool { return true }
+	t.Cleanup(func() { cli.IsFatalTTY = orig })
 
 	root := Root()
 	err := unknownCommandErr(t, "remotes")
 
 	r, wpipe, perr := os.Pipe()
 	require.NoError(t, perr)
-	code := Fatal(root, wpipe, err)
+	code := cli.Fatal(root, wpipe, err)
 	require.NoError(t, wpipe.Close())
 	out, rerr := io.ReadAll(r)
 	require.NoError(t, rerr)
@@ -89,24 +89,24 @@ func TestFatalTTYWritesStyledUsageBlock(t *testing.T) {
 
 	lines := strings.Split(strings.TrimRight(string(out), "\n"), "\n")
 	require.NotEmpty(t, lines)
-	assert.Contains(t, lines[0], fatalMark)
+	assert.Contains(t, lines[0], cli.FatalMark)
 	assert.Contains(t, lines[0], `unknown command "remotes" for "bouine"`)
 
 	joined := string(out)
 	assert.Contains(t, joined, "Did you mean this?")
 	assert.Contains(t, joined, "    remote", "tab-indented suggestion must be realigned to spaces")
 	assert.Contains(t, joined, "Run 'bouine --help' for usage.", "usage errors get the hint")
-	assert.Equal(t, ExitUsage, code)
+	assert.Equal(t, cli.ExitUsage, code)
 }
 
 func TestFatalTTYNonUsageErrorHasNoHint(t *testing.T) {
-	orig := fatalIsTTY
-	fatalIsTTY = func(uintptr) bool { return true }
-	t.Cleanup(func() { fatalIsTTY = orig })
+	orig := cli.IsFatalTTY
+	cli.IsFatalTTY = func(uintptr) bool { return true }
+	t.Cleanup(func() { cli.IsFatalTTY = orig })
 
 	r, wpipe, perr := os.Pipe()
 	require.NoError(t, perr)
-	code := Fatal(Root(), wpipe, errors.New("dial tcp 127.0.0.1:9000: connection refused"))
+	code := cli.Fatal(Root(), wpipe, errors.New("dial tcp 127.0.0.1:9000: connection refused"))
 	require.NoError(t, wpipe.Close())
 	out, rerr := io.ReadAll(r)
 	require.NoError(t, rerr)
@@ -114,18 +114,18 @@ func TestFatalTTYNonUsageErrorHasNoHint(t *testing.T) {
 
 	assert.Contains(t, string(out), "dial tcp 127.0.0.1:9000: connection refused")
 	assert.NotContains(t, string(out), "--help", "non-usage errors must not suggest --help")
-	assert.Equal(t, ExitError, code)
+	assert.Equal(t, cli.ExitError, code)
 }
 
 func TestWriteFatalTTYSingleLineError(t *testing.T) {
 	var buf bytes.Buffer
-	writeFatalTTY(Root(), &buf, errors.New("boom"))
+	cli.WriteFatalTTY(Root(), &buf, errors.New("boom"))
 	out := buf.String()
 	assert.Equal(t, "✖ boom\n", out)
 }
 
 func TestWriteFatalTTYEmptyError(t *testing.T) {
 	var buf bytes.Buffer
-	writeFatalTTY(Root(), &buf, errors.New(""))
+	cli.WriteFatalTTY(Root(), &buf, errors.New(""))
 	assert.Equal(t, "✖ unknown error\n", buf.String())
 }

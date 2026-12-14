@@ -10,13 +10,15 @@ import (
 
 	"golang.org/x/sys/unix"
 	"gopkg.in/yaml.v3"
+
+	"github.com/bouine-cache/bouine/cmd/bouine/internal/cli"
 )
 
 // upsertRemoteEntry returns data with entry inserted or replacing the
 // existing entry of the same name, and current-remote set. The file is
 // edited through yaml.Node so comments and key order survive (same
 // approach as setCurrentRemote). Empty input yields a fresh document.
-func upsertRemoteEntry(data []byte, entry remoteEntry, currentRemote string) ([]byte, error) {
+func upsertRemoteEntry(data []byte, entry cli.RemoteEntry, currentRemote string) ([]byte, error) {
 	var node yaml.Node
 	if len(bytes.TrimSpace(data)) == 0 {
 		node = yaml.Node{Kind: yaml.DocumentNode, Content: []*yaml.Node{{Kind: yaml.MappingNode}}}
@@ -84,15 +86,15 @@ func upsertIntoSeq(seq *yaml.Node, entryNode *yaml.Node, name string) {
 // mergePinsOnUpsert carries the existing entry's kubeconfig context
 // and file pins into an upsert that does not set them itself.
 // Repointing the server drops them: pins of another cluster would be
-// wrong. Non-kube:// servers keep nothing (validateRemotes rejects pins
+// wrong. Non-kube:// servers keep nothing (cli.ValidateRemotes rejects pins
 // on them anyway).
-func mergePinsOnUpsert(seq *yaml.Node, entry remoteEntry) remoteEntry {
+func mergePinsOnUpsert(seq *yaml.Node, entry cli.RemoteEntry) cli.RemoteEntry {
 	for _, item := range seq.Content {
 		name := mappingValue(item, "name")
 		if name == nil || name.Value != entry.Name {
 			continue
 		}
-		var old remoteEntry
+		var old cli.RemoteEntry
 		if err := item.Decode(&old); err == nil && old.Server == entry.Server && strings.HasPrefix(entry.Server, "kube://") {
 			if entry.Context == "" {
 				entry.Context = old.Context
@@ -152,11 +154,11 @@ func updateRemotesFile(path string, mutate func(data []byte) ([]byte, error), ke
 	if err != nil {
 		return err
 	}
-	rf := &remotesFile{}
+	rf := &cli.RemotesFile{}
 	if err := yaml.Unmarshal(data, rf); err != nil {
 		return fmt.Errorf("validate remotes payload: %w", err)
 	}
-	if err := validateRemotes(rf, path); err != nil {
+	if err := cli.ValidateRemotes(rf, path); err != nil {
 		return err
 	}
 
@@ -251,7 +253,7 @@ func fsyncDir(dir string) error {
 var errTokenFileExists = errors.New("token file already exists")
 
 // createTokenFile stores a bearer token in a new file at path with mode
-// 0600 (the mode loadRemotesFile requires). An existing file is left
+// 0600 (the mode cli.LoadRemotesFile requires). An existing file is left
 // untouched and errTokenFileExists is returned.
 func createTokenFile(path, token string) error {
 	return writeTokenFile(path, token)

@@ -12,6 +12,7 @@ import (
 	"github.com/charmbracelet/lipgloss"
 	"github.com/spf13/cobra"
 
+	"github.com/bouine-cache/bouine/cmd/bouine/internal/cli"
 	"github.com/bouine-cache/bouine/pkg/bouineapi"
 )
 
@@ -42,7 +43,7 @@ func newExplainCmd() *cobra.Command {
 			"itself.",
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			format, err := outputFormat(cmd)
+			format, err := cli.OutputFormat(cmd)
 			if err != nil {
 				return err
 			}
@@ -54,7 +55,7 @@ func newExplainCmd() *cobra.Command {
 			// contract as status.
 			ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt)
 			defer stop()
-			client, err := adminClient(cmd)
+			client, err := cli.AdminClient(cmd)
 			if err != nil {
 				return err
 			}
@@ -62,7 +63,7 @@ func newExplainCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			if format == formatJSON {
+			if format == cli.FormatJSON {
 				out, err := json.MarshalIndent(doc, "", "  ")
 				if err != nil {
 					return fmt.Errorf("marshal explain: %w", err)

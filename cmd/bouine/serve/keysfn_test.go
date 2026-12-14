@@ -65,6 +65,14 @@ func keysFixture(t *testing.T) (*engine, *runState) {
 		rings:     observability.NewRings("test-node"),
 		dpMetrics: observability.NewDataPlaneMetrics(e.metrics.Registry),
 	}
+	// Deterministic recency stamps: back-to-back records must never
+	// share a lastSeen nanosecond (the tie would fall through to the
+	// request-count sort and flip the recent listing).
+	ringNow := time.Unix(104, 0).UTC()
+	rs.rings.URL.SetNowFunc(func() time.Time {
+		ringNow = ringNow.Add(time.Second)
+		return ringNow
+	})
 	rs.router = e.buildRouter(rs)
 	require.Len(t, rs.handlers, 1)
 	// Record ring traffic while the default rate (0) still records

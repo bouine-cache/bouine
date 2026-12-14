@@ -11,9 +11,6 @@ import (
 
 	"github.com/bouine-cache/bouine/internal/cache"
 	"github.com/bouine-cache/bouine/internal/config"
-	"github.com/bouine-cache/bouine/internal/observability"
-	"github.com/bouine-cache/bouine/internal/origin"
-	"github.com/bouine-cache/bouine/internal/testutil/fasthttptest"
 	"github.com/bouine-cache/bouine/pkg/api"
 	"github.com/bouine-cache/bouine/pkg/header"
 )
@@ -24,35 +21,7 @@ import (
 // below can fill genuine Vary variants through the real data plane.
 func buildExplainRouter(t *testing.T, originHandler fasthttp.RequestHandler, routes ...config.Route) *runState {
 	t.Helper()
-	originSrv := fasthttptest.NewServer(t, originHandler)
-	t.Cleanup(originSrv.Close)
-	e := &engine{
-		cfg: &config.Config{
-			UpstreamPools: []config.UpstreamPool{
-				{Name: "app", Targets: []string{originSrv.Addr}},
-			},
-			Routes: routes,
-			// A zero budget (the bare-config default) makes every Put
-			// overshoot and the sweeper eat the fills before explain
-			// can probe them.
-			Storage: config.Storage{HotMaxBytes: 1 << 20},
-		},
-		logger:  newTestLogger(),
-		metrics: observability.NewMetrics(),
-	}
-	store, err := e.buildStore(nil, nil, nil)
-	require.NoError(t, err)
-	m := origin.RegisterMetrics(e.metrics.Registry)
-	pools, err := e.buildPools(m)
-	require.NoError(t, err)
-	rs := &runState{
-		store:     store,
-		pools:     pools,
-		dpMetrics: observability.NewDataPlaneMetrics(e.metrics.Registry),
-	}
-	router := e.buildRouter(rs)
-	require.NotNil(t, router)
-	rs.router = router
+	_, rs := routedFixture(t, originHandler, routedHotMaxBytes(1<<20), routedRoutes(routes...))
 	return rs
 }
 

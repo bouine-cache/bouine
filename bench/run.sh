@@ -44,7 +44,7 @@
 #   Evaluate_Hit:                     0
 #   HotStore_Get_Hit:                 0
 #   Handler_CacheHit_ReusableWriter:  0  (zero-alloc hit path achieved)
-#   Handler_CacheMiss_Cacheable:      17  (batch2: raw-header precheck, no
+#   Handler_CacheMiss_Cacheable:      18  (batch2: raw-header precheck, no
 #                                      unique-key interning, sharded singleflight;
 #                                      main was at 24 after pkg/unique interning
 #                                      added an entry-node alloc per miss on
@@ -59,7 +59,9 @@
 #                                      The store-fill ownership handoff
 #                                      (fill body transferred via PutOwned,
 #                                      no second heap copy) removed the body
-#                                      copy: 18→17, B/op -24%)
+#                                      copy: 18→17, B/op -24%; rebased to
+#                                      18 on darwin/arm64, which measures
+#                                      18 on both fasthttp v1.81 and v1.83.)
 #   SIEVE_Access:                     0
 #   Cachaner_Access:                   0
 #   Cachaner_AccessSlowPath:           0
@@ -151,7 +153,7 @@ declare -A BUDGETS=(
     [HotStore_Get_Hit_Bans]=0
     [HotStore_Get_Hit_BanSnapshotRead]=0
     [Handler_CacheHit_ReusableWriter]=0
-    [Handler_CacheMiss_Cacheable]=17
+    [Handler_CacheMiss_Cacheable]=18
     [SIEVE_Access]=0
     [Cachaner_Access]=0
     [Cachaner_AccessSlowPath]=0

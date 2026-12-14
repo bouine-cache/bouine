@@ -1,11 +1,22 @@
-// Package cmd defines the Cobra command tree for the bouine CLI.
+// Package cmd assembles the bouine Cobra command tree. It is the only
+// exported entry point of the CLI; each subcommand lives in its own
+// package under cmd/bouine and registers itself through Root.
 package cmd
 
 import (
 	"github.com/spf13/cobra"
 
+	"github.com/bouine-cache/bouine/cmd/bouine/cluster"
+	"github.com/bouine-cache/bouine/cmd/bouine/config"
+	"github.com/bouine-cache/bouine/cmd/bouine/explain"
+	"github.com/bouine-cache/bouine/cmd/bouine/initcmd"
 	"github.com/bouine-cache/bouine/cmd/bouine/internal/cli"
+	"github.com/bouine-cache/bouine/cmd/bouine/keys"
+	"github.com/bouine-cache/bouine/cmd/bouine/purge"
+	"github.com/bouine-cache/bouine/cmd/bouine/remote"
 	"github.com/bouine-cache/bouine/cmd/bouine/serve"
+	"github.com/bouine-cache/bouine/cmd/bouine/status"
+	"github.com/bouine-cache/bouine/cmd/bouine/version"
 	"github.com/bouine-cache/bouine/internal/buildinfo"
 )
 
@@ -34,18 +45,18 @@ func Root() *cobra.Command {
 
 	cli.AddGlobalFlags(root)
 
-	root.AddCommand(newVersionCmd())
+	root.AddCommand(version.New())
 	root.AddCommand(serve.New())
-	root.AddCommand(newClusterCmd())
-	root.AddCommand(newStatusCmd())
-	root.AddCommand(newExplainCmd())
-	root.AddCommand(newPurgeCmd())
-	root.AddCommand(newBanCmd())
-	root.AddCommand(newRefreshCmd())
-	root.AddCommand(newKeysCmd())
-	root.AddCommand(newConfigCmd())
-	root.AddCommand(newRemoteCmd())
-	root.AddCommand(newInitCmd())
+	root.AddCommand(cluster.New())
+	root.AddCommand(status.New())
+	root.AddCommand(explain.New())
+	root.AddCommand(purge.New())
+	root.AddCommand(purge.NewBan())
+	root.AddCommand(purge.NewRefresh())
+	root.AddCommand(keys.New())
+	root.AddCommand(config.New())
+	root.AddCommand(remote.New())
+	root.AddCommand(initcmd.New())
 	root.AddCommand(newCompletionCmd())
 	return root
 }

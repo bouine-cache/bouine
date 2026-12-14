@@ -13,33 +13,9 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/bouine-cache/bouine/internal/testutil/reportfixture"
 	"github.com/bouine-cache/bouine/pkg/bouineapi"
 )
-
-// statusFixture is a representative /v1/status document covering all
-// five sections.
-func statusFixture() bouineapi.StatusReport {
-	return bouineapi.StatusReport{
-		Node: bouineapi.StatusNode{Name: "bouine-0", Version: "v0.6.0", StartedAt: "2026-10-24T10:00:00Z", UptimeSec: 3661, Ready: true},
-		Cache: bouineapi.StatusCache{
-			Hits: 80, Misses: 20, HitRatio: 0.8, Evictions: 4,
-			Hot:  bouineapi.StatusTier{Entries: 12, Bytes: 2048, MaxBytes: 8192},
-			Warm: bouineapi.StatusTier{Entries: 30, Bytes: 4096, MaxBytes: 16384, DiskBytes: 8192},
-		},
-		Origins: []bouineapi.StatusPool{{
-			Name: "api",
-			Targets: []bouineapi.StatusTarget{
-				{Addr: "10.0.0.1:80", Healthy: true, AdminOverride: "none", ProbeSuccesses: 3},
-				{Addr: "10.0.0.2:80", Healthy: false, PassiveErrors: 3, ConsecutiveErrors: 3, LastChange: "2026-10-23T09:00:00Z"},
-			},
-		}},
-		Cluster: bouineapi.StatusCluster{
-			Peers:     []bouineapi.StatusPeer{{Name: "bouine-0", Version: "v0.6.0", Requests: 100, Hits: 80, Misses: 20}},
-			PeerFetch: bouineapi.StatusPeerFetch{Hits: 9, Misses: 1, HopLimitHits: 0, AvgLatencyMs: 1.5},
-		},
-		Insights: []bouineapi.StatusInsight{{ID: "cache-low-hit-rate", Severity: "high", Title: "Hit rate is low", Action: "Raise TTLs"}},
-	}
-}
 
 // statusStub serves the fixture at /v1/status. The default (no node
 // param, issue #971) is the cluster view, so the stub marks the peer
@@ -47,7 +23,7 @@ func statusFixture() bouineapi.StatusReport {
 func statusStub(t *testing.T) string {
 	t.Helper()
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		report := statusFixture()
+		report := reportfixture.Report()
 		if q := r.URL.Query().Get("node"); q != "1" && q != "true" {
 			report.Cluster.Peers[0].Stale = true
 		}

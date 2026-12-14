@@ -11,26 +11,29 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/bouine-cache/bouine/cmd/bouine/cluster"
+	"github.com/bouine-cache/bouine/cmd/bouine/config"
+	"github.com/bouine-cache/bouine/cmd/bouine/purge"
 	"github.com/bouine-cache/bouine/internal/testutil/fasthttptest"
 )
 
 func TestNewPurgeCmd(t *testing.T) {
 	t.Parallel()
-	c := newPurgeCmd()
+	c := purge.New()
 	require.NotNil(t, c)
 	assert.Equal(t, "purge <url>", c.Use)
 }
 
 func TestNewBanCmd(t *testing.T) {
 	t.Parallel()
-	c := newBanCmd()
+	c := purge.NewBan()
 	require.NotNil(t, c)
 	assert.Equal(t, "ban <predicate>", c.Use)
 }
 
 func TestNewRefreshCmd(t *testing.T) {
 	t.Parallel()
-	c := newRefreshCmd()
+	c := purge.NewRefresh()
 	require.NotNil(t, c)
 	assert.Equal(t, "refresh <url>", c.Use)
 }
@@ -44,37 +47,16 @@ func TestNewCompletionCmd(t *testing.T) {
 
 func TestNewConfigCmd(t *testing.T) {
 	t.Parallel()
-	c := newConfigCmd()
+	c := config.New()
 	require.NotNil(t, c)
 	assert.Equal(t, "config", c.Use)
 }
 
-func TestNewConfigValidateCmd(t *testing.T) {
-	t.Parallel()
-	c := newConfigValidateCmd()
-	require.NotNil(t, c)
-	assert.Equal(t, "validate <file>", c.Use)
-}
-
-func TestNewConfigSchemaCmd(t *testing.T) {
-	t.Parallel()
-	c := newConfigSchemaCmd()
-	require.NotNil(t, c)
-	assert.Equal(t, "schema", c.Use)
-}
-
 func TestNewClusterCmd(t *testing.T) {
 	t.Parallel()
-	c := newClusterCmd()
+	c := cluster.New()
 	require.NotNil(t, c)
 	assert.Equal(t, "cluster", c.Use)
-}
-
-func TestNewClusterPeersCmd(t *testing.T) {
-	t.Parallel()
-	c := newClusterPeersCmd()
-	require.NotNil(t, c)
-	assert.Equal(t, "peers", c.Use)
 }
 
 func TestPurgeCmd_Exec(t *testing.T) {

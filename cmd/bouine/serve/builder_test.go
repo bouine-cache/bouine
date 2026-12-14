@@ -18,6 +18,7 @@ import (
 
 	"github.com/bouine-cache/bouine/internal/admin"
 	"github.com/bouine-cache/bouine/internal/cache"
+	"github.com/bouine-cache/bouine/internal/cloudflare"
 	"github.com/bouine-cache/bouine/internal/cluster"
 	"github.com/bouine-cache/bouine/internal/config"
 	"github.com/bouine-cache/bouine/internal/observability"
@@ -31,6 +32,12 @@ import (
 	"github.com/bouine-cache/bouine/pkg/api"
 	"github.com/bouine-cache/bouine/pkg/header"
 )
+
+func boolPtr(b bool) *bool { return &b }
+
+func testMetrics() *observability.DataPlaneMetrics {
+	return observability.NewDataPlaneMetrics(observability.NewMetrics().Registry)
+}
 
 func newTestLogger() observability.Logger {
 	return observability.New(observability.Options{})
@@ -1010,7 +1017,7 @@ func TestBuildInvalidationOps_Purge(t *testing.T) {
 	require.NoError(t, err)
 	rs := &runState{
 		store:  store,
-		cfProp: buildCFPropagator(nil, config.CloudflareConfig{}, testMetrics(), newTestLogger(), context.Background()),
+		cfProp: cloudflare.NewPropagator(nil, config.CloudflareConfig{}, testMetrics(), newTestLogger(), context.Background()),
 	}
 	ops := e.buildInvalidationOps(context.Background(), rs)
 	err = ops.PurgeFn(context.Background(), "https://example.com/page")
@@ -1027,7 +1034,7 @@ func TestBuildInvalidationOps_Ban(t *testing.T) {
 	require.NoError(t, err)
 	rs := &runState{
 		store:  store,
-		cfProp: buildCFPropagator(nil, config.CloudflareConfig{}, testMetrics(), newTestLogger(), context.Background()),
+		cfProp: cloudflare.NewPropagator(nil, config.CloudflareConfig{}, testMetrics(), newTestLogger(), context.Background()),
 	}
 	ops := e.buildInvalidationOps(context.Background(), rs)
 	count, err := ops.BanFn(context.Background(), "example.com", "^/api")
@@ -1045,7 +1052,7 @@ func TestBuildInvalidationOps_Refresh(t *testing.T) {
 	require.NoError(t, err)
 	rs := &runState{
 		store:  store,
-		cfProp: buildCFPropagator(nil, config.CloudflareConfig{}, testMetrics(), newTestLogger(), context.Background()),
+		cfProp: cloudflare.NewPropagator(nil, config.CloudflareConfig{}, testMetrics(), newTestLogger(), context.Background()),
 	}
 	ops := e.buildInvalidationOps(context.Background(), rs)
 	err = ops.RefreshFn(context.Background(), "https://example.com/page")

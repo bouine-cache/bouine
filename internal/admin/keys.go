@@ -1,9 +1,13 @@
 package admin
 
 import (
+	"context"
 	"fmt"
+	"net/url"
 	"strconv"
+	"time"
 
+	"github.com/bouine-cache/bouine/internal/cache"
 	"github.com/bouine-cache/bouine/internal/observability"
 	"github.com/bouine-cache/bouine/pkg/api"
 
@@ -178,4 +182,69 @@ func (s *Server) keysTop(ctx *fasthttp.RequestCtx, kind string) {
 	result := s.cfg.KeysTopFn(ctx, kind, class, limit, node)
 	s.recordOp("keys "+kind, class, "ok")
 	writeJSON(ctx, fasthttp.StatusOK, result)
+}
+
+// KeysFind computes a URL's key the way the data plane does, probes the local
+// store, and with peer=true queries the ring owner (issue #816).
+func KeysFind(st *DaemonState, ctx context.Context, rawURL string, peer bool) (KeysFindResult, error) {
+	label, handler, policy := ResolveRoute(st, rawURL)
+	key := cache.BuildKeyFromURL(rawURL, policy)
+	if key.IsZero() {
+		return KeysFindResult{}, fmt.Errorf("unparseable url %q", rawURL)
+	}
+	result := KeysFindResult{
+		URL:         rawURL,
+		KeyHex:      key.Hex(),
+		Route:       label,
+		QueryPolicy: policy.QuerySummary(),
+		Node:        st.Rings.NodeName,
+	}
+	if u, err := url.Parse(rawURL); err == nil {
+		result.Host = u.Host
+		result.Path = u.Path
+	}
+	result.Local, _ = st.Store.Probe(key)
+	if !result.Local.Present {
+		result.AbsentReason = "no_entry"
+	}
+	if handler != nil {
+		result.Variants = handler.VariantCount(key)
+	}
+	if st.Cluster != nil {
+		if owner := st.Cluster.Owner(key); owner.Name != "" {
+			ownerCopy := owner
+			result.Owner = &ownerCopy
+			if peer && st.PeerFetch != nil && !st.Cluster.IsLocal(key) {
+				st, err := st.PeerFetch.QueryKeyState(ctx, owner, key)
+				switch {
+				case err != nil:
+					result.OwnerError = err.Error()
+				default:
+					result.OwnerState = &st
+				}
+			}
+		}
+	}
+	return result, nil
+}
+
+// KeysTopEntries converts ring rows into the wire listing entries.
+func KeysTopEntries(entries []observability.URLTopStat) []KeysTopEntry {
+	out := make([]KeysTopEntry, 0, len(entries))
+	for _, st := range entries {
+		entry := KeysTopEntry{
+			Prefix:      st.Prefix,
+			Route:       st.Route,
+			Requests:    st.Requests,
+			Misses:      st.Misses,
+			Stale:       st.Stale,
+			Revalidated: st.Revalidated,
+			Bypass:      st.Bypass,
+		}
+		if !st.LastSeen.IsZero() {
+			entry.LastSeen = st.LastSeen.UTC().Format(time.RFC3339)
+		}
+		out = append(out, entry)
+	}
+	return out
 }

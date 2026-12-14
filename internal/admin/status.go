@@ -1,6 +1,12 @@
 package admin
 
-import "time"
+import (
+	"sort"
+	"time"
+
+	"github.com/bouine-cache/bouine/internal/buildinfo"
+	"github.com/bouine-cache/bouine/internal/observability"
+)
 
 // StatusReport is the JSON document served by GET /v1/status and
 // rendered by `bouine status` (issue #813): the node's one-glance
@@ -168,4 +174,149 @@ func FormatStatusTime(unixNano int64) string {
 		return ""
 	}
 	return time.Unix(0, unixNano).UTC().Format(time.RFC3339)
+}
+
+// StatusNodeFor builds the node section: identity, build, uptime, readiness, config gen.
+func StatusNodeFor(st *DaemonState) StatusNode {
+	node := StatusNode{
+		Name:      st.Rings.NodeName,
+		Version:   buildinfo.Version,
+		Commit:    buildinfo.Commit,
+		StartedAt: FormatStatusTime(st.StartedAt.UnixNano()),
+		UptimeSec: int64(time.Since(st.StartedAt).Seconds()),
+		Ready:     st.Ready(),
+	}
+	if st.Gen != nil {
+		node.ConfigGen = st.Gen()
+	}
+	return node
+}
+
+// StatusCacheFor builds the local cache section from store stats and tier budgets.
+func StatusCacheFor(st *DaemonState) StatusCache {
+	stats := st.Store.Stats()
+	var ratio float64
+	if total := stats.Hits + stats.Misses; total > 0 {
+		ratio = float64(stats.Hits) / float64(total)
+	}
+	return StatusCache{
+		Hits:      stats.Hits,
+		Misses:    stats.Misses,
+		HitRatio:  ratio,
+		Evictions: stats.Evictions,
+		Hot: StatusTier{
+			Entries:  stats.HotEntries,
+			Bytes:    stats.HotBytes,
+			MaxBytes: st.Storage.HotMaxBytes.Bytes(),
+		},
+		Warm: StatusTier{
+			Entries:   stats.WarmEntries,
+			Bytes:     stats.WarmBytes,
+			MaxBytes:  st.Storage.WarmMaxBytes.Bytes(),
+			DiskBytes: stats.WarmDiskBytes,
+		},
+	}
+}
+
+// StatusCacheClusterFor sums per-peer store stats; stale/missing peers mark it partial (issue #971).
+func StatusCacheClusterFor(st *DaemonState, peers []PeerSample) *StatusCacheCluster {
+	if len(peers) == 0 {
+		return nil
+	}
+	agg := &StatusCacheCluster{}
+	for _, pr := range peers {
+		agg.Peers = append(agg.Peers, PeerCoverage{Name: pr.NodeName, Stale: pr.Stale})
+		if pr.Stale || pr.Err != nil || pr.Summary.Store == nil {
+			// Stale peers keep their last-known summary; Partial marks the staleness.
+			agg.Partial = true
+			if pr.Summary.Store == nil {
+				continue
+			}
+		}
+		st := pr.Summary.Store
+		agg.Hits += st.Hits
+		agg.Misses += st.Misses
+		agg.Evictions += st.Evictions
+		agg.Hot.Entries += st.HotEntries
+		agg.Hot.Bytes += st.HotBytes
+		agg.Warm.Entries += st.WarmEntries
+		agg.Warm.Bytes += st.WarmBytes
+		agg.Warm.DiskBytes += st.WarmDiskBytes
+	}
+	if total := agg.Hits + agg.Misses; total > 0 {
+		agg.HitRatio = float64(agg.Hits) / float64(total)
+	}
+	// Fleet runs one config (reload fans out), so local budgets are the fleet's.
+	agg.Hot.MaxBytes = st.Storage.HotMaxBytes.Bytes()
+	agg.Warm.MaxBytes = st.Storage.WarmMaxBytes.Bytes()
+	return agg
+}
+
+// StatusClusterFor builds the cluster section; node-local lists identity, cluster joins fan-out counters.
+func StatusClusterFor(st *DaemonState, peerResults []PeerSample, cluster bool) StatusCluster {
+	out := StatusCluster{}
+	identity := map[string]StatusPeer{}
+	if st.Peers != nil {
+		for _, p := range st.Peers() {
+			identity[p.Name] = StatusPeer{
+				Name:      p.Name,
+				Addr:      p.Addr,
+				AdminAddr: p.AdminAddr,
+				DataAddr:  p.DataAddr,
+				Version:   p.Version,
+				JoinedAt:  FormatStatusTime(p.JoinedAt.UnixNano()),
+			}
+		}
+	}
+	if st.PeerFetch != nil {
+		hits, misses, hopLimitHits, latN, latSumMs := st.PeerFetch.PeerFetchStats()
+		var avg float64
+		if latN > 0 {
+			avg = float64(latSumMs) / float64(latN)
+		}
+		out.PeerFetch = StatusPeerFetch{
+			Hits:         hits,
+			Misses:       misses,
+			HopLimitHits: hopLimitHits,
+			AvgLatencyMs: avg,
+		}
+	}
+	if !cluster {
+		for _, p := range identity {
+			out.Peers = append(out.Peers, p)
+		}
+		sortPeers(out.Peers)
+		return out
+	}
+	for _, pr := range peerResults {
+		peer := identity[pr.NodeName]
+		peer.Name = pr.NodeName
+		peer.Stale = pr.Stale
+		for _, b := range pr.Summary.RequestSnap {
+			peer.Requests += b.Requests
+			peer.Hits += b.Hits
+			peer.Misses += b.Misses
+		}
+		out.Peers = append(out.Peers, peer)
+		delete(identity, pr.NodeName)
+	}
+	// Peers missing from the fan-out still get an identity-only row.
+	for _, p := range identity {
+		out.Peers = append(out.Peers, p)
+	}
+	sortPeers(out.Peers)
+	return out
+}
+
+func sortPeers(peers []StatusPeer) {
+	sort.Slice(peers, func(i, j int) bool { return peers[i].Name < peers[j].Name })
+}
+
+// PeerSample is one peer's fan-out result as the providers consume it; the
+// engine converts the dashboard's rows (which this layer may not import).
+type PeerSample struct {
+	Err      error
+	Summary  observability.MetricsSummary
+	NodeName string
+	Stale    bool
 }

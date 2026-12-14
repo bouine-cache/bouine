@@ -241,24 +241,6 @@ func TestExplain_SideEffectFree(t *testing.T) {
 	assert.Equal(t, hits, rs.store.WindowHits(key), "explain must not touch the refresh gate's windowHits")
 }
 
-// TestProbeVariantBucket pins the label probe: a variant's stored
-// assertion key resolves back to its bucket name through the same
-// BuildVaryKey that stamped it.
-func TestProbeVariantBucket(t *testing.T) {
-	t.Parallel()
-	gzipHeader := header.NewMap(1)
-	gzipHeader.Set(header.AcceptEncoding, "gzip")
-	gzipKey := cache.BuildVaryKey(header.AcceptEncoding, gzipHeader, nil)
-	assert.Equal(t, "gzip", probeVariantBucket(header.AcceptEncoding, gzipKey, nil),
-		"the assertion key resolves back to its bucket label")
-
-	// Non-encoding Vary carries no derivable label.
-	langHeader := header.NewMap(1)
-	langHeader.Set("Accept-Language", "fr-FR")
-	langKey := cache.BuildVaryKey("Accept-Language", langHeader, nil)
-	assert.Empty(t, probeVariantBucket("Accept-Language", langKey, nil))
-}
-
 // TestExplain_StaleHitWithinSIE pins the sie zone: the swr window is
 // exhausted, the sie grace is not — revalidation first, stale serve
 // only on origin error, and the bar's third zone is what remains.

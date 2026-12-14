@@ -3,14 +3,11 @@ package serve
 import (
 	"context"
 	"fmt"
-	"net/url"
-	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
 
 	"github.com/bouine-cache/bouine/internal/admin"
 	"github.com/bouine-cache/bouine/internal/buildinfo"
-	"github.com/bouine-cache/bouine/internal/cache"
 	"github.com/bouine-cache/bouine/internal/cluster"
 	"github.com/bouine-cache/bouine/internal/config"
 	"github.com/bouine-cache/bouine/internal/dashboard"
@@ -31,75 +28,30 @@ func sanitizedConfig(cfg config.Config) config.Config {
 	return out
 }
 
-// policyForURL resolves the data-plane key policy for a URL via the first-match route;
-// nil when unmatched. Admin ops must key exactly as the data plane does.
-func policyForURL(rs *runState, rawURL string) *cache.KeyPolicy {
-	_, _, policy := routeForURL(rs, rawURL)
-	return policy
-}
-
-// routeForURL matches host+path (first-match-wins): label, handler, policy; zeros if unmatched.
-func routeForURL(rs *runState, rawURL string) (label string, handler *cache.Handler, policy *cache.KeyPolicy) {
-	if rs == nil || rs.router == nil {
-		return "", nil, nil
+// daemonState snapshots the live admin-provider surfaces; rebuilt per request
+// so reload swaps (handlers, routes) are visible without re-wiring.
+func (e *engine) daemonState(rs *runState) *admin.DaemonState {
+	st := &admin.DaemonState{
+		Handlers:  rs.handlers,
+		Store:     rs.store,
+		Rings:     rs.rings,
+		Cluster:   rs.clusterNode,
+		PeerFetch: rs.peerFetcher,
+		Peers:     rs.peersFn,
+		StartedAt: e.startTime,
+		Ready:     rs.seq.IsReady,
+		Storage:   e.cfg.Storage,
 	}
-	u, err := url.Parse(rawURL)
-	if err != nil || u.Host == "" {
-		return "", nil, nil
+	if rs.router != nil {
+		st.MatchRoute = rs.router.MatchByHostPath
 	}
-	label = rs.router.MatchByHostPath(u.Host, u.Path)
-	if label == "" {
-		return "", nil, nil
-	}
-	for _, h := range rs.handlers {
-		if h.RouteName() == label {
-			return label, h, h.KeyPolicy()
+	st.Gen = func() uint64 {
+		if snap := rs.snapshot.Load(); snap != nil {
+			return snap.gen
 		}
+		return 0
 	}
-	return label, nil, nil
-}
-
-// cacheCheck reports a URL's cache decision, keyed via the matched route's policy.
-func cacheCheck(ctx context.Context, rawURL string, rs *runState) admin.CacheCheckResult {
-	policy := policyForURL(rs, rawURL)
-	key := cache.BuildKeyFromURL(rawURL, policy)
-	result := admin.CacheCheckResult{
-		URL:    rawURL,
-		KeyHex: key.Hex(),
-	}
-	if key.IsZero() {
-		result.CacheResult = "BYPASS"
-		result.Source = "origin"
-		return result
-	}
-	obj, source, err := rs.store.Get(ctx, key)
-	if err != nil || obj == nil {
-		result.CacheResult = "MISS"
-		result.Source = "origin"
-		return result
-	}
-	result.Source = string(source)
-	now := time.Now()
-	switch {
-	case obj.Fresh(now):
-		result.CacheResult = "HIT"
-	case obj.StaleButServable(now):
-		result.CacheResult = "STALE"
-	default:
-		result.CacheResult = "MISS"
-	}
-	return result
-}
-
-// explainFn builds the admin explain closure (issue #814): default (node=false)
-// forwards to the ring owner (issue #971); node=true serves the local document.
-func explainFn(rs *runState) func(ctx context.Context, rawURL string, node bool) admin.ExplainResult {
-	return func(ctx context.Context, rawURL string, node bool) admin.ExplainResult {
-		if node {
-			return explainURL(ctx, rawURL, rs)
-		}
-		return explainOwnerTargeted(ctx, rawURL, rs)
-	}
+	return st
 }
 
 // swapAdminHandler builds the full admin handler and swaps it into the minimal
@@ -135,7 +87,7 @@ func (e *engine) swapAdminHandler(ctx context.Context, rs *runState, minimalAdmi
 		ReloadFn: e.reloadFn(rs, rs.reloads),
 		ConfigFn: func() any { return sanitizedConfig(*e.cfg) },
 		CacheCheckFn: func(ctx context.Context, rawURL string) admin.CacheCheckResult {
-			return cacheCheck(ctx, rawURL, rs)
+			return admin.CacheCheck(e.daemonState(rs), ctx, rawURL)
 		},
 		KeysFindFn:         e.keysFindFn(rs),
 		KeysTopFn:          e.keysTopFn(rs, dash),

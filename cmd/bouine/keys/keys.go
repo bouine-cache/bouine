@@ -153,9 +153,8 @@ func newKeysRecentCmd() *cobra.Command {
 	return c
 }
 
-// renderKeysFind renders the find report: the derivation block, then
-// the local state, then the owner's answer when one was requested.
-// The answering node names itself first (issue #971).
+// renderKeysFind renders the find report: derivation block, then local state, then the
+// owner's answer when requested; the answering node names itself first (issue #971).
 func renderKeysFind(res *bouineapi.KeysFindResult) string {
 	var b strings.Builder
 	if res.Node != "" {
@@ -191,9 +190,8 @@ func renderKeysFind(res *bouineapi.KeysFindResult) string {
 	return strings.TrimRight(b.String(), "\n")
 }
 
-// renderKeyState renders one KeyState block: tier, size, freshness,
-// identity, and lifecycle flags. variants >= 0 adds the tracked
-// variant count (the local block knows it; the peer block does not).
+// renderKeyState renders one KeyState block: tier, size, freshness, identity, lifecycle
+// flags; variants >= 0 adds the tracked variant count (the peer block does not know it).
 func renderKeyState(label string, st api.KeyState, variants int) string {
 	if !st.Present {
 		return fmt.Sprintf("%s: absent\n", label)
@@ -207,8 +205,7 @@ func renderKeyState(label string, st api.KeyState, variants int) string {
 	return b.String()
 }
 
-// keyStateHead renders the state block's first line: the tier and the
-// non-zero object facts, comma-joined.
+// keyStateHead renders the state block's first line: the tier and the non-zero object facts.
 func keyStateHead(st api.KeyState) string {
 	var b strings.Builder
 	b.WriteString(st.Tier)
@@ -236,8 +233,7 @@ func keyStateHead(st api.KeyState) string {
 	return b.String()
 }
 
-// keyStateFlags renders the state block's second line: identity and
-// lifecycle markers, semicolon-joined.
+// keyStateFlags renders the state block's second line: identity and lifecycle markers.
 func keyStateFlags(st api.KeyState, variants int) []string {
 	var flags []string
 	if st.Vary != "" {
@@ -267,11 +263,8 @@ func keyStateFlags(st api.KeyState, variants int) []string {
 	return flags
 }
 
-// renderKeysTop renders the ring listing as an aligned table with a
-// summary line. Sample rate 0 means every non-HIT request records.
-// The answering node names itself first (issue #971); the default
-// cluster aggregate adds its coverage line, --node listings do not
-// carry one.
+// renderKeysTop renders the ring listing as an aligned table with a summary line. Sample
+// rate 0 means every non-HIT request records; the cluster aggregate adds coverage (issue #971).
 func renderKeysTop(res *bouineapi.KeysTopResult) string {
 	var b strings.Builder
 	if res.Node != "" {
@@ -287,9 +280,7 @@ func renderKeysTop(res *bouineapi.KeysTopResult) string {
 		b.WriteString(", ring sample rate: every non-HIT request")
 	}
 	b.WriteString(", non-HIT traffic view\n")
-	// The coverage line only makes sense when the merge actually
-	// covered more than this node; a standalone fan-out covers self
-	// only and the listing is the local ring.
+	// The coverage line only makes sense when the merge covered more than this node.
 	if res.Cluster && len(res.Peers) > 1 {
 		fmt.Fprintf(&b, "cluster: merged over %d peers", len(res.Peers))
 		if res.Partial {
@@ -326,8 +317,7 @@ func keysSeconds(secs int64) string {
 	return (time.Duration(secs) * time.Second).String()
 }
 
-// keysAge renders the age of a fill from its RFC 3339 timestamp.
-// Client-clock derived: a display convenience, not a server fact.
+// keysAge renders the fill age from its RFC 3339 timestamp; client-clock, not a server fact.
 func keysAge(storedAt string) string {
 	if storedAt == "" {
 		return "-"

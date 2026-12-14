@@ -1,6 +1,5 @@
-// Package cmd assembles the bouine Cobra command tree. It is the only
-// exported entry point of the CLI; each subcommand lives in its own
-// package under cmd/bouine and registers itself through Root.
+// Package cmd assembles the bouine Cobra command tree; subcommands live in
+// their own packages and register through Root.
 package cmd
 
 import (
@@ -20,8 +19,7 @@ import (
 	"github.com/bouine-cache/bouine/internal/buildinfo"
 )
 
-// Root returns the root Cobra command. It is the only exported entry
-// point of this package; subcommands wire themselves into it.
+// Root returns the root Cobra command; subcommands wire themselves into it.
 func Root() *cobra.Command {
 	root := &cobra.Command{
 		Use:           "bouine",
@@ -31,9 +29,7 @@ func Root() *cobra.Command {
 		SilenceErrors: true,
 		Version:       buildinfo.Version,
 		PersistentPreRunE: func(cmd *cobra.Command, _ []string) error {
-			// Fail fast on a bad --format before any command runs, so
-			// offline commands reject it too instead of silently
-			// ignoring it (issue #812).
+			// Fail fast on a bad --format so offline commands reject it too (issue #812).
 			_, err := cli.OutputFormat(cmd)
 			return err
 		},

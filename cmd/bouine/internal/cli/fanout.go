@@ -11,10 +11,8 @@ import (
 	"github.com/bouine-cache/bouine/pkg/bouineapi"
 )
 
-// ClientForRemote builds the SDK client for one remote, attaching the
-// kube-apiserver-proxy transport for kube:// servers and enforcing the
-// version gate (daemons older than kubeProxyMinVersion do not strip the
-// /proxy prefix).
+// ClientForRemote builds the SDK client for one remote, attaching the kube-proxy transport
+// for kube:// servers and enforcing the version gate (daemons < kubeProxyMinVersion).
 func ClientForRemote(ctx context.Context, r bouineapi.Remote) (*bouineapi.Client, error) {
 	c := bouineapi.New(r.Server).WithToken(r.Token)
 	if !strings.HasPrefix(r.Server, "kube://") {
@@ -28,9 +26,7 @@ func ClientForRemote(ctx context.Context, r bouineapi.Remote) (*bouineapi.Client
 	c.BaseURL = r.Server
 	ver, err := c.Version(ctx)
 	if err != nil {
-		// The transport wrap already says "kube proxy ...", so this one
-		// only names the probe: "version probe via kube proxy: kube
-		// proxy GET ..." reads as noise.
+		// The wrap already prefixes "kube proxy"; this names only the probe, avoiding noise.
 		return nil, fmt.Errorf("version probe: %w", err)
 	}
 	if !versionAtLeast(ver.Version) {
@@ -42,11 +38,8 @@ func ClientForRemote(ctx context.Context, r bouineapi.Remote) (*bouineapi.Client
 	return c, nil
 }
 
-// daemonVersionKnown reports whether v is recognizable as a version at
-// all ("dev" or a numeric dot-separated form, after the same stripping
-// versionAtLeast applies). It tells a genuinely too-old daemon from an
-// unparseable one: "predates the services/proxy support" would be a lie
-// for a custom build tag like "pre-bouine-2025".
+// daemonVersionKnown reports whether v is recognizable as a version at all; it tells a
+// genuinely too-old daemon from an unparseable build tag like "pre-bouine-2025".
 func daemonVersionKnown(v string) bool {
 	if v == "dev" {
 		return true
@@ -59,13 +52,8 @@ func daemonVersionKnown(v string) bool {
 	return first != "" && first[0] >= '0' && first[0] <= '9'
 }
 
-// versionAtLeast reports whether v >= min by semver-ish comparison of
-// dot-separated numeric components; "dev" always passes, and any
-// pre-release/build suffix on the version itself ("0.8.0-rc1",
-// "0.8.0+build") is stripped before comparing, so prerelease versions
-// of an upcoming release pass the gate. A leading "pre-" with no
-// numeric component is rejected outright (an unknown prerelease build
-// must not be trusted for the kube-proxy path).
+// versionAtLeast reports v >= min by semver-ish dot comparison; "dev" always passes and
+// pre-release suffixes are stripped, but a non-numeric prefix is rejected (untrusted).
 func versionAtLeast(v string) bool {
 	if v == "dev" {
 		return true
@@ -90,16 +78,14 @@ func versionAtLeast(v string) bool {
 	return len(vp) >= len(mp)
 }
 
-// ClosureResult pairs the human-readable line with the JSON Payload so
-// single-remote output stays byte-for-byte identical to the pre-fan-out
-// CLI.
+// ClosureResult pairs the human line with the JSON payload, so single-remote runs stay
+// byte-identical to the pre-fan-out CLI.
 type ClosureResult struct {
 	Payload any
 	Text    string
 }
 
-// outcomeJSON is the multi-remote JSON shape: a bare array of
-// {remote, ok, error?, result?}.
+// outcomeJSON is the multi-remote JSON shape: a bare array of {remote, ok, error?, result?}.
 type outcomeJSON struct {
 	Result any    `json:"result,omitempty"`
 	Remote string `json:"remote"`
@@ -107,10 +93,8 @@ type outcomeJSON struct {
 	OK     bool   `json:"ok"`
 }
 
-// RunInvalidation executes one admin write command against the resolved
-// remotes. Single-remote invocations keep the exact legacy output; when
-// a selector matched several remotes it prints one line per remote (Text)
-// or a JSON array, and returns an aggregate error so the exit code is 1.
+// RunInvalidation executes one admin write against the resolved remotes. Single-remote runs
+// keep the exact legacy output; multiple remotes print one line each (or a JSON array).
 func RunInvalidation(cmd *cobra.Command, plan string, fn func(*bouineapi.Client) (ClosureResult, error)) error {
 	remotes, err := ResolveRemotes(cmd)
 	if err != nil {

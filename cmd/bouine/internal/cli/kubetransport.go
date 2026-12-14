@@ -18,14 +18,11 @@ import (
 	"github.com/bouine-cache/bouine/pkg/bouineapi"
 )
 
-// kubeProxyMinVersion is the first bouine version whose admin server
-// strips the API-server services/proxy path prefix. kube:// remotes are
-// refused against older daemons via an explicit GET /version check.
+// kubeProxyMinVersion is the first daemon version stripping the /proxy prefix (kube:// gate).
 const kubeProxyMinVersion = "0.7.0"
 
-// kubeTransport implements bouineapi.RoundTripper over the Kubernetes
-// API-server services/proxy subresource:
-// /api/v1/namespaces/<ns>/services/<svc>:<port>/proxy/<path>.
+// kubeTransport implements bouineapi.RoundTripper over the Kubernetes API-server
+// services/proxy subresource: /api/v1/namespaces/<ns>/services/<svc>:<port>/proxy/<path>.
 type kubeTransport struct {
 	client   *rest.RESTClient
 	basePath string
@@ -53,13 +50,8 @@ func parseKubeServer(server string) (ns, svc string, port int, err error) {
 	return nsPart, svc, p, nil
 }
 
-// newKubeTransport builds the transport for kube://<ns>/<svc>:<port>.
-// kubeconfigPath, when non-empty, pins the kubeconfig file the transport
-// resolves to the one the remote was discovered from; otherwise the
-// default loading rules apply ($KUBECONFIG or ~/.kube/config). When
-// contextName is non-empty it pins the API client to that kubeconfig
-// context instead of the current one, and fails early if the context
-// does not exist.
+// newKubeTransport builds the transport for kube://<ns>/<svc>:<port>; a non-empty
+// kubeconfigPath pins the file, a non-empty contextName pins the context (fails early).
 func newKubeTransport(server, contextName, kubeconfigPath string) (*kubeTransport, error) {
 	ns, svc, port, err := parseKubeServer(server)
 	if err != nil {
@@ -86,12 +78,8 @@ func newKubeTransport(server, contextName, kubeconfigPath string) (*kubeTranspor
 	}
 	cfg.GroupVersion = &schema.GroupVersion{Group: "", Version: "v1"}
 	cfg.APIPath = "/api"
-	// The scheme must know the apimachinery meta types (Status among
-	// them): with an empty scheme the API server's JSON error bodies
-	// cannot be decoded, and every services/proxy failure (an RBAC 403,
-	// a service-not-found 404) collapses into client-go's per-code
-	// generic strings ("unknown", "the server could not find the
-	// requested resource"), discarding the actual message.
+	// The scheme must know the apimachinery meta types (Status): with an empty scheme, the
+	// API server's JSON error bodies collapse into client-go's generic strings.
 	scheme := runtime.NewScheme()
 	metav1.AddToGroupVersion(scheme, schema.GroupVersion{Group: "", Version: "v1"})
 	cfg.NegotiatedSerializer = serializer.WithoutConversionCodecFactory{CodecFactory: serializer.NewCodecFactory(scheme)}
@@ -105,10 +93,8 @@ func newKubeTransport(server, contextName, kubeconfigPath string) (*kubeTranspor
 	}, nil
 }
 
-// kubeconfigSearchPath names the kubeconfig a context pin is resolved
-// against, so a failed pin points at the file that was actually searched
-// instead of leaving the operator to guess between an explicit pin and
-// the default loading rules.
+// kubeconfigSearchPath names the kubeconfig a context pin is resolved against, so a failed
+// pin points at the file that was actually searched.
 func kubeconfigSearchPath(kubeconfigPath string) string {
 	if kubeconfigPath != "" {
 		return kubeconfigPath
@@ -130,10 +116,8 @@ func (t *kubeTransport) Do(ctx context.Context, method, path string, body []byte
 	default:
 		return 0, nil, fmt.Errorf("unsupported method %q over kube proxy", method)
 	}
-	// Split path and query: AbsPath runs path.Join over its arguments,
-	// which would mangle an embedded query string. Query values are
-	// percent-decoded before Param() re-encodes them, so the wire gets
-	// exactly one level of encoding.
+	// AbsPath runs path.Join over its arguments and would mangle an embedded query string;
+	// values are percent-decoded before Param() re-encodes them (exactly one encoding level).
 	base, rawQuery, _ := strings.Cut(path, "?")
 	req = req.AbsPath(t.basePath + base)
 	if rawQuery != "" {
@@ -153,21 +137,15 @@ func (t *kubeTransport) Do(ctx context.Context, method, path string, body []byte
 		}
 	}
 	if bearerToken != "" {
-		// The API server owns the Authorization header for its own
-		// authentication and strips it before proxying, so the bouine
-		// bearer token travels in X-Forwarded-Authorization; the daemon
-		// accepts it only from peers in admin.proxy_peer_cidrs.
+		// The API server strips Authorization before proxying, so the bouine token travels in
+		// X-Forwarded-Authorization (accepted only from admin.proxy_peer_cidrs peers).
 		req.SetHeader("X-Forwarded-Authorization", "Bearer "+bearerToken)
 	}
 	res := req.Do(ctx)
 	raw, err := res.Raw()
 	if err != nil {
-		// res.Error() enriches the failure by decoding the API
-		// server's JSON Status body (the RBAC sentence, the Service
-		// name); Raw()'s error alone is the generic per-code message
-		// ("unknown", "the server could not find the requested
-		// resource"). The wrap uses the base path: the query string is
-		// an SDK detail (?node=1), not something the operator typed.
+		// res.Error() decodes the API server's JSON Status body (the RBAC sentence, the Service
+		// name); Raw()'s error alone is the generic per-code message. Wrap with the base path.
 		if result := res.Error(); result != nil {
 			return 0, nil, fmt.Errorf("kube proxy %s %s: %w", method, base, result)
 		}

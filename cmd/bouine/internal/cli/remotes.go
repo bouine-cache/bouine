@@ -14,8 +14,7 @@ import (
 	"github.com/bouine-cache/bouine/pkg/bouineapi"
 )
 
-// Flag and environment names for the remotes file and remote
-// selection (issue #953, ADR-0076).
+// Flag and environment names for the remotes file and remote selection (issue #953, ADR-0076).
 const (
 	flagRemotesFile = "remotes-file"
 	flagConfigFile  = "config-file"
@@ -26,17 +25,15 @@ const (
 	envConfigFile  = "BOUINE_CONFIG_FILE"  //nolint:gosec // env var name, not a credential value
 )
 
-// RemotesFile is the parsed remotes file: the current-remote pin and
-// the named remotes.
+// RemotesFile is the parsed remotes file: the current-remote pin and the named remotes.
 type RemotesFile struct {
 	path          string
 	CurrentRemote string        `yaml:"current-remote"`
 	Remotes       []RemoteEntry `yaml:"remotes"`
 }
 
-// RemoteEntry is one named remote in the remotes file: a server
-// address, a credential source (token env or file), optional
-// kubeconfig pins for kube:// servers, and selection labels.
+// RemoteEntry is one named remote: a server address, a credential source (token env or
+// file), optional kubeconfig pins for kube:// servers, and selection labels.
 type RemoteEntry struct {
 	Labels        map[string]string `yaml:"labels"`
 	Name          string            `yaml:"name"`
@@ -48,11 +45,8 @@ type RemoteEntry struct {
 	AllowInsecure bool              `yaml:"allow-insecure"`
 }
 
-// ConfigFilePath resolves --config-file > $BOUINE_CONFIG_FILE >
-// $XDG_CONFIG_HOME/bouine/config.yaml (~/.config/bouine/config.yaml).
-// For backward compatibility, if config.yaml does not exist but the old
-// remotes.yaml does, the old path is used instead. --remotes-file and
-// $BOUINE_REMOTES_FILE are honored as aliases.
+// ConfigFilePath resolves the config file path (--config-file > env > XDG default, legacy
+// remotes.yaml fallback); --remotes-file/$BOUINE_REMOTES_FILE are honored as aliases.
 func ConfigFilePath(cmd *cobra.Command) string {
 	if f := FlagOrEnv(cmd, flagRemotesFile, envRemotesFile, ""); f != "" {
 		return f
@@ -80,14 +74,12 @@ func ConfigFilePath(cmd *cobra.Command) string {
 	return cfg
 }
 
-// RemotesFilePath resolves to the main config file (config.yaml, falling
-// back to the legacy remotes.yaml).
+// RemotesFilePath resolves to the main config file (config.yaml, legacy remotes.yaml fallback).
 func RemotesFilePath(cmd *cobra.Command) string {
 	return ConfigFilePath(cmd)
 }
 
-// LoadRemotesFile reads and validates the remotes file. A missing or
-// empty file is not an error; it yields an empty file.
+// LoadRemotesFile reads and validates the remotes file; missing or empty yields an empty file.
 func LoadRemotesFile(path string) (*RemotesFile, error) {
 	rf := &RemotesFile{path: path}
 	if path == "" {
@@ -112,9 +104,8 @@ func LoadRemotesFile(path string) (*RemotesFile, error) {
 	return rf, nil
 }
 
-// ValidateRemotes enforces the remotes-file invariants. It runs on load
-// and again before any atomic write so a corrupted file is never
-// persisted (issue #967).
+// ValidateRemotes enforces the remotes-file invariants, on load and again before any atomic
+// write, so a corrupted file is never persisted (issue #967).
 func ValidateRemotes(rf *RemotesFile, path string) error {
 	seen := map[string]bool{}
 	for _, r := range rf.Remotes {
@@ -141,8 +132,7 @@ func ValidateRemotes(rf *RemotesFile, path string) error {
 	return nil
 }
 
-// resolveToken returns the credential for a remote entry. A token-file
-// must be mode 0600. A literal token in the file is unsupported.
+// resolveToken returns the entry's credential; a token file must be mode 0600.
 func (r RemoteEntry) resolveToken() (string, error) {
 	switch {
 	case r.TokenEnv != "":
@@ -181,16 +171,8 @@ func (r RemoteEntry) ToRemote() (bouineapi.Remote, error) {
 	return bouineapi.Remote{Name: r.Name, Server: r.Server, Token: token, Labels: r.Labels, Context: r.Context, Kubeconfig: r.Kubeconfig}, nil
 }
 
-// ResolveRemotes applies the resolution matrix from issue #953:
-// --server/$BOUINE_SERVER, --remote and --selector: --server may combine
-// with --remote/--selector as an additional ad-hoc target (fan-out over
-// both); --remote and --selector remain mutually exclusive. Without any
-// of them the file's current-remote is used, falling back to the default
-// server.
-// remotesFileFallback decides what a failed remotes-file load means: a
-// malformed file must not be silently ignored when the user explicitly
-// asked for a named remote or selector from it, but --server alone
-// stays ad-hoc and keeps working.
+// remotesFileFallback decides what a failed remotes-file load means: never silently
+// ignored when a named remote or selector was asked for; --server alone stays ad-hoc (issue #953).
 func remotesFileFallback(out []bouineapi.Remote, err error, serverSet bool, remoteFlag, selector string) ([]bouineapi.Remote, error) {
 	if serverSet && remoteFlag == "" && selector == "" {
 		return out, nil
@@ -198,9 +180,8 @@ func remotesFileFallback(out []bouineapi.Remote, err error, serverSet bool, remo
 	return nil, err
 }
 
-// ResolveRemotes resolves the remotes a command targets: the
-// --remote/--selector selection, the ad-hoc --server remote, the
-// file's current-remote, or the built-in default.
+// ResolveRemotes resolves the targeted remotes: --remote/--selector selection, the ad-hoc
+// --server remote, the file's current-remote, or the built-in default (issue #953).
 func ResolveRemotes(cmd *cobra.Command) ([]bouineapi.Remote, error) {
 	serverSet := LookupFlag(cmd, FlagServer) != nil && LookupFlag(cmd, FlagServer).Changed || os.Getenv(EnvServer) != ""
 	remoteFlag := FlagOrEnv(cmd, FlagRemote, "", "")
@@ -238,8 +219,7 @@ func ResolveRemotes(cmd *cobra.Command) ([]bouineapi.Remote, error) {
 		return append(out, r...), nil
 	}
 	if len(out) > 0 {
-		// --server alone stays ad-hoc (backwards compatible); it fans
-		// out only together with an explicit --remote/--selector above.
+		// --server alone stays ad-hoc; it fans out only with an explicit --remote/--selector.
 		return out, nil
 	}
 	if rf.CurrentRemote != "" {
@@ -284,8 +264,7 @@ func findRemoteEntry(name string, rf *RemotesFile) *RemoteEntry {
 	return nil
 }
 
-// mustRemote converts an entry, returning a zero Remote on error; the
-// caller surfaces the error via warnDuplicateTokens or the fan-out.
+// mustRemote converts an entry, returning a zero Remote on error; the caller surfaces it.
 func mustRemote(e RemoteEntry) bouineapi.Remote {
 	r, err := e.ToRemote()
 	if err != nil {
@@ -294,8 +273,7 @@ func mustRemote(e RemoteEntry) bouineapi.Remote {
 	return r
 }
 
-// isLoopbackHost reports whether host is a loopback literal (127.0.0.0/8
-// or ::1). DNS names are intentionally out of scope for v1.
+// isLoopbackHost reports whether host is a loopback literal (127.0.0.0/8 or ::1).
 func isLoopbackHost(host string) bool {
 	if host == "::1" {
 		return true
@@ -304,8 +282,7 @@ func isLoopbackHost(host string) bool {
 	return ip != nil && ip.IsLoopback()
 }
 
-// checkWriteTransport refuses plaintext write calls to non-loopback
-// remotes unless the remote opts in with allow-insecure.
+// checkWriteTransport refuses plaintext writes to non-loopback remotes unless allow-insecure.
 func checkWriteTransport(server string, allowInsecure bool) error {
 	scheme, rest, ok := strings.Cut(server, "://")
 	if !ok {
@@ -324,8 +301,7 @@ func checkWriteTransport(server string, allowInsecure bool) error {
 	return fmt.Errorf("refusing plaintext write to non-loopback remote %q: use https:// or a kube:// remote, or set allow-insecure: true on the remote", server)
 }
 
-// warnDuplicateTokens warns when several remotes resolve to the same
-// token value: one leaked credential would then fan out fleet-wide.
+// warnDuplicateTokens warns when several remotes share a token: one leak would fan out fleet-wide.
 func warnDuplicateTokens(cmd *cobra.Command, remotes []bouineapi.Remote) {
 	byToken := map[string][]string{}
 	for _, r := range remotes {
@@ -379,8 +355,7 @@ func Mapping(node *yaml.Node) *yaml.Node {
 	return nil
 }
 
-// SetMappingValue sets key to value in a mapping node, preserving
-// order and comments by editing in place.
+// SetMappingValue sets key to value in a mapping node, preserving order and comments.
 func SetMappingValue(m *yaml.Node, key, value string) {
 	for i := 0; i+1 < len(m.Content); i += 2 {
 		if m.Content[i].Value == key {

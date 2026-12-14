@@ -1,6 +1,5 @@
-// Package view holds the rendering primitives shared by the status
-// and explain commands: the TUI palette, the terminal probe, and
-// human-readable byte formatting.
+// Package view holds the rendering primitives shared by the status and explain commands:
+// the TUI palette, the terminal probe, and human-readable byte formatting.
 package view
 
 import (
@@ -10,14 +9,12 @@ import (
 	"golang.org/x/term"
 )
 
-// IsTTY is the terminal probe; a var so tests can route the
-// non-TTY paths without a pty.
+// IsTTY is the terminal probe; a var so tests route the non-TTY paths without a pty.
 var IsTTY = func(fd uintptr) bool {
 	return term.IsTerminal(int(fd))
 }
 
-// Palette holds the semantic styles. Colors degrade automatically
-// with the renderer's profile (NO_COLOR, TERM=dumb, pipes).
+// Palette holds the semantic styles; colors degrade with the profile (NO_COLOR, TERM=dumb).
 type Palette struct {
 	Title    lipgloss.Style
 	Dim      lipgloss.Style

@@ -7,9 +7,7 @@ import (
 	"github.com/spf13/pflag"
 )
 
-// Semantic exit codes (issue #967). Beyond the classic 0/1, init and
-// other scriptable commands use distinct codes so agents can branch
-// without parsing stderr.
+// Semantic exit codes (issue #967) so agents can branch without parsing stderr.
 const (
 	ExitOK        = 0   // success
 	ExitError     = 1   // generic failure
@@ -37,9 +35,8 @@ func ExitWith(code int, err error) error {
 	return &exitError{err: err, code: code}
 }
 
-// ExitCode maps an error returned by Command.Execute to a process exit
-// code. Typed pflag parse errors and unknown commands are usage errors
-// (64); exitError values carry their own code; everything else is 1.
+// ExitCode maps an Execute error to a process exit code: pflag parse errors and unknown
+// commands are usage errors (64); exitError carries its own; everything else is 1.
 func ExitCode(err error) int {
 	if err == nil {
 		return ExitOK

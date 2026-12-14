@@ -11,6 +11,43 @@ the curated, human-readable summary.
 
 ## [Unreleased]
 
+## [0.7.6] - 2026-12-14
+
+### Changed
+
+- Go toolchain bumped from 1.27.4 to 1.27.5 (`go.mod`, `GO_VERSION` in the
+  ci/nightly/release workflows, `GO_VERSION_STAMP` in the prek hook config).
+  1.27.5 carries security fixes to `encoding/json`, `encoding/json/v2`,
+  `mime`, `mime/multipart`, and `net/http`, plus bug fixes to the runtime,
+  `crypto/tls`, `encoding/json`, `net`, `net/http`, and `time`. The
+  container build image is bumped separately by Dependabot.
+
+### Fixed
+
+- A background refresh, a background revalidation, or a synchronous
+  revalidation no longer takes a foreground origin-fetch slot when one
+  happens to be free. The old acquisition bypassed the fetch semaphore
+  when it was full, so it bounded nothing — but when a slot was free it
+  could be the last one, making a concurrent cache miss park for
+  fetch_wait_timeout and then shed with 503 while the taking fetch never
+  needed the slot. Background fetches remain bounded by their own pools
+  (the revalidation, refresh, and rewarm semaphores), and the fetch
+  budget's documentation now states which fetch classes hold slots.
+- Write-to-owner now delivers objects larger than 1 MiB to the key's
+  owner. The peer-put RPC rides the admin server, whose request-body cap
+  for admin endpoints (`admin.max_body_bytes`, default 1 MiB) silently
+  413'd every peer put above that — a non-owner that fetched a large
+  object from origin never delivered it, the owner re-fetched from origin
+  on every request, and nothing fired to reveal it. The peer-put path is
+  now exempt from the admin body cap and bounded instead by the cluster
+  wire limit (64 MiB, the same ceiling the fetch side decodes under), and
+  a node asked to put an object too large for the wire skips the RPC
+  before sending, counts `bouine_peer_put_oversize_total`, and warns in
+  the logs with the object's size and the ceiling — the skip is
+  deterministic, unlike transient put errors, which stay at debug level.
+  Other admin endpoints keep the 1 MiB cap, and the single-event
+  invalidation handlers keep their own limits.
+
 ## [0.7.5] - 2026-12-05
 
 ### Fixed
@@ -4379,7 +4416,8 @@ First public release. A horizontally-scalable, observability-first HTTP/1.1
 - Data-plane authentication and per-route rate limiting.
 - AI traffic-analysis insights.
 
-[Unreleased]: https://github.com/bouine-cache/bouine/compare/v0.7.5...HEAD
+[Unreleased]: https://github.com/bouine-cache/bouine/compare/v0.7.6...HEAD
+[0.7.6]: https://github.com/bouine-cache/bouine/releases/tag/v0.7.6
 [0.7.5]: https://github.com/bouine-cache/bouine/releases/tag/v0.7.5
 [0.7.4]: https://github.com/bouine-cache/bouine/releases/tag/v0.7.4
 [0.7.3]: https://github.com/bouine-cache/bouine/releases/tag/v0.7.3

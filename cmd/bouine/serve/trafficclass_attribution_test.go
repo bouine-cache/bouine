@@ -13,7 +13,6 @@ import (
 	"github.com/valyala/fasthttp"
 
 	"github.com/bouine-cache/bouine/internal/config"
-	"github.com/bouine-cache/bouine/internal/observability"
 	"github.com/bouine-cache/bouine/internal/runtime/shutdown"
 	"github.com/bouine-cache/bouine/internal/runtime/supervised"
 	"github.com/bouine-cache/bouine/internal/server"
@@ -102,24 +101,20 @@ func TestTrafficClassAttribution_E2E(t *testing.T) {
 	})
 	defer originSrv.Close()
 
-	e := &engine{
-		cfg: &config.Config{
-			Listen:  config.Listen{HTTP: "127.0.0.1:0"},
-			Storage: config.Storage{HotMaxBytes: 64 << 20},
-			UpstreamPools: []config.UpstreamPool{
-				{Name: "review-service", Targets: []string{originSrv.Addr}},
-			},
-			Routes: []config.Route{
-				{Name: "api", Pool: "review-service", Cache: config.RouteCache{TTLDefault: 60 * time.Second}},
-			},
-			Metrics: config.MetricsConfig{TrafficClasses: []config.TrafficClass{
-				{Name: "csr", Hosts: []string{"www.example.com"}},
-				{Name: "ssr", Hosts: []string{"*.example.com"}},
-			}},
+	e := newEngineForTest(&config.Config{
+		Listen:  config.Listen{HTTP: "127.0.0.1:0"},
+		Storage: config.Storage{HotMaxBytes: 64 << 20},
+		UpstreamPools: []config.UpstreamPool{
+			{Name: "review-service", Targets: []string{originSrv.Addr}},
 		},
-		logger:  newTestLogger(),
-		metrics: observability.NewMetrics(),
-	}
+		Routes: []config.Route{
+			{Name: "api", Pool: "review-service", Cache: config.RouteCache{TTLDefault: 60 * time.Second}},
+		},
+		Metrics: config.MetricsConfig{TrafficClasses: []config.TrafficClass{
+			{Name: "csr", Hosts: []string{"www.example.com"}},
+			{Name: "ssr", Hosts: []string{"*.example.com"}},
+		}},
+	})
 	// The classifier's contract requires validated config; validate
 	// before building the engine, mirroring the production boot order.
 	require.NoError(t, e.cfg.Validate())
@@ -209,7 +204,7 @@ func TestTrafficClass_ClassifierSubSetOfPreResolve(t *testing.T) {
 	}
 	require.NoError(t, cfg.Validate())
 
-	e := &engine{cfg: cfg, logger: newTestLogger(), metrics: observability.NewMetrics()}
+	e := newEngineForTest(cfg)
 	seq := shutdown.NewSequencer(newTestLogger())
 	rs, _, err := e.initSubsystems(context.Background(), seq)
 	require.NoError(t, err)

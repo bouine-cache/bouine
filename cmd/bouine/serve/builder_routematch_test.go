@@ -10,8 +10,6 @@ import (
 
 	"github.com/bouine-cache/bouine/internal/config"
 	"github.com/bouine-cache/bouine/internal/observability"
-	"github.com/bouine-cache/bouine/internal/origin"
-	"github.com/bouine-cache/bouine/internal/testutil/fasthttptest"
 	"github.com/bouine-cache/bouine/pkg/header"
 )
 
@@ -20,35 +18,10 @@ import (
 // resolve, so every route registers.
 func buildTestRouter(t *testing.T, log observability.Logger, routes ...config.Route) *runState {
 	t.Helper()
-	originSrv := fasthttptest.NewServer(t, func(ctx *fasthttp.RequestCtx) {
+	_, rs := routedFixture(t, func(ctx *fasthttp.RequestCtx) {
 		ctx.Response.Header.Set("Cache-Control", "max-age=60")
 		ctx.SetStatusCode(fasthttp.StatusOK)
-	})
-	t.Cleanup(originSrv.Close)
-
-	e := &engine{
-		cfg: &config.Config{
-			UpstreamPools: []config.UpstreamPool{
-				{Name: "app", Targets: []string{originSrv.Addr}},
-			},
-			Routes: routes,
-		},
-		logger:  log,
-		metrics: observability.NewMetrics(),
-	}
-	store, err := e.buildStore(nil, nil, nil)
-	require.NoError(t, err)
-	m := origin.RegisterMetrics(e.metrics.Registry)
-	pools, err := e.buildPools(m)
-	require.NoError(t, err)
-	rs := &runState{
-		store:     store,
-		pools:     pools,
-		dpMetrics: observability.NewDataPlaneMetrics(e.metrics.Registry),
-	}
-	router := e.buildRouter(rs)
-	require.NotNil(t, router)
-	rs.router = router
+	}, routedLogger(log), routedRoutes(routes...))
 	return rs
 }
 

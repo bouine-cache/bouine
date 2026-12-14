@@ -103,13 +103,8 @@ func TestStatusFn_StandaloneSkipsCacheCluster(t *testing.T) {
 	rs.seq = shutdown.NewSequencer(observability.NoopLogger{})
 	// No peers beyond self: the aggregator collects only the self
 	// summary.
-	_, dash := dashboard.New(dashboard.Config{
-		Rings:    rs.rings,
-		PeersFn:  func() []api.PeerInfo { return []api.PeerInfo{{Name: "test-node", AdminAddr: "self:9000"}} },
-		SelfAddr: "self:9000",
-		Logger:   observability.NoopLogger{},
-		StoreFn:  rs.store.Stats,
-		Version:  "test",
+	dash := dashFixture(rs, func() []api.PeerInfo {
+		return []api.PeerInfo{{Name: "test-node", AdminAddr: "self:9000"}}
 	})
 
 	report := e.statusFn(rs, dash)(context.Background(), false)

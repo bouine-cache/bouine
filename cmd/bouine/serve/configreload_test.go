@@ -112,7 +112,7 @@ func TestReloadFn_DisabledByDefault(t *testing.T) {
 func TestReloadFn_AppliesKnobsAndReportsColdFields(t *testing.T) {
 	t.Parallel()
 	e, rs, dir := reloadFixture(t, reloadBootYAML)
-	writeReloadFile(t, dir, `listen:
+	const changedYAML = `listen:
   http: 127.0.0.1:18081
 cluster:
   ban_ttl: 90m
@@ -122,20 +122,11 @@ upstream_pools:
     targets: ["127.0.0.1:19999"]
 experimental:
   config_reload: true
-`)
+`
+	writeReloadFile(t, dir, changedYAML)
 
 	bootPath := filepath.Join(dir, "boot.yaml")
-	require.NoError(t, os.WriteFile(bootPath, []byte(`listen:
-  http: 127.0.0.1:18081
-cluster:
-  ban_ttl: 90m
-url_ring_sample_rate: 100
-upstream_pools:
-  - name: api
-    targets: ["127.0.0.1:19999"]
-experimental:
-  config_reload: true
-`), 0o600))
+	require.NoError(t, os.WriteFile(bootPath, []byte(changedYAML), 0o600))
 
 	res, err := e.reloadFn(rs, testReloadCounter())(t.Context(), admin.ConfigReloadRequest{})
 	require.NoError(t, err)
@@ -168,10 +159,11 @@ experimental:
 func TestReloadFn_ParseFailureLeavesEverythingUntouched(t *testing.T) {
 	t.Parallel()
 	e, rs, dir := reloadFixture(t, reloadBootYAML)
-	writeReloadFile(t, dir, "listen:\n  http: 127.0.0.1:18081\ncluster:\n  ban_ttl: 90m\nnot_a_key: 1\n")
+	const badYAML = "listen:\n  http: 127.0.0.1:18081\ncluster:\n  ban_ttl: 90m\nnot_a_key: 1\n"
+	writeReloadFile(t, dir, badYAML)
 
 	bootPath := filepath.Join(dir, "boot.yaml")
-	require.NoError(t, os.WriteFile(bootPath, []byte("listen:\n  http: 127.0.0.1:18081\ncluster:\n  ban_ttl: 90m\nnot_a_key: 1\n"), 0o600))
+	require.NoError(t, os.WriteFile(bootPath, []byte(badYAML), 0o600))
 
 	_, err := e.reloadFn(rs, testReloadCounter())(t.Context(), admin.ConfigReloadRequest{})
 	require.Error(t, err)
@@ -208,7 +200,7 @@ func TestReloadFn_RevertsRuntimeDrift(t *testing.T) {
 func TestReloadFn_EjectForReaperlessPoolNeedsRestart(t *testing.T) {
 	t.Parallel()
 	e, rs, dir := reloadFixture(t, reloadBootYAML)
-	writeReloadFile(t, dir, `listen:
+	const ejectYAML = `listen:
   http: 127.0.0.1:18080
 cluster:
   ban_ttl: 90m
@@ -220,22 +212,11 @@ upstream_pools:
         eject_for: 5m
 experimental:
   config_reload: true
-`)
+`
+	writeReloadFile(t, dir, ejectYAML)
 
 	bootPath := filepath.Join(dir, "boot.yaml")
-	require.NoError(t, os.WriteFile(bootPath, []byte(`listen:
-  http: 127.0.0.1:18080
-cluster:
-  ban_ttl: 90m
-upstream_pools:
-  - name: api
-    targets: ["127.0.0.1:19999"]
-    health:
-      passive:
-        eject_for: 5m
-experimental:
-  config_reload: true
-`), 0o600))
+	require.NoError(t, os.WriteFile(bootPath, []byte(ejectYAML), 0o600))
 
 	res, err := e.reloadFn(rs, testReloadCounter())(t.Context(), admin.ConfigReloadRequest{})
 	require.NoError(t, err)
@@ -267,24 +248,18 @@ experimental:
   config_reload: true
 `
 	e, rs, dir := reloadFixture(t, boot)
-	writeReloadFile(t, dir, `listen:
+	const onePoolYAML = `listen:
   http: 127.0.0.1:18080
 upstream_pools:
   - name: api
     targets: ["127.0.0.1:19999"]
 experimental:
   config_reload: true
-`)
+`
+	writeReloadFile(t, dir, onePoolYAML)
 
 	bootPath := filepath.Join(dir, "boot.yaml")
-	require.NoError(t, os.WriteFile(bootPath, []byte(`listen:
-  http: 127.0.0.1:18080
-upstream_pools:
-  - name: api
-    targets: ["127.0.0.1:19999"]
-experimental:
-  config_reload: true
-`), 0o600))
+	require.NoError(t, os.WriteFile(bootPath, []byte(onePoolYAML), 0o600))
 
 	res, err := e.reloadFn(rs, testReloadCounter())(t.Context(), admin.ConfigReloadRequest{})
 	require.NoError(t, err)

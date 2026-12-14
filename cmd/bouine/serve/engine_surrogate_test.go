@@ -6,23 +6,15 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
-	"github.com/valyala/fasthttp"
 
 	"github.com/bouine-cache/bouine/internal/cache"
-	"github.com/bouine-cache/bouine/internal/storage"
 	"github.com/bouine-cache/bouine/internal/testutil/testkey"
 	"github.com/bouine-cache/bouine/pkg/api"
 )
 
 func TestSoftPurgeSurrogate_CountsOnlyOwnedKeys(t *testing.T) {
 	t.Parallel()
-	store := storage.NewHotStore(storage.HotConfig{MaxBytes: 1 << 30, NumShards: 16})
-	defer store.Close(context.Background())
-	handler := cache.NewHandler(cache.HandlerConfig{
-		Upstream: func(ctx *fasthttp.RequestCtx) {},
-		Store:    store,
-		Logger:   newTestLogger(),
-	})
+	store, handler := cacheBodyFixture(t)
 	rs := &runState{store: store, handlers: []*cache.Handler{handler}}
 	ctx := context.Background()
 
@@ -64,13 +56,7 @@ func TestSoftPurgeSurrogate_CountsOnlyOwnedKeys(t *testing.T) {
 
 func TestSoftPurgeSurrogate_CountExcludesEvictedBetweenScanAndPurge(t *testing.T) {
 	t.Parallel()
-	store := storage.NewHotStore(storage.HotConfig{MaxBytes: 1 << 30, NumShards: 16})
-	defer store.Close(context.Background())
-	handler := cache.NewHandler(cache.HandlerConfig{
-		Upstream: func(ctx *fasthttp.RequestCtx) {},
-		Store:    store,
-		Logger:   newTestLogger(),
-	})
+	store, handler := cacheBodyFixture(t)
 	rs := &runState{store: store, handlers: []*cache.Handler{handler}}
 	ctx := context.Background()
 

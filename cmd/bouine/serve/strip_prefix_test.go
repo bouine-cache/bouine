@@ -8,72 +8,42 @@ import (
 	"github.com/valyala/fasthttp"
 )
 
-func TestStripPrefixFastHTTP_Strips(t *testing.T) {
+// TestStripPrefixFastHTTP pins the prefix-strip wrapper over one
+// table: the stripped path reaches the origin, a trailing-slash prefix
+// keeps the leading slash, non-matching paths pass through untouched,
+// and the query string survives both the strip and the
+// exact-prefix-becomes-root cases.
+func TestStripPrefixFastHTTP(t *testing.T) {
 	t.Parallel()
-	var gotPath string
-	origin := func(ctx *fasthttp.RequestCtx) {
-		gotPath = string(ctx.Path())
+	cases := []struct {
+		name    string
+		prefix  string
+		uri     string
+		want    string
+		fullURI bool // assert the full RequestURI (path+query); else the bare path
+	}{
+		{name: "Strips", prefix: "/api/v1", uri: "/api/v1/users/123", want: "/users/123"},
+		{name: "PreservesLeadingSlash", prefix: "/api/v1/", uri: "/api/v1/", want: "/"},
+		{name: "NoMatchPassthrough", prefix: "/api/v1", uri: "/other/path", want: "/other/path"},
+		{name: "PreservesQuery", prefix: "/api/v1", uri: "/api/v1/users?q=1", want: "/users?q=1", fullURI: true},
+		{name: "ExactPrefixBecomesRoot", prefix: "/api/v1", uri: "/api/v1?q=1", want: "/?q=1", fullURI: true},
 	}
-	h := stripPrefixFastHTTP("/api/v1", origin)
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var got string
+			h := stripPrefixFastHTTP(tc.prefix, func(ctx *fasthttp.RequestCtx) {
+				if tc.fullURI {
+					got = string(ctx.RequestURI())
+				} else {
+					got = string(ctx.Path())
+				}
+			})
 
-	ctx := &fasthttp.RequestCtx{}
-	ctx.Request.SetRequestURI("/api/v1/users/123")
-	h(ctx)
-	assert.Equal(t, "/users/123", gotPath)
-}
-
-func TestStripPrefixFastHTTP_PreservesLeadingSlash(t *testing.T) {
-	t.Parallel()
-	var gotPath string
-	origin := func(ctx *fasthttp.RequestCtx) {
-		gotPath = string(ctx.Path())
+			ctx := &fasthttp.RequestCtx{}
+			ctx.Request.SetRequestURI(tc.uri)
+			h(ctx)
+			assert.Equal(t, tc.want, got)
+		})
 	}
-	h := stripPrefixFastHTTP("/api/v1/", origin)
-
-	ctx := &fasthttp.RequestCtx{}
-	ctx.Request.SetRequestURI("/api/v1/")
-	h(ctx)
-	assert.Equal(t, "/", gotPath)
-}
-
-func TestStripPrefixFastHTTP_NoMatchPassthrough(t *testing.T) {
-	t.Parallel()
-	var gotPath string
-	origin := func(ctx *fasthttp.RequestCtx) {
-		gotPath = string(ctx.Path())
-	}
-	h := stripPrefixFastHTTP("/api/v1", origin)
-
-	ctx := &fasthttp.RequestCtx{}
-	ctx.Request.SetRequestURI("/other/path")
-	h(ctx)
-	assert.Equal(t, "/other/path", gotPath)
-}
-
-func TestStripPrefixFastHTTP_PreservesQuery(t *testing.T) {
-	t.Parallel()
-	var gotURI string
-	origin := func(ctx *fasthttp.RequestCtx) {
-		gotURI = string(ctx.RequestURI())
-	}
-	h := stripPrefixFastHTTP("/api/v1", origin)
-
-	ctx := &fasthttp.RequestCtx{}
-	ctx.Request.SetRequestURI("/api/v1/users?q=1")
-	h(ctx)
-	assert.Equal(t, "/users?q=1", gotURI)
-}
-
-func TestStripPrefixFastHTTP_ExactPrefixBecomesRoot(t *testing.T) {
-	t.Parallel()
-	var gotURI string
-	origin := func(ctx *fasthttp.RequestCtx) {
-		gotURI = string(ctx.RequestURI())
-	}
-	h := stripPrefixFastHTTP("/api/v1", origin)
-
-	ctx := &fasthttp.RequestCtx{}
-	ctx.Request.SetRequestURI("/api/v1?q=1")
-	h(ctx)
-	assert.Equal(t, "/?q=1", gotURI)
 }

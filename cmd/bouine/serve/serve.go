@@ -1,4 +1,7 @@
-package cmd
+// Package serve implements the bouine daemon: the serve command plus
+// the engine that builds the data plane, storage, cluster, admin, and
+// dashboard subsystems, and drives their startup and shutdown.
+package serve
 
 import (
 	"fmt"
@@ -12,7 +15,9 @@ import (
 	"github.com/bouine-cache/bouine/internal/observability"
 )
 
-func newServeCmd() *cobra.Command {
+// New returns the serve command, which boots the bouine daemon from
+// a config file (or built-in defaults) and blocks until SIGINT/SIGTERM.
+func New() *cobra.Command {
 	var (
 		configPath string
 		logLevel   string

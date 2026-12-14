@@ -4,6 +4,7 @@ package cmd
 import (
 	"github.com/spf13/cobra"
 
+	"github.com/bouine-cache/bouine/cmd/bouine/serve"
 	"github.com/bouine-cache/bouine/internal/buildinfo"
 )
 
@@ -33,7 +34,7 @@ func Root() *cobra.Command {
 	addGlobalFlags(root)
 
 	root.AddCommand(newVersionCmd())
-	root.AddCommand(newServeCmd())
+	root.AddCommand(serve.New())
 	root.AddCommand(newClusterCmd())
 	root.AddCommand(newStatusCmd())
 	root.AddCommand(newExplainCmd())

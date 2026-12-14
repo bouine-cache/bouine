@@ -11,20 +11,15 @@ import (
 	"github.com/valyala/fasthttp"
 )
 
-// invalidationOps provides shared purge/ban/refresh closures used by
-// both the admin API and the dashboard, eliminating duplication.
+// invalidationOps holds the shared purge/ban/refresh closures used by admin and dashboard.
 type invalidationOps struct {
 	PurgeFn   func(ctx context.Context, url string) error
 	BanFn     func(ctx context.Context, hostRegex, pathRegex string) (int, error)
 	RefreshFn func(ctx context.Context, url string) error
 }
 
-// wireGossipInvalidator registers the purge/ban/refresh callbacks that
-// apply gossip-received invalidations to rs. Called AFTER buildDataPlane
-// completes: the callbacks iterate rs.handlers, which buildRouter is
-// still appending during initSubsystems, and registering earlier lets a
-// frame arriving in that window race the append. Before Join a node
-// receives no peer frames, so registering here drops nothing.
+// wireGossipInvalidator registers gossip invalidation callbacks; called after
+// buildDataPlane so rs.handlers is complete (no peer frames arrive pre-Join).
 func (rs *runState) wireGossipInvalidator() {
 	if rs.clusterNode == nil {
 		return
@@ -48,9 +43,7 @@ func (rs *runState) wireGossipInvalidator() {
 	})
 }
 
-// adminPurgeFn builds the admin purge closure: one local purge pass
-// plus the cluster broadcast. Split from swapAdminHandler to keep
-// that builder under the line budget.
+// adminPurgeFn builds the admin purge closure: local purge plus cluster broadcast.
 func (e *engine) adminPurgeFn(rs *runState, ctx context.Context) func(key api.Key) error {
 	return func(key api.Key) error {
 		if err := rs.purgeKey(ctx, key); err != nil {
@@ -63,9 +56,7 @@ func (e *engine) adminPurgeFn(rs *runState, ctx context.Context) func(key api.Ke
 	}
 }
 
-// adminBanFn builds the admin ban closure: local ban plus the cluster
-// broadcast. Split from swapAdminHandler to keep that builder under
-// the line budget, mirroring adminPurgeFn.
+// adminBanFn builds the admin ban closure: local ban plus cluster broadcast.
 func (e *engine) adminBanFn(rs *runState, ctx context.Context) func(expr api.BanExpr) (int, error) {
 	return func(expr api.BanExpr) (int, error) {
 		n, err := rs.store.Ban(ctx, expr)
@@ -79,9 +70,7 @@ func (e *engine) adminBanFn(rs *runState, ctx context.Context) func(expr api.Ban
 	}
 }
 
-// adminRefreshFn builds the admin refresh closure: local soft purge
-// plus the cluster broadcast. Split from swapAdminHandler to keep that
-// builder under the line budget, mirroring adminPurgeFn.
+// adminRefreshFn builds the admin refresh closure: local soft purge plus broadcast.
 func (e *engine) adminRefreshFn(rs *runState, ctx context.Context) func(key api.Key) error {
 	return func(key api.Key) error {
 		if _, err := rs.softPurgeKey(ctx, key); err != nil {
@@ -94,10 +83,7 @@ func (e *engine) adminRefreshFn(rs *runState, ctx context.Context) func(key api.
 	}
 }
 
-// adminRefreshSurrogateFn builds the admin surrogate refresh closure:
-// local soft purge plus the cluster broadcast. Split from
-// swapAdminHandler to keep that builder under the line budget,
-// mirroring adminPurgeFn.
+// adminRefreshSurrogateFn: admin surrogate refresh — local soft purge plus broadcast.
 func (e *engine) adminRefreshSurrogateFn(rs *runState, ctx context.Context) func(sk string) (int, error) {
 	return func(sk string) (int, error) {
 		n, err := rs.softPurgeSurrogate(ctx, sk)
@@ -111,13 +97,8 @@ func (e *engine) adminRefreshSurrogateFn(rs *runState, ctx context.Context) func
 	}
 }
 
-// purgeKey purges a key and its Vary variants from the shared store,
-// consulting EVERY cache handler: variant tracking is per-handler
-// (a variant filled under route k's handler is tracked there; peer-put
-// registrations land on handlers[0], ADR-0068), so stopping at the
-// first owner — the old behaviour — left variants stored, servable,
-// and unkillable (RFC 9111 §4.4). The primary delete is idempotent;
-// cluster broadcast is the caller's responsibility.
+// purgeKey purges key+variants across EVERY handler — variant tracking is per-handler
+// (ADR-0068; RFC 9111 §4.4); broadcast is the caller's job.
 func (rs *runState) purgeKey(ctx context.Context, key api.Key) error {
 	for _, h := range rs.handlers {
 		if _, err := h.Purge(ctx, key); err != nil {
@@ -127,19 +108,8 @@ func (rs *runState) purgeKey(ctx context.Context, key api.Key) error {
 	return nil
 }
 
-// dataPlanePurgeBroadcast builds the cache handler hook that fans a
-// data-plane invalidation (POST/PUT/DELETE, RFC 9111 §4.4) out to
-// cluster peers. Wired in every cluster mode: only the owner stores
-// the key in strong mode, and every node caches independently in
-// eventual mode, so a local-only purge fixes exactly one node either
-// way.
-//
-// The hook uses BroadcastPurgeAsync — enqueue-only: it fires inside a
-// proxied client request, where a synchronous flush would tax every
-// invalidating request with the cluster's slowest peer. The flush loop
-// delivers within broadcastBatchFlushInterval (10 ms, ADR-0044). The
-// admin API keeps the synchronous variant for its
-// purge-has-fanned-out contract. Nil when single-node.
+// dataPlanePurgeBroadcast fans data-plane invalidations (RFC 9111 §4.4) out to peers;
+// async-only so proxied requests never block (ADR-0044). Nil when single-node.
 func (rs *runState) dataPlanePurgeBroadcast() func(key api.Key) {
 	if rs.broadcaster == nil {
 		return nil
@@ -150,10 +120,7 @@ func (rs *runState) dataPlanePurgeBroadcast() func(key api.Key) {
 	}
 }
 
-// softPurgeKey marks the cached object stale across all handlers —
-// the refresh/soft-purge semantic: the object stays servable while
-// stale-while-revalidate refetches it in the background. Reports
-// whether any handler still held the key.
+// softPurgeKey stale-marks across all handlers (SWR refetches); reports whether any held the key.
 func (rs *runState) softPurgeKey(ctx context.Context, key api.Key) (bool, error) {
 	owned := false
 	for _, h := range rs.handlers {
@@ -166,18 +133,10 @@ func (rs *runState) softPurgeKey(ctx context.Context, key api.Key) (bool, error)
 	return owned, nil
 }
 
-// maxSurrogateRefreshKeys caps how many keys one surrogate refresh
-// resolves per call. The admin API returns count = min(matches, cap),
-// which is honest about being a lower bound when the cap binds; the
-// admin/peer layer still refreshes exactly the returned set. 100k keys
-// covers any realistic tag while bounding the per-call work and memory.
+// maxSurrogateRefreshKeys caps one surrogate refresh; count = min(matches, cap), a lower bound.
 const maxSurrogateRefreshKeys = 100 << 10
 
-// softPurgeSurrogate resolves a surrogate key against the local store
-// and soft-purges every matching key up to maxSurrogateRefreshKeys
-// (plus its Vary variants via SoftPurge). It returns how many distinct
-// primary keys were refreshed (the response count = refreshed, a lower
-// bound when the cap binds). Admin path only: never on the hit path.
+// softPurgeSurrogate soft-purges tag matches up to the cap; returns refreshed count (admin-only).
 func (rs *runState) softPurgeSurrogate(ctx context.Context, surrogateKey string) (int, error) {
 	keys := rs.store.KeysBySurrogate(ctx, surrogateKey, maxSurrogateRefreshKeys)
 	refreshed := 0
@@ -193,11 +152,7 @@ func (rs *runState) softPurgeSurrogate(ctx context.Context, surrogateKey string)
 	return refreshed, nil
 }
 
-// purgeKeysBatch purges every key locally, then fans the whole batch
-// out to peers in one broadcast (ADR-0044). It backs the admin
-// /v1/purge/batch endpoint: N keys cost one local pass and one POST
-// per peer instead of N of each. ok[i] reports which keys were purged
-// locally so the caller can skip Cloudflare propagation for failures.
+// purgeKeysBatch: local purge pass + one batched broadcast (ADR-0044); ok[i] marks local success.
 func (rs *runState) purgeKeysBatch(ctx context.Context, keys []api.Key) (purged, failed int, ok []bool) {
 	ok = make([]bool, len(keys))
 	for i, key := range keys {
@@ -214,9 +169,7 @@ func (rs *runState) purgeKeysBatch(ctx context.Context, keys []api.Key) (purged,
 	return purged, failed, ok
 }
 
-// buildInvalidationOps creates the shared purge/ban/refresh closures.
-// The broadcaster internally detaches from the engine's root context so
-// peer fan-out survives shutdown; local store operations use dCtx.
+// buildInvalidationOps builds the shared closures; broadcaster fan-out survives shutdown.
 func (e *engine) buildInvalidationOps(ctx context.Context, rs *runState) invalidationOps {
 	return invalidationOps{
 		PurgeFn: func(dCtx context.Context, urlStr string) error {
@@ -256,9 +209,7 @@ func (e *engine) buildInvalidationOps(ctx context.Context, rs *runState) invalid
 	}
 }
 
-// peerPurgeApply returns the peer purge applier: deduped via the
-// per-issuer seq tracker (ADR-0044) before reaching the store, so a
-// purge delivered by both HTTP fan-out and gossip applies once.
+// peerPurgeApply: the peer purge applier, deduped per-issuer (ADR-0044).
 func (e *engine) peerPurgeApply(rs *runState, ctx context.Context) fasthttp.RequestHandler {
 	return cluster.NewPeerPurgeHandler(func(evt api.PurgeEvent) error {
 		if rs.clusterNode.SeenFromPeer(evt.Issuer, evt.Seq) {
@@ -268,10 +219,7 @@ func (e *engine) peerPurgeApply(rs *runState, ctx context.Context) fasthttp.Requ
 	})
 }
 
-// purgeBatchFn builds the admin /v1/purge/batch applier: one local
-// purge pass plus one batched cluster broadcast (ADR-0044). Cloudflare
-// propagation stays per-URL for successfully purged entries; the CF
-// batcher coalesces them into ≤30-item API calls.
+// purgeBatchFn: /v1/purge/batch; one batched broadcast (ADR-0044), CF per-URL coalesced.
 func (e *engine) purgeBatchFn(rs *runState, ctx context.Context) func(urls []string) (int, int) {
 	return func(urls []string) (int, int) {
 		keys := make([]api.Key, len(urls))
@@ -299,9 +247,7 @@ func (e *engine) peerBanApply(rs *runState, ctx context.Context) fasthttp.Reques
 	})
 }
 
-// peerRefreshApply returns the peer refresh applier (deduped; see
-// peerPurgeApply). The batch endpoints share it: dedup makes batched
-// and unbatched deliveries interchangeable.
+// peerRefreshApply: the peer refresh applier (deduped; see peerPurgeApply).
 func (e *engine) peerRefreshApply(rs *runState, ctx context.Context) fasthttp.RequestHandler {
 	return cluster.NewPeerRefreshHandler(func(evt api.RefreshEvent) error {
 		if rs.clusterNode.SeenFromPeer(evt.Issuer, evt.Seq) {
@@ -312,8 +258,7 @@ func (e *engine) peerRefreshApply(rs *runState, ctx context.Context) fasthttp.Re
 	})
 }
 
-// peerPurgeBatchApply returns the peer batched-purge applier
-// (deduped; see peerPurgeApply).
+// peerPurgeBatchApply: the batched-purge applier (deduped; see peerPurgeApply).
 func (e *engine) peerPurgeBatchApply(rs *runState, ctx context.Context) fasthttp.RequestHandler {
 	return cluster.NewPeerPurgeBatchHandler(func(evt api.PurgeEvent) error {
 		if rs.clusterNode.SeenFromPeer(evt.Issuer, evt.Seq) {
@@ -323,8 +268,7 @@ func (e *engine) peerPurgeBatchApply(rs *runState, ctx context.Context) fasthttp
 	})
 }
 
-// peerRefreshBatchApply returns the peer batched-refresh applier
-// (deduped; see peerPurgeApply).
+// peerRefreshBatchApply: the batched-refresh applier (deduped; see peerPurgeApply).
 func (e *engine) peerRefreshBatchApply(rs *runState, ctx context.Context) fasthttp.RequestHandler {
 	return cluster.NewPeerRefreshBatchHandler(func(evt api.RefreshEvent) error {
 		if rs.clusterNode.SeenFromPeer(evt.Issuer, evt.Seq) {
@@ -335,9 +279,7 @@ func (e *engine) peerRefreshBatchApply(rs *runState, ctx context.Context) fastht
 	})
 }
 
-// peerRefreshSurrogateApply returns the peer surrogate-key refresh
-// applier (deduped; see peerPurgeApply). The peer resolves the tag
-// against its own store, so it refreshes only what it holds.
+// peerRefreshSurrogateApply: each peer resolves the tag on its own store, deduped.
 func (e *engine) peerRefreshSurrogateApply(rs *runState, ctx context.Context) fasthttp.RequestHandler {
 	return cluster.NewPeerRefreshSurrogateHandler(func(evt api.RefreshSurrogateEvent) error {
 		if rs.clusterNode.SeenFromPeer(evt.Issuer, evt.Seq) {
@@ -348,11 +290,8 @@ func (e *engine) peerRefreshSurrogateApply(rs *runState, ctx context.Context) fa
 	})
 }
 
-// peerHotSetApply returns the POST /v1/peer/config/hot applier for
-// knob sets fanned out by a peer's broadcaster: the shared registry's
-// validation, normalization, and audit, with the issuing node
-// attributed, never re-broadcast (no loop). Idempotent (last value
-// wins), hence no seq dedup.
+// peerHotSetApply applies a peer-fanned hot knob set: shared registry validation
+// + audit, issuer-attributed, never re-broadcast; idempotent, no seq dedup.
 func (e *engine) peerHotSetApply(rs *runState) fasthttp.RequestHandler {
 	return cluster.NewPeerHotSetHandler(func(evt api.HotSetEvent) error {
 		_, err := e.hotApplyLocal(func() []hotKnob { return e.hotKnobList(rs) }, rs.hotSets,

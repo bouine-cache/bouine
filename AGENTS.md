@@ -165,8 +165,11 @@ internal/observability, internal/config.
 - **No reflection on the hot path.** Pre-compute keyed accessors.
 - **Generics**: allowed when they shrink code without hurting readability.
   Forbidden in the hit path if they cause shape-driven allocation.
-- **Comments**: explain *why*. The code says *what*. Cite RFC clauses by
-  number when behavior is spec-driven.
+- **Comments**: one line per symbol stating the contract, with
+  ADR/issue/RFC citations compressed into a suffix (e.g.
+  `// purgeKey ... every handler (RFC 9111 §4.4)`). Inline comments
+  only for hazards and step structure — never narration, history, or
+  restatement of the code. No file-header comments.
 
 ---
 

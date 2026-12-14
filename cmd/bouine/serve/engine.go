@@ -30,13 +30,8 @@ import (
 )
 
 type engine struct {
-	// hotCfg is the config the hot-knob registry reports file values
-	// from: the boot config at startup, swapped to each reloaded
-	// config (issue #817) so drift reporting answers against the
-	// last-loaded file; e.cfg stays the boot truth for cold fields,
-	// and the last-applied config lives in runState.snapshot.cfg
-	// (#951), which new code must read. Pointer-bearing fields lead
-	// the struct (fieldalignment).
+	// hotCfg is what hot-knob drift reports against (issue #817); e.cfg stays
+	// boot truth and runState.snapshot.cfg (#951) the last-applied config.
 	hotCfg atomic.Pointer[config.Config]
 
 	startTime  time.Time
@@ -58,16 +53,13 @@ func newEngine(cfg *config.Config, configPath string, logger *slog.Logger) *engi
 	return e
 }
 
-// defaultJoinTimeout bounds the cluster join retry budget when
-// cluster.join_timeout is unset; surfaced on the dashboard cluster page.
+// defaultJoinTimeout bounds the join retry budget when cluster.join_timeout is unset.
 const defaultJoinTimeout = 120 * time.Second
 
-// joinRetryInterval steps the cluster join retry loop; surfaced on the
-// dashboard cluster page.
+// joinRetryInterval steps the cluster join retry loop.
 const joinRetryInterval = 2 * time.Second
 
-// runState bundles subsystem references created during engine startup.
-// Passed to startAdmin and buildDashboard instead of 10+ positional args.
+// runState bundles startup-created subsystem references (instead of 10+ positional args).
 //
 //nolint:govet // fieldalignment: admin-plane wiring struct, not on any hot path
 type runState struct {
@@ -77,24 +69,13 @@ type runState struct {
 	rings     *observability.Rings
 	handlers  []*cache.Handler // all cache.Handler instances; per-route knobs filtered via accessor methods
 
-	// fastPathHandlers holds one FastPathHandler per cache-enabled
-	// route (proxied and cached-static), built from that route's
-	// Handler so pool/policy attribution matches the slow path (issue
-	// #696); SWR/peer closures are wired onto them and the listeners
-	// reach them through the router's route table (buildRouter). nil
-	// entries never occur: routes without a cache handler register no
-	// fast path.
+	// one fast-path handler per cache-enabled route, built from that route's Handler (issue #696).
 	fastPathHandlers []*cache.FastPathHandler
 
-	// router is the data-plane router built by buildHandler/buildRouter;
-	// startListeners wraps it into the routed H1 fast path. nil when
-	// buildDataPlane has not run (tests that only exercise builders).
+	// data-plane router, wrapped into the routed H1 fast path; nil pre-buildDataPlane.
 	router *server.Router
 
-	// trafficClassify maps the request Host to a configured traffic
-	// class, shared by the router and the routed fast path. nil when
-	// no classes are configured — everything then carries
-	// "unclassified".
+	// maps request Host to a traffic class, shared by router and fast path; nil → "unclassified".
 	trafficClassify *server.TrafficClassifier
 
 	clusterNode    *cluster.Cluster
@@ -103,33 +84,21 @@ type runState struct {
 	peersFn        func() []api.PeerInfo
 	clusterMetrics *cluster.Metrics
 
-	// snapshot is the atomic hot-swappable routes+pools snapshot (issue
-	// #951 phase 2), published at boot and swapped by config reload;
-	// the router serves from its route table.
+	// hot-swappable routes+pools snapshot (issue #951); published at boot, swapped by reload.
 	snapshot atomic.Pointer[configSnapshot]
-	// originMetrics is the origin metrics registry built at boot, kept
-	// so reload-built pools share the same collectors.
+	// originMetrics is kept so reload-built pools share the same collectors.
 	originMetrics *origin.Metrics
-	// reloadG is the supervised group for pool probe/reaper goroutines
-	// started by a reload swap (decision 11); boot pools' goroutines
-	// live on the run() group.
+	// supervised group for reload-started pool goroutines (decision 11); boot pools live on run().
 	reloadG *supervised.Group
-	// handlersByRoute maps route identity -> live *cache.Handler,
-	// used by the reload diff for handler reuse (handlerMu guards it).
+	// route identity -> live handler, used by the reload diff (handlerMu guards).
 	handlersByRoute map[string]*cache.Handler
-	// swappedHandlers is the draining set of handlers Closed at swap;
-	// engine shutdown joins them (decision 10). swappedMu guards it.
+	// handlers Closed at swap; shutdown joins them (decision 10). swappedMu guards.
 	swappedHandlers []*cache.Handler
 
-	// hotSets is the hot-config audit counter
-	// (bouine_config_hot_sets_total), created once at startup so the
-	// admin surface and the peer fan-out route share one registration.
+	// hot-config audit counter, registered once, shared by admin + peer fan-out.
 	hotSets *prometheus.CounterVec
 
-	// reloads is the config-reload audit counter
-	// (bouine_config_reloads_total), created once at startup so the
-	// admin reload endpoint and the peer fan-out route share one
-	// registration.
+	// config-reload audit counter, registered once, shared by admin + peer fan-out.
 	reloads *prometheus.CounterVec
 
 	warmMetrics    *warm.Metrics
@@ -147,9 +116,7 @@ type runState struct {
 	token        string
 }
 
-// drainSwapped records a handler Closed at reload-swap so engine
-// shutdown joins it (decision 10: swapped-out handlers must stay in a
-// draining set that shutdown also joins).
+// drainSwapped records a handler Closed at swap so shutdown joins it (decision 10).
 func (rs *runState) drainSwapped(h *cache.Handler) {
 	rs.swappedMu.Lock()
 	rs.swappedHandlers = append(rs.swappedHandlers, h)
@@ -165,9 +132,7 @@ func (rs *runState) swappedOut() []*cache.Handler {
 	return out
 }
 
-// applyRuntimeTuning sets GOMAXPROCS from the cgroup CPU quota, raises
-// the file descriptor limit, and applies the GOGC override from config.
-// Called once at startup before any subsystems are initialized.
+// applyRuntimeTuning sets GOMAXPROCS, the file limit, and GOGC once at startup.
 func (e *engine) applyRuntimeTuning() {
 	if n, err := platform.RaiseFileLimit(65536); err != nil {
 		e.logger.Warn("failed to raise file descriptor limit", "error", err)
@@ -197,16 +162,12 @@ func (e *engine) applyRuntimeTuning() {
 func (e *engine) run(ctx context.Context) error {
 	e.applyRuntimeTuning()
 
-	// Create the sequencer early so the readiness gate is available before
-	// initSubsystems; the admin server wires ReadyFn to seq.IsReady, which
-	// checks the shutdown flag and every startup condition.
+	// Sequencer first: the readiness gate must exist before initSubsystems.
 	seq := shutdown.NewSequencer(e.logger)
 	seq.Gate().Register("store-loaded")
 	seq.Gate().Register("listeners-bound")
 
-	// Create a ConditionsFn closure for the /readyz?detail=1 endpoint.
-	// This exposes per-condition state so operators can see which startup
-	// step is blocking readiness during slow startup.
+	// /readyz?detail=1: per-condition state so operators see which step blocks.
 	conditionsFn := func() []admin.Condition {
 		conds := seq.Gate().Conditions()
 		result := make([]admin.Condition, len(conds))
@@ -216,9 +177,7 @@ func (e *engine) run(ctx context.Context) error {
 		return result
 	}
 
-	// Create a DrainFn closure for the /drain preStop endpoint: mark the
-	// pod not-ready (so /readyz fails and kube-proxy deregisters it),
-	// then block the drain duration so endpoints propagate before SIGTERM.
+	// /drain preStop: not-ready so kube-proxy deregisters, then sleep for endpoint propagation.
 	drainDuration := e.cfg.Admin.DrainDuration
 	if drainDuration <= 0 {
 		drainDuration = 10 * time.Second
@@ -229,9 +188,7 @@ func (e *engine) run(ctx context.Context) error {
 		time.Sleep(drainDuration)
 	}
 
-	// Start a minimal admin server (healthz/readyz/version only) before
-	// initSubsystems so K8s probes can reach the admin port during store
-	// loading; the full admin handler is swapped in after.
+	// Minimal admin first so K8s probes work during store loading; full handler swaps in after.
 	g := supervised.NewGroup(ctx, e.logger)
 	adminAddr := e.adminAddr()
 	minimalAdmin := admin.NewMinimal(adminAddr, seq.IsReady, conditionsFn, drainFn, e.logger)
@@ -248,7 +205,6 @@ func (e *engine) run(ctx context.Context) error {
 
 	e.logger.Info("startup: store loaded", "duration", time.Since(startupBegin).String())
 
-	// Store loaded successfully — mark the condition ready.
 	seq.Gate().MarkReady("store-loaded")
 	updateStartupMetrics(seq, rs.startupMetrics)
 
@@ -256,35 +212,28 @@ func (e *engine) run(ctx context.Context) error {
 	e.publishBootSnapshot(rs)       // phase 2 snapshot (issue #951)
 	rs.wireGossipInvalidator()      // after buildDataPlane: the callbacks iterate rs.handlers, which buildRouter appends
 
-	e.startBackgroundTasks(g, rs)                                    // rings snapshot, store metrics
-	e.swapAdminHandler(ctx, rs, minimalAdmin, conditionsFn, drainFn) // swap full admin routes into the minimal server
-	e.startListeners(g, handler, rs)                                 // HTTP/HTTPS data-plane listeners
-	e.startHealthChecks(g, rs.pools)                                 // active health probes per upstream pool
-	e.startEjectReapers(g, rs.pools)                                 // eject_for window reapers (no-op pools without the knob)
-	e.wireRejoinCatchup(ctx, rs)                                     // rejoin catch-up push (issue #951 decision 13)
-	e.startClusterJoin(g, rs)                                        // gossip join with retry against seed peers
-	e.registerShutdownSteps(g, rs)                                   // ordered drain: readiness, store flush, cluster leave
+	e.startBackgroundTasks(g, rs)
+	e.swapAdminHandler(ctx, rs, minimalAdmin, conditionsFn, drainFn)
+	e.startListeners(g, handler, rs)
+	e.startHealthChecks(g, rs.pools)
+	e.startEjectReapers(g, rs.pools) // no-op for pools without eject_for
+	e.wireRejoinCatchup(ctx, rs)     // rejoin catch-up push (issue #951 decision 13)
+	e.startClusterJoin(g, rs)
+	e.registerShutdownSteps(g, rs) // ordered drain: readiness, store flush, cluster leave
 
-	// startListeners binds synchronously above; mark ready after it
-	// returns — by then the listeners are bound.
+	// startListeners binds synchronously, so listeners are bound once it returns.
 	seq.Gate().MarkReady("listeners-bound")
 	updateStartupMetrics(seq, rs.startupMetrics)
 
-	// Cluster join runs in a supervised goroutine and does not gate
-	// readiness, avoiding a StatefulSet bootstrap deadlock (pod-0 can't
-	// join until pod-1 starts; pod-1 won't start until pod-0 is ready).
+	// Join never gates readiness: a StatefulSet deadlock would follow (pod-0 ↔ pod-1).
 	e.logStartupCompletion(ctx, seq, rs, startupBegin)
 
-	// Reload-started pool goroutines live on rs.reloadG (issue #951
-	// decision 11); wait for them too so they don't outlive the engine —
-	// their context derives from the run context.
+	// Wait on reload-started goroutines (issue #951 decision 11) to not outlive the engine.
 	go func() { _ = rs.reloadG.Wait() }()
 	return g.Wait()
 }
 
-// logStartupCompletion records the total startup duration once every
-// readiness condition is met: synchronously when already ready, or via
-// a ticker goroutine while the async cluster join is still in flight.
+// logStartupCompletion records startup duration once every readiness condition is met.
 func (e *engine) logStartupCompletion(ctx context.Context, seq *shutdown.Sequencer, rs *runState, startupBegin time.Time) {
 	if seq.IsReady() {
 		startupDur := time.Since(startupBegin)
@@ -312,8 +261,7 @@ func (e *engine) logStartupCompletion(ctx context.Context, seq *shutdown.Sequenc
 	}()
 }
 
-// updateStartupMetrics syncs the readiness gate condition states into
-// the Prometheus startup metrics gauges.
+// updateStartupMetrics syncs readiness conditions into the startup gauges.
 func updateStartupMetrics(seq *shutdown.Sequencer, m *observability.StartupMetrics) {
 	if m == nil {
 		return

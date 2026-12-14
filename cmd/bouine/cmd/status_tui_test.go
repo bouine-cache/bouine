@@ -24,7 +24,3 @@ func TestStatusRouting_TTYOneShotIsStyled(t *testing.T) {
 	assert.NotContains(t, stdout, "q quit", "no TUI footer in one-shot")
 	assert.NotContains(t, stdout, "hit ratio 80.0%", "plain format is for pipes only")
 }
-
-type errStub struct{ msg string }
-
-func (e errStub) Error() string { return e.msg }

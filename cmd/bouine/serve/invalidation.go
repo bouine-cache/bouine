@@ -97,15 +97,8 @@ func (e *engine) adminRefreshSurrogateFn(rs *runState, ctx context.Context) func
 	}
 }
 
-// purgeKey purges key+variants across EVERY handler — variant tracking is per-handler
-// (ADR-0068; RFC 9111 §4.4); broadcast is the caller's job.
 func (rs *runState) purgeKey(ctx context.Context, key api.Key) error {
-	for _, h := range rs.handlers {
-		if _, err := h.Purge(ctx, key); err != nil {
-			return err
-		}
-	}
-	return nil
+	return admin.PurgeKey(&admin.DaemonState{Handlers: rs.handlers}, ctx, key)
 }
 
 // dataPlanePurgeBroadcast fans data-plane invalidations (RFC 9111 §4.4) out to peers;
@@ -120,36 +113,15 @@ func (rs *runState) dataPlanePurgeBroadcast() func(key api.Key) {
 	}
 }
 
-// softPurgeKey stale-marks across all handlers (SWR refetches); reports whether any held the key.
 func (rs *runState) softPurgeKey(ctx context.Context, key api.Key) (bool, error) {
-	owned := false
-	for _, h := range rs.handlers {
-		o, err := h.SoftPurge(ctx, key)
-		if err != nil {
-			return owned, err
-		}
-		owned = owned || o
-	}
-	return owned, nil
+	return admin.SoftPurgeKey(&admin.DaemonState{Handlers: rs.handlers}, ctx, key)
 }
 
 // maxSurrogateRefreshKeys caps one surrogate refresh; count = min(matches, cap), a lower bound.
 const maxSurrogateRefreshKeys = 100 << 10
 
-// softPurgeSurrogate soft-purges tag matches up to the cap; returns refreshed count (admin-only).
 func (rs *runState) softPurgeSurrogate(ctx context.Context, surrogateKey string) (int, error) {
-	keys := rs.store.KeysBySurrogate(ctx, surrogateKey, maxSurrogateRefreshKeys)
-	refreshed := 0
-	for _, key := range keys {
-		owned, err := rs.softPurgeKey(ctx, key)
-		if err != nil {
-			return refreshed, err
-		}
-		if owned {
-			refreshed++
-		}
-	}
-	return refreshed, nil
+	return admin.SoftPurgeSurrogate(&admin.DaemonState{Handlers: rs.handlers, Store: rs.store}, ctx, surrogateKey)
 }
 
 // purgeKeysBatch: local purge pass + one batched broadcast (ADR-0044); ok[i] marks local success.
@@ -173,7 +145,7 @@ func (rs *runState) purgeKeysBatch(ctx context.Context, keys []api.Key) (purged,
 func (e *engine) buildInvalidationOps(ctx context.Context, rs *runState) invalidationOps {
 	return invalidationOps{
 		PurgeFn: func(dCtx context.Context, urlStr string) error {
-			key := cache.BuildKeyFromURL(urlStr, policyForURL(rs, urlStr))
+			key := cache.BuildKeyFromURL(urlStr, admin.PolicyForURL(e.daemonState(rs), urlStr))
 			if err := rs.purgeKey(dCtx, key); err != nil {
 				return err
 			}
@@ -196,7 +168,7 @@ func (e *engine) buildInvalidationOps(ctx context.Context, rs *runState) invalid
 			return n, nil
 		},
 		RefreshFn: func(dCtx context.Context, urlStr string) error {
-			key := cache.BuildKeyFromURL(urlStr, policyForURL(rs, urlStr))
+			key := cache.BuildKeyFromURL(urlStr, admin.PolicyForURL(e.daemonState(rs), urlStr))
 			if _, err := rs.softPurgeKey(dCtx, key); err != nil {
 				return err
 			}
@@ -224,7 +196,7 @@ func (e *engine) purgeBatchFn(rs *runState, ctx context.Context) func(urls []str
 	return func(urls []string) (int, int) {
 		keys := make([]api.Key, len(urls))
 		for i, u := range urls {
-			keys[i] = cache.BuildKeyFromURL(u, policyForURL(rs, u))
+			keys[i] = cache.BuildKeyFromURL(u, admin.PolicyForURL(e.daemonState(rs), u))
 		}
 		purged, failed, ok := rs.purgeKeysBatch(ctx, keys)
 		for i, u := range urls {

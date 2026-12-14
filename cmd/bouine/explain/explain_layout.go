@@ -8,24 +8,15 @@ import (
 	"github.com/bouine-cache/bouine/pkg/bouineapi"
 )
 
-// explainLabelW is the label column: rows indent 2, labels pad to
-// 12, values start at column 15 — the layout issue #814 pins.
+// explainLabelW is the label column: indent 2, labels pad to 12, values at column 15 (issue #814).
 const explainLabelW = 12
 
-// renderExplainText writes the plain (piped) rendering: zero
-// styling, pure layout bytes.
+// renderExplainText writes the plain (piped) rendering: zero styling, pure layout bytes.
 func renderExplainText(b *strings.Builder, doc *bouineapi.ExplainResult) {
 	b.WriteString(renderExplain(doc, plainExplainStylist()))
 }
 
-// renderExplainStyled is provided by the command wiring: the TTY
-// frame uses the status palette and the bar gradient, which degrade
-// to the same bytes under NO_COLOR, TERM=dumb, and non-color
-// profiles. See renderExplainTTY in explain.go.
-
-// renderExplain assembles the whole document: the verdict headline,
-// the URL, the freshness strip (when there is a lifecycle to gauge),
-// and the aligned row block. Pure function of (doc, stylist).
+// renderExplain assembles the document: verdict headline, URL, freshness strip, aligned rows.
 func renderExplain(doc *bouineapi.ExplainResult, st explainStylist) string {
 	var b strings.Builder
 	verdict, headline := explainHeadline(doc)
@@ -41,9 +32,7 @@ func renderExplain(doc *bouineapi.ExplainResult, st explainStylist) string {
 	return b.String()
 }
 
-// explainHeadline builds the `VERDICT · why` line — the answer on
-// line one for a varnishlog reader — and the verdict kind that
-// colors it.
+// explainHeadline builds the `VERDICT · why` headline and the verdict kind that colors it.
 func explainHeadline(doc *bouineapi.ExplainResult) (verdict, headline string) {
 	switch doc.Verdict {
 	case "hit":
@@ -77,9 +66,8 @@ func explainHeadline(doc *bouineapi.ExplainResult) (verdict, headline string) {
 	}
 }
 
-// explainRows writes the block: one row per JSON-document branch, in
-// document order, so text and --format json map 1:1. Every row is
-// always present; empty branches render an explicit empty value.
+// explainRows writes one row per JSON branch in document order, so text and JSON map 1:1;
+// every row is always present — empty branches render an explicit empty value.
 func explainRows(b *strings.Builder, doc *bouineapi.ExplainResult, st explainStylist) {
 	explainKeyRow(b, doc, st)
 	explainRow(b, st, "route", explainRouteValue(doc))
@@ -91,14 +79,12 @@ func explainRows(b *strings.Builder, doc *bouineapi.ExplainResult, st explainSty
 	explainRow(b, st, "cluster", explainClusterValue(doc))
 }
 
-// explainRow writes one aligned row: two-space indent, label padded
-// to explainLabelW, value at the fixed column.
+// explainRow writes one aligned row: two-space indent, label padded to explainLabelW.
 func explainRow(b *strings.Builder, st explainStylist, label, value string) {
 	fmt.Fprintf(b, "  %-*s%s\n", explainLabelW, label, value)
 }
 
-// explainCont writes a continuation line under its parent row: the
-// 4-space child indent issue #814 pins.
+// explainCont writes a continuation line at the 4-space child indent (issue #814).
 func explainCont(b *strings.Builder, st explainStylist, text string) {
 	b.WriteString("    " + st.dim(text) + "\n")
 }
@@ -221,8 +207,7 @@ func explainFreshnessValue(doc *bouineapi.ExplainResult) (value, cont string) {
 	return value, cont
 }
 
-// freshestStoredVariant returns the stored variant with the most
-// remaining life (fresh preferred), or nil.
+// freshestStoredVariant returns the variant with the most remaining life (fresh preferred).
 func freshestStoredVariant(doc *bouineapi.ExplainResult) *bouineapi.ExplainStoredVariant {
 	var best *bouineapi.ExplainStoredVariant
 	for i := range doc.Variant.StoredVariants {
@@ -264,9 +249,7 @@ func explainBansRow(b *strings.Builder, doc *bouineapi.ExplainResult, st explain
 	}
 }
 
-// explainBanLine renders one matched ban: its pattern, when it was
-// placed, and when it expires. now is fixed by the caller so tests
-// stay deterministic.
+// explainBanLine renders one matched ban: its pattern, when it was placed, when it expires.
 func explainBanLine(ban bouineapi.ExplainBan) string {
 	var parts []string
 	if ban.HostRegex != "" {

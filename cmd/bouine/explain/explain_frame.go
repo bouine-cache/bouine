@@ -11,32 +11,24 @@ import (
 	"github.com/bouine-cache/bouine/pkg/bouineapi"
 )
 
-// explainTrackCells is the freshness bar's fixed track width: never
-// terminal-adaptive, so piped output stays diff-stable (issue #814).
+// explainTrackCells is the freshness bar's fixed track width: never terminal-adaptive,
+// so piped output stays diff-stable (issue #814).
 const explainTrackCells = 28
 
-// explainStylist abstracts the only difference between the two
-// rendering modes: color. The plain stylist (piped output, --format
-// text) is the identity for every hook; the TTY stylist wires the
-// status palette and the bar's per-cell gradient. The layout is
-// written once against these hooks, so plain and styled bytes cannot
-// drift: the golden tests pin the plain bytes and assert that the
-// styled output stripped of ANSI equals them.
+// explainStylist abstracts the only difference between the two rendering modes: color.
+// Layout is written once against these hooks, so plain and styled bytes cannot drift.
 type explainStylist struct {
 	verdict func(verdict string, s string) string
 	healthy func(s string) string
 	sick    func(s string) string
 	stale   func(s string) string
 	dim     func(s string) string
-	// fillCell returns the styler for fill cell idx of fillCount in
-	// the given zone ("fresh", "swr", "sie", "dead"). idx runs
-	// 0..fillCount-1 over full cells; the partial edge cell uses
-	// fillCount-1.
+	// fillCell returns the styler for fill cell idx of fillCount in the given zone
+	// ("fresh", "swr", "sie", "dead"); the partial edge cell uses fillCount-1.
 	fillCell func(zone string, idx, fillCount int) func(string) string
 }
 
-// plainExplainStylist renders with zero styling: every hook is the
-// identity, so the output is pure layout bytes — what a pipe sees.
+// plainExplainStylist renders with zero styling: every hook is the identity — what a pipe sees.
 func plainExplainStylist() explainStylist {
 	id := func(s string) string { return s }
 	return explainStylist{
@@ -51,9 +43,8 @@ func plainExplainStylist() explainStylist {
 	}
 }
 
-// tuiExplainStylist wires the status palette and a truecolor
-// gradient over r's renderer, so NO_COLOR / TERM=dumb degrade the
-// same bytes to plain automatically.
+// tuiExplainStylist wires the status palette and a truecolor gradient; NO_COLOR or
+// TERM=dumb degrade the same bytes to plain automatically.
 func tuiExplainStylist(r *lipgloss.Renderer, p view.Palette) explainStylist {
 	return explainStylist{
 		verdict: func(verdict string, s string) string {
@@ -81,18 +72,15 @@ func tuiExplainStylist(r *lipgloss.Renderer, p view.Palette) explainStylist {
 	}
 }
 
-// explainGradAnchors holds the truecolor lerp endpoints per zone:
-// the fill interpolates from the bright anchor to the deep one as it
-// approaches the zone's end. Hand-rolled per-cell lipgloss styling —
-// no new dependency (issue #814).
+// explainGradAnchors holds the truecolor lerp endpoints per zone: the fill interpolates
+// bright → deep toward the zone's end; hand-rolled styling, no new dependency (issue #814).
 var explainGradAnchors = map[string][2]string{
 	"fresh": {"#4ade80", "#16a34a"},
 	"swr":   {"#fbbf24", "#d97706"},
 	"sie":   {"#f87171", "#b91c1c"},
 }
 
-// explainGradientColor returns the hex color for fill cell idx of
-// fillCount in zone. t=0 at the fill's start, 1 at its end.
+// explainGradientColor returns the hex color for cell idx of fillCount in zone (t 0..1).
 func explainGradientColor(zone string, idx, fillCount int) string {
 	anchors, ok := explainGradAnchors[zone]
 	if !ok || fillCount <= 1 || idx >= fillCount-1 {
@@ -114,8 +102,7 @@ func explainGradientColor(zone string, idx, fillCount int) string {
 	return fmt.Sprintf("#%02x%02x%02x", mixed[0], mixed[1], mixed[2])
 }
 
-// hexByte parses two hex digits out of a #rrggbb string at position
-// pos. Callers pass fixed offsets; malformed input yields 0.
+// hexByte parses two hex digits at fixed offset pos in a #rrggbb string; malformed input yields 0.
 func hexByte(hexStr string, pos int) uint8 {
 	if len(hexStr) < pos+2 {
 		return 0
@@ -137,26 +124,20 @@ func hexNibble(c byte) uint8 {
 	return 0
 }
 
-// explainBarMeta carries the parsed lifecycle inputs the freshness
-// bar gauges. remaining is the fuel left in the current zone; swr
-// and sie of 0 mean the zone is not armed and gets no ruler segment.
+// explainBarMeta carries the parsed lifecycle inputs the freshness bar gauges; swr and
+// sie of 0 mean the zone is not armed and gets no ruler segment.
 type explainBarMeta struct {
 	zone      string // fresh | swr | sie | dead
 	ttl       time.Duration
 	swr       time.Duration
 	sie       time.Duration
 	remaining time.Duration
-	// fillScale eases the fill for the TTY animation; 1.0 is the
-	// steady state and must byte-equal the static render.
+	// fillScale eases the fill for the TTY animation; 1.0 must byte-equal the static render.
 	fillScale float64
 }
 
-// newExplainBarMeta extracts the bar's inputs from the wire document.
-// The strip gauges the resolved object's lifecycle; on a
-// variant-absent miss it gauges the freshest stored variant (what IS
-// cached for the key) — ttl only, the variant's windows are not on
-// the wire. Nothing to gauge (bypass, never stored, banned entry
-// already deleted) reports ok=false and no strip renders.
+// newExplainBarMeta extracts the bar's inputs: the resolved object's lifecycle, or on a
+// variant-absent miss the freshest stored variant (ttl only); ok=false when nothing to gauge.
 func newExplainBarMeta(doc *bouineapi.ExplainResult) (explainBarMeta, bool) {
 	if doc.TTL.Verdict != "" {
 		zone := "fresh"
@@ -200,8 +181,7 @@ func newExplainBarMeta(doc *bouineapi.ExplainResult) (explainBarMeta, bool) {
 	}, true
 }
 
-// parseDur reads a Go duration string from the wire document; empty
-// or malformed means 0.
+// parseDur reads a Go duration string from the wire document; empty or malformed means 0.
 func parseDur(s string) time.Duration {
 	d, err := time.ParseDuration(s)
 	if err != nil || d < 0 {
@@ -210,11 +190,8 @@ func parseDur(s string) time.Duration {
 	return d
 }
 
-// explainBarGeometry is the strip's shared column layout: segment
-// widths and the bar-cell offset where each zone's fill starts. The
-// ruler and the fill line compute from the same numbers so they
-// cannot misalign. Bar cell 0 corresponds to the ruler's ├ column;
-// zone fills start inside their own segment (after its boundary tick).
+// explainBarGeometry is the strip's shared column layout: segment widths and each zone's
+// fill start cell (bar cell 0 is the ruler's ├ column), so ruler and fill cannot misalign.
 type explainBarGeometry struct {
 	ttlW      int
 	freshFill int // start cell of the ttl zone's fill
@@ -251,22 +228,15 @@ func explainBarGeometryFor(meta explainBarMeta) explainBarGeometry {
 	return g
 }
 
-// renderExplainBarStrip renders the two-line freshness strip: a dim
-// zone ruler, then the fill bar. Fill semantics are remaining fuel,
-// not elapsed time: the fill shows the life left in the *current*
-// zone, inside that zone's ruler segment — fresh is green, swr
-// amber, sie red, dead empty. meta.fillScale eases the fill for the
-// TTY animation; 1.0 must byte-equal the static render.
+// renderExplainBarStrip renders the two-line strip (dim zone ruler, then fill bar). Fill is
+// remaining fuel in the current zone, not elapsed; fillScale 1.0 byte-equals static render.
 func renderExplainBarStrip(meta explainBarMeta, st explainStylist) string {
 	g := explainBarGeometryFor(meta)
 	return "  " + st.dim(explainBarRuler(meta, g)) + "\n  " + explainBarFill(meta, g, st) + "\n"
 }
 
-// explainBarRuler lays out the zone ruler: exactly explainTrackCells
-// wide. Window segments are label-sized with one space padding each
-// side; the ttl segment absorbs the remainder. When the ttl label
-// cannot fit with padding it flushes left; when it cannot fit at
-// all it drops (durations still live in the freshness row).
+// explainBarRuler lays out the zone ruler, exactly explainTrackCells wide: window segments
+// label-sized with 1-space padding; ttl absorbs the rest and drops its label when it can't fit.
 func explainBarRuler(meta explainBarMeta, g explainBarGeometry) string {
 	var b strings.Builder
 	b.WriteString("├")
@@ -291,10 +261,8 @@ func explainBarRuler(meta explainBarMeta, g explainBarGeometry) string {
 	return b.String()
 }
 
-// explainBarFill renders the 28-cell fill line from the geometry:
-// gradient cells inside the current zone, an eighth-block partial at
-// the fill edge, dim track elsewhere. The partial edge cell takes
-// the gradient's end color.
+// explainBarFill renders the 28-cell fill line: gradient cells inside the current zone, an
+// eighth-block partial at the fill edge (gradient end color), dim track elsewhere.
 func explainBarFill(meta explainBarMeta, g explainBarGeometry, st explainStylist) string {
 	start, width, frac := 0, 0, 0.0
 	switch meta.zone {
@@ -338,12 +306,10 @@ func explainBarFill(meta explainBarMeta, g explainBarGeometry, st explainStylist
 	return b.String()
 }
 
-// eighthRunes are the block elements from 1/8 to 7/8 fill, the
-// sub-cell precision at the fill edge.
+// eighthRunes are the 1/8–7/8 block elements: sub-cell precision at the fill edge.
 var eighthRunes = []string{"▏", "▎", "▍", "▌", "▋", "▊", "▉"}
 
-// compactDur renders a duration for ruler and row labels: zero
-// components dropped ("2h47m", "5m", "30s", "0s").
+// compactDur renders a duration for ruler and row labels: zero components dropped ("2h47m", "0s").
 func compactDur(d time.Duration) string {
 	if d < 0 {
 		d = 0

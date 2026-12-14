@@ -1,7 +1,5 @@
-// Package cli holds the shared client-side machinery of the bouine
-// CLI: global flags, admin API client construction, the remotes file
-// model and its resolution, multi-remote fan-out, and exit-code and
-// fatal handling.
+// Package cli holds the shared client-side machinery of the bouine CLI: global flags,
+// admin client construction, remotes resolution, fan-out, and exit-code/fatal handling.
 package cli
 
 import (
@@ -16,11 +14,8 @@ import (
 	"github.com/bouine-cache/bouine/pkg/bouineapi"
 )
 
-// Global connection and output settings shared by every admin-plane
-// subcommand (issue #812). Values resolve with flag > environment >
-// default precedence. The token is never written to output (AGENTS.md
-// §6: no secrets in logs); the environment is the preferred source so
-// it does not land in shell history.
+// Global connection/output settings shared by every admin-plane subcommand (issue #812),
+// flag > env > default; the token prefers env so it stays out of shell history (AGENTS.md §6).
 const (
 	FlagServer = "server"
 	FlagToken  = "token"
@@ -38,9 +33,7 @@ const (
 	FlagDryRun = "dry-run"
 )
 
-// AddGlobalFlags registers the persistent flags every subcommand
-// inherits. Offline subcommands (serve, config) accept them in help
-// output but ignore them.
+// AddGlobalFlags registers the persistent flags every subcommand inherits.
 func AddGlobalFlags(root *cobra.Command) {
 	p := root.PersistentFlags()
 	p.String(FlagServer, DefaultServer, "admin server address")
@@ -53,10 +46,8 @@ func AddGlobalFlags(root *cobra.Command) {
 	p.Bool(FlagDryRun, false, "print the resolved plan without sending anything")
 }
 
-// LookupFlag finds a flag anywhere in the command's flag surface:
-// its own flags, its persistent flags, then the ancestors'. Cobra
-// merges persistent flags into Flags() during Execute, but callers
-// may resolve before execution, so the walk is explicit.
+// LookupFlag finds a flag across the command's flag surface (own, persistent, ancestors');
+// Cobra merges persistent flags only during Execute, so early resolvers walk explicitly.
 func LookupFlag(cmd *cobra.Command, name string) *pflag.Flag {
 	if f := cmd.Flags().Lookup(name); f != nil {
 		return f
@@ -72,9 +63,8 @@ func LookupFlag(cmd *cobra.Command, name string) *pflag.Flag {
 	return nil
 }
 
-// FlagOrEnv resolves a string flag with flag > env > default
-// precedence. An explicitly set flag wins even when empty; an empty
-// environment variable falls through to the default.
+// FlagOrEnv resolves a string flag with flag > env > default; an explicitly set flag wins
+// even when empty, and an empty environment variable falls through to the default.
 func FlagOrEnv(cmd *cobra.Command, name, env, def string) string {
 	if f := LookupFlag(cmd, name); f != nil && f.Changed {
 		return f.Value.String()
@@ -85,16 +75,8 @@ func FlagOrEnv(cmd *cobra.Command, name, env, def string) string {
 	return def
 }
 
-// AdminClient builds the admin API client from the resolved connection
-// settings: an explicit --server/$BOUINE_SERVER wins; otherwise the
-// config file's current-remote is used; with no config file it falls
-// back to the local default 127.0.0.1:9000. The token is attached as
-// the bearer credential only.
-//
-// A current-remote that exists but cannot be used (unresolvable token
-// reference, unusable kube:// transport) is an error, never a silent
-// fall-back to the local daemon: querying the wrong deployment is
-// worse than failing loudly.
+// AdminClient builds the admin client: --server wins, else current-remote, else local default;
+// an unusable current-remote is an error, never a silent local fall-back.
 func AdminClient(cmd *cobra.Command) (*bouineapi.Client, error) {
 	serverSet := LookupFlag(cmd, FlagServer) != nil && LookupFlag(cmd, FlagServer).Changed || os.Getenv(EnvServer) != ""
 	if !serverSet {
@@ -131,8 +113,7 @@ func AdminClient(cmd *cobra.Command) (*bouineapi.Client, error) {
 	return client, nil
 }
 
-// OutputFormat returns the requested output format, rejecting
-// unsupported values.
+// OutputFormat returns the requested output format, rejecting unsupported values.
 func OutputFormat(cmd *cobra.Command) (string, error) {
 	f := FlagOrEnv(cmd, flagFormat, envFormat, FormatText)
 	switch f {
@@ -143,8 +124,7 @@ func OutputFormat(cmd *cobra.Command) (string, error) {
 	}
 }
 
-// PrintResult writes a command result: a human line in text mode, the
-// marshalled payload in JSON mode.
+// PrintResult writes a command result: a human line in text mode, the payload in JSON mode.
 func PrintResult(cmd *cobra.Command, text string, payload any) error {
 	format, err := OutputFormat(cmd)
 	if err != nil {

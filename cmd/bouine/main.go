@@ -1,8 +1,5 @@
-// Package main is the bouine CLI entrypoint. It wires together the
-// Cobra command tree defined under cmd/bouine/cmd.
-//
-// During phase 0 only `bouine version` and `bouine serve` (admin-only)
-// are wired. Subsequent phases extend the command tree.
+// Package main is the bouine CLI entrypoint; it wires the Cobra command tree
+// defined under cmd/bouine/cmd.
 package main
 
 import (

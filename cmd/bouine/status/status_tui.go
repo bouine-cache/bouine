@@ -24,10 +24,8 @@ type statusMsg struct {
 	at     time.Time
 }
 
-// statusTUI is the bubbletea model for `bouine status --watch` on a
-// terminal. It is a plain state struct: View and the frame renderer
-// are pure functions of it, which is what keeps the TUI testable
-// without a pty.
+// statusTUI is the bubbletea model for `bouine status --watch` on a terminal;
+// View and the frame renderer are pure functions of it, so the TUI is testable without a pty.
 type statusTUI struct { //nolint:govet // fieldalignment: TUI state grouped by role; cold-path UI struct
 	client  *bouineapi.Client
 	ctx     context.Context
@@ -86,9 +84,7 @@ func (m *statusTUI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.pending = false
 		m.now = msg.at
 		if msg.err != nil {
-			// Keep the last good report on screen; the fetch error is
-			// surfaced in the header so a flapping admin endpoint does
-			// not blank the dashboard.
+			// Keep the last good report; the error shows in the header, so the view never blanks.
 			m.fetchEr = msg.err
 			return m, nil
 		}
@@ -126,10 +122,8 @@ func (m *statusTUI) View() string {
 	})
 }
 
-// runStatusTUI runs the fullscreen alternate-screen program. The
-// command context (SIGINT via NotifyContext) quits the program, and
-// the SDK now honors cancellation mid-exchange, so a Ctrl-C during an
-// in-flight frame aborts promptly.
+// runStatusTUI runs the fullscreen alternate-screen program; SIGINT cancellation
+// quits promptly, even mid-exchange, and Ctrl-C aborts the in-flight frame.
 func runStatusTUI(ctx context.Context, client *bouineapi.Client, node bool, interval time.Duration) error {
 	renderer := lipgloss.NewRenderer(os.Stdout)
 	prog := tea.NewProgram(newStatusTUI(client, ctx, renderer, node, interval), tea.WithAltScreen())
@@ -146,18 +140,15 @@ func runStatusTUI(ctx context.Context, client *bouineapi.Client, node bool, inte
 	return err
 }
 
-// renderInlineFrame prints the styled frame in the normal buffer for
-// a one-shot status on a terminal: no fullscreen, no raw mode, exit
-// immediately. The writer is a parameter so the routing tests can
-// capture the frame; the profile follows the writer.
+// renderInlineFrame prints the styled frame in the normal buffer (no fullscreen,
+// no raw mode) for a one-shot TTY status; the writer is a parameter so tests can capture it.
 func renderInlineFrame(w io.Writer, report *bouineapi.StatusReport, width int) error {
 	palette := view.NewPalette(lipgloss.NewRenderer(w))
 	_, err := fmt.Fprintln(w, renderStatusFrame(palette, report, nil, frameMeta{width: width}))
 	return err
 }
 
-// inlineWidth probes the terminal width, defaulting to 80 when
-// stdout is not sizeable (tests, exotic consoles).
+// inlineWidth probes the terminal width, defaulting to 80 when stdout is not sizeable.
 func inlineWidth() int {
 	if w, _, err := term.GetSize(int(os.Stdout.Fd())); err == nil && w > 0 {
 		return w

@@ -11,8 +11,7 @@ import (
 	"github.com/bouine-cache/bouine/pkg/bouineapi"
 )
 
-// frameMeta carries the rendering options that differ between the
-// fullscreen TUI and the inline one-shot frame.
+// frameMeta carries the options that differ between the fullscreen TUI and the inline frame.
 type frameMeta struct {
 	fetchEr  error
 	node     bool
@@ -21,10 +20,8 @@ type frameMeta struct {
 	width    int
 }
 
-// renderStatusFrame renders the whole status document as a plain-text
-// frame with semantic styling. It is pure: given (palette, report,
-// prev, meta) it always produces the same bytes, so the TUI and the
-// inline one-shot share one layout and both are unit-testable.
+// renderStatusFrame renders the whole status document as a styled plain-text frame.
+// Pure — same inputs give the same bytes — so TUI and inline share one layout.
 func renderStatusFrame(p view.Palette, r *bouineapi.StatusReport, prev *bouineapi.StatusReport, meta frameMeta) string {
 	width := meta.width
 	if width < 40 {
@@ -86,11 +83,8 @@ func statusCacheSection(p view.Palette, r *bouineapi.StatusReport, prev *bouinea
 	return b.String()
 }
 
-// renderTierBar renders one tier's fill bar with the name padded so
-// hot and warm bars start at the same column. An unbudgeted tier
-// (MaxBytes 0) renders an empty bar labeled "unlimited": a full bar
-// would read as full when the tier is empty and has no budget to
-// measure against.
+// renderTierBar renders one tier's fill bar, names padded so hot/warm bars align; an
+// unbudgeted tier (MaxBytes 0) renders an empty "unlimited" bar — a full bar would misread.
 func renderTierBar(p view.Palette, name string, t bouineapi.StatusTier) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "    %-4s ", name)
@@ -156,10 +150,8 @@ func statusOriginsSection(p view.Palette, r *bouineapi.StatusReport, width int) 
 	return b.String()
 }
 
-// targetCounterSignals renders one target's non-zero health counters
-// with human-readable labels; zero counters stay hidden so a healthy
-// target reads as just its state and last change. The counters are
-// consecutive streaks since the last health transition, not totals.
+// targetCounterSignals renders a target's non-zero health counters (streaks since
+// the last health transition, not totals); zero counters stay hidden.
 func targetCounterSignals(t bouineapi.StatusTarget) string {
 	var parts []string
 	if t.PassiveErrors > 0 {
@@ -174,12 +166,8 @@ func targetCounterSignals(t bouineapi.StatusTarget) string {
 	return strings.Join(parts, "  ")
 }
 
-// statusRelTime renders a report timestamp as a short human-relative
-// string ("just now", "42m ago", "7h ago", "3d ago"; "never" when
-// empty). It anchors to the server clock (StartedAt + UptimeSec, the
-// same clock that stamped the event) instead of the client's wall
-// clock, so a skewed or stepped client clock cannot distort the age
-// of a server-side transition.
+// statusRelTime renders a report timestamp as a short relative string ("42m ago",
+// "never" when empty), anchored to the server clock so client skew cannot distort ages.
 func statusRelTime(r *bouineapi.StatusReport, ts string) string {
 	if ts == "" {
 		return "never"
@@ -235,9 +223,7 @@ func statusClusterSection(p view.Palette, r *bouineapi.StatusReport, width int) 
 	return b.String()
 }
 
-// statusInsightsSection aligns the " - action" column: every head
-// (severity + title) pads to the widest head so the dash column is
-// straight across rows.
+// statusInsightsSection renders insights, padding heads to the widest so actions align.
 func statusInsightsSection(p view.Palette, r *bouineapi.StatusReport, width int) string {
 	if len(r.Insights) == 0 {
 		return " INSIGHTS  none\n"

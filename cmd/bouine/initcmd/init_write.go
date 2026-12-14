@@ -14,10 +14,8 @@ import (
 	"github.com/bouine-cache/bouine/cmd/bouine/internal/cli"
 )
 
-// upsertRemoteEntry returns data with entry inserted or replacing the
-// existing entry of the same name, and current-remote set. The file is
-// edited through yaml.Node so comments and key order survive (same
-// approach as setCurrentRemote). Empty input yields a fresh document.
+// upsertRemoteEntry inserts or replaces the same-named entry and sets current-remote,
+// editing through yaml.Node so comments and key order survive; empty input is fresh.
 func upsertRemoteEntry(data []byte, entry cli.RemoteEntry, currentRemote string) ([]byte, error) {
 	var node yaml.Node
 	if len(bytes.TrimSpace(data)) == 0 {
@@ -30,10 +28,8 @@ func upsertRemoteEntry(data []byte, entry cli.RemoteEntry, currentRemote string)
 		return nil, errors.New("remotes file root is not a mapping")
 	}
 
-	// An upsert that does not re-pin keeps the existing pins: a manual
-	// --server re-run (labels, credential) must not silently drop the
-	// kubeconfig context/file a discovery run pinned, or the remote
-	// resolves against the default kubeconfig again (issue #967).
+	// An upsert that does not re-pin keeps the existing pins: a manual re-run must not drop
+	// the kubeconfig context/file a discovery run pinned (issue #967).
 	if seq := mappingValue(root, "remotes"); seq != nil && seq.Kind == yaml.SequenceNode {
 		entry = mergePinsOnUpsert(seq, entry)
 	}
@@ -66,9 +62,7 @@ func upsertRemoteEntry(data []byte, entry cli.RemoteEntry, currentRemote string)
 	return yaml.Marshal(&node)
 }
 
-// upsertIntoSeq replaces the named entry in the remotes sequence, or
-// appends it when absent, keeping a replaced entry's comments attached
-// to the new node.
+// upsertIntoSeq replaces the named entry or appends it, keeping a replaced entry's comments.
 func upsertIntoSeq(seq *yaml.Node, entryNode *yaml.Node, name string) {
 	for i, item := range seq.Content {
 		if nameNode := mappingValue(item, "name"); nameNode != nil && nameNode.Value == name {
@@ -83,11 +77,8 @@ func upsertIntoSeq(seq *yaml.Node, entryNode *yaml.Node, name string) {
 	seq.Content = append(seq.Content, entryNode.Content[0])
 }
 
-// mergePinsOnUpsert carries the existing entry's kubeconfig context
-// and file pins into an upsert that does not set them itself.
-// Repointing the server drops them: pins of another cluster would be
-// wrong. Non-kube:// servers keep nothing (cli.ValidateRemotes rejects pins
-// on them anyway).
+// mergePinsOnUpsert carries an existing entry's kubeconfig pins into an upsert that does
+// not set them; repointing the server drops them (pins of another cluster would be wrong).
 func mergePinsOnUpsert(seq *yaml.Node, entry cli.RemoteEntry) cli.RemoteEntry {
 	for _, item := range seq.Content {
 		name := mappingValue(item, "name")
@@ -121,20 +112,14 @@ func mappingValue(m *yaml.Node, key string) *yaml.Node {
 	return nil
 }
 
-// writeRemotesAtomic persists data at path without ever leaving a
-// half-written file: the payload is validated first, an exclusive flock
-// serializes concurrent writers, the previous file is kept as .bak, and
-// the new content goes through a 0600 temp file + fsync + rename + dir
-// fsync (issue #967).
+// writeRemotesAtomic persists data with no half-written state: validate, exclusive flock,
+// .bak backup, 0600 temp + fsync + rename + dir fsync (issue #967).
 func writeRemotesAtomic(path string, data []byte, keepBackup bool) error {
 	return updateRemotesFile(path, func([]byte) ([]byte, error) { return data, nil }, keepBackup)
 }
 
-// updateRemotesFile performs a locked read-modify-write of the remotes
-// file: the current content is read, transformed by mutate, validated,
-// backed up and atomically replaced while holding the flock, so
-// concurrent writers serialize instead of losing each other's updates
-// (issue #967).
+// updateRemotesFile is a locked read-modify-write: read, mutate, validate, backup, atomic
+// replace, all under the flock so concurrent writers serialize (issue #967).
 func updateRemotesFile(path string, mutate func(data []byte) ([]byte, error), keepBackup bool) error {
 	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
@@ -173,8 +158,7 @@ func updateRemotesFile(path string, mutate func(data []byte) ([]byte, error), ke
 	return fsyncDir(dir)
 }
 
-// lockFile takes an exclusive flock on path+".lock" and returns the
-// unlock func.
+// lockFile takes an exclusive flock on path+".lock" and returns the unlock func.
 func lockFile(path string) (func(), error) {
 	lock, err := os.OpenFile(path+".lock", os.O_CREATE|os.O_RDWR, 0o600) //nolint:gosec // operator-configured remotes file path
 	if err != nil {
@@ -205,8 +189,7 @@ func backupExisting(path string) error {
 	return nil
 }
 
-// writeTempRename writes data to a 0600 temp file in dir, fsyncs it and
-// renames it over path.
+// writeTempRename writes a 0600 temp file in dir, fsyncs it, and renames it over path.
 func writeTempRename(dir, path string, data []byte) error {
 	tmp, err := os.CreateTemp(dir, ".remotes-*.tmp")
 	if err != nil {
@@ -248,20 +231,17 @@ func fsyncDir(dir string) error {
 	return nil
 }
 
-// errTokenFileExists is returned by createTokenFile when path already
-// exists (issue #972: never truncate silently).
+// errTokenFileExists is returned when the token file already exists (issue #972: never truncate).
 var errTokenFileExists = errors.New("token file already exists")
 
-// createTokenFile stores a bearer token in a new file at path with mode
-// 0600 (the mode cli.LoadRemotesFile requires). An existing file is left
-// untouched and errTokenFileExists is returned.
+// createTokenFile stores a token in a new 0600 file (the mode cli.LoadRemotesFile
+// requires); an existing file is untouched and errTokenFileExists is returned.
 func createTokenFile(path, token string) error {
 	return writeTokenFile(path, token)
 }
 
-// overwriteTokenFile stores a bearer token at path, replacing any
-// existing file atomically (0600 temp file + fsync + rename), so a
-// failed write never leaves a truncated token behind.
+// overwriteTokenFile stores a token at path, replacing any existing file atomically
+// (0600 temp + fsync + rename), so a failed write never leaves a truncated token.
 func overwriteTokenFile(path, token string) error {
 	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
@@ -270,11 +250,8 @@ func overwriteTokenFile(path, token string) error {
 	return writeTempRename(dir, path, []byte(token+"\n"))
 }
 
-// writeTokenFile creates a new token file at path with mode 0600 and
-// writes token to it. An existing file is left untouched and
-// errTokenFileExists is returned (O_EXCL, so dangling symlinks cannot be
-// clobbered either). The created file is removed again when the write
-// fails, so a half-written token file never blocks the next run.
+// writeTokenFile creates a new 0600 token file (O_EXCL, dangling symlinks cannot be
+// clobbered); a failed write removes the file so it never blocks the next run.
 func writeTokenFile(path, token string) error {
 	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, 0o700); err != nil {

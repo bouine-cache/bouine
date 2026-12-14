@@ -11,9 +11,8 @@ import (
 	bouinecfg "github.com/bouine-cache/bouine/internal/config"
 )
 
-// runConfigFileDiff previews a deploy: both files go through
-// bouinecfg.Load (so defaults are filled and both sides are validated),
-// then every differing leaf is reported with its YAML path.
+// runConfigFileDiff previews a deploy: both files go through bouinecfg.Load (defaults
+// filled, both validated), then each differing leaf is reported with its YAML path.
 func runConfigFileDiff(cmd *cobra.Command, pathA, pathB string) error {
 	a, err := bouinecfg.Load(pathA)
 	if err != nil {

@@ -21,16 +21,14 @@ import (
 	"github.com/bouine-cache/bouine/internal/server"
 )
 
-// reloadFn serves POST /v1/config/reload (bouine config reload,
-// issue #817, phase 1: hot-config knobs). A parse or validation
-// failure leaves the running daemon untouched — the error carries the
-// file path and the load error, nothing else happens. Knob-level
-// refusals (e.g. eject_for on a reaper-less pool) apply the rest of
-// the hot subset and surface under needs_restart, per the issue's
-// "explicit report of what could not be applied". On success the
-// registry's notion of the file config swaps to the reloaded file so
-// drift reporting (`bouine config diff`) answers against what the
-// last reload loaded.
+// reloadFn serves POST /v1/config/reload (bouine config reload, issue #817,
+// phase 1: hot-config knobs). A parse or validation failure leaves the
+// running daemon untouched. Knob-level refusals (e.g. eject_for on a
+// reaper-less pool) apply the rest of the hot subset and surface under
+// needs_restart, per the issue's "explicit report of what could not be
+// applied". On success the registry's file-config notion swaps to the
+// reloaded file so drift reporting (`bouine config diff`) answers against
+// the last reload.
 func (e *engine) reloadFn(rs *runState, reloads *prometheus.CounterVec) func(context.Context, admin.ConfigReloadRequest) (admin.ConfigReloadResult, error) {
 	return func(ctx context.Context, req admin.ConfigReloadRequest) (admin.ConfigReloadResult, error) {
 		if !e.cfg.Experimental.ConfigReload {
@@ -124,13 +122,11 @@ func allPeersAcked(results []cluster.ConfigReloadPeerResult) bool {
 	return true
 }
 
-// applyReload applies the hot-appliable subset of newCfg through the
-// knob registry and classifies everything else. Two passes keep the
-// hot subset as atomic as its parts: pre-validate every differing
-// knob (the values come from a validated file, but capability errors
-// like a reaper-less eject_for can still refuse), then apply. The
-// cold-only diff compares against e.cfg — the boot config the daemon
-// actually runs with, since no reload can change cold fields.
+// applyReload applies the hot-appliable subset of newCfg through the knob
+// registry and classifies everything else. Pre-validating every differing
+// knob before applying keeps the hot subset as atomic as its parts
+// (capability errors like a reaper-less eject_for can still refuse); the
+// cold-only diff compares against e.cfg — no reload can change cold fields.
 func (e *engine) applyReload(rs *runState, newCfg *config.Config) admin.ConfigReloadResult {
 	var res admin.ConfigReloadResult
 	type pending struct {
@@ -163,8 +159,7 @@ func (e *engine) applyReload(rs *runState, newCfg *config.Config) admin.ConfigRe
 	}
 
 	// The cold-only diff compares against the boot config e.cfg (cold
-	// fields never change at runtime — the running truth for them is
-	// always the boot config), while knob coverage is name-keyed
+	// fields never change at runtime); knob coverage is name-keyed
 	// against both the boot and last-applied configs.
 	covered := reloadCoveredPaths(newCfg, rs, oldSnapshotCfg(e, rs))
 	for _, row := range configdiff.Configs(e.cfg, newCfg) {
@@ -202,14 +197,12 @@ func coveredPath(path string, covered map[string]struct{}) bool {
 	return false
 }
 
-// reloadCoveredPaths returns the config paths a reload actually
-// applies, in configdiff.Configs vocabulary: the global knob paths, the
-// per-pool passive health fields of pools live in BOTH the old and new
-// configs, and the whole routes[]/upstream_pools[] surface when the
-// phase-2 swap covers it (issue #951). Proposal 6: name-keyed — the
-// index in the path comes from the NEW file, and membership is
-// checked by name on both sides, so inserting a pool at index 0 does
-// not misclassify coverage.
+// reloadCoveredPaths returns the config paths a reload applies, in
+// configdiff.Configs vocabulary: the global knob paths, the passive
+// health fields of pools in BOTH configs, and the whole routes[]/
+// upstream_pools[] surface (phase 2, issue #951). Name-keyed (proposal
+// 6): the path index comes from the NEW file, membership is name-checked
+// on both sides, so a pool inserted at index 0 is not misclassified.
 func reloadCoveredPaths(cfg *config.Config, rs *runState, oldCfg *config.Config) map[string]struct{} {
 	covered := map[string]struct{}{
 		"cluster.ban_ttl":      {},
@@ -244,17 +237,13 @@ func (e *engine) reloadMetrics() *prometheus.CounterVec {
 	return reloads
 }
 
-// configSnapshot is the immutable hot-swappable state published
-// through the engine's atomic pointer (issue #951, phase 2): the
-// route table plus the pool registry, plus the last-applied resolved
-// config (the single source of truth for drift reporting — the phase-1
-// hotCfg atomic is folded in here) and the monotonic config
-// generation used by the cluster fan-out loop guard and the
-// generation-skew convergence alarm.
-//
-// The snapshot is built whole and swapped with one atomic store, so a
-// reload that fails anywhere during the build leaves the running
-// snapshot untouched (per-class atomicity, decision 2).
+// configSnapshot is the immutable hot-swappable state published through
+// the engine's atomic pointer (issue #951, phase 2): route table, pool
+// registry, the last-applied resolved config (the single source of
+// truth for drift reporting), and the monotonic generation used by the
+// fan-out loop guard and the generation-skew convergence alarm. Built
+// whole and swapped with one atomic store, so a failed build leaves the
+// running snapshot untouched (per-class atomicity, decision 2).
 type configSnapshot struct {
 	// cfg is the resolved config that produced this snapshot (after
 	// config.Load + Validate). Drift reporting and the fan-out hash
@@ -280,17 +269,15 @@ type configSnapshot struct {
 
 // routeIdentity is the validated unique identity of a route (decision
 // 12): the name (explicit or auto-derived by Validate) plus the full
-// match predicate, mirroring the uniqueness check in
-// config.Validate (loader.go). It keys the name-keyed diff and the
-// handler reuse map.
+// match predicate, mirroring config.Validate's uniqueness check
+// (loader.go). It keys the name-keyed diff and handler reuse map.
 func routeIdentity(rc config.Route) string {
 	return rc.Name + "|" + rc.Match.Host + "|" + rc.Match.PathLabel() + "|" + fmt.Sprintf("%v", rc.Match.Methods)
 }
 
 // keyFormFingerprint is the cache-key-form-affecting subset of a route
-// (decision 7): any change to the (identity -> key form) set —
-// additions, removals, renames, and in-place edits — fires the
-// all-peers-ack gate.
+// (decision 7): any addition, removal, rename, or in-place edit to the
+// (identity -> key form) set fires the all-peers-ack gate.
 func keyFormFingerprint(rc config.Route) string {
 	k := rc.Cache.Key
 	b, _ := json.Marshal([]any{
@@ -329,16 +316,11 @@ func keyFormChanged(oldCfg, newCfg *config.Config) bool {
 // resolvedConfigSHA256 is the fan-out payload hash (decision 8): the
 // SHA-256 of the canonical YAML marshal of the RESOLVED config, never
 // the file bytes — config.Load interpolates ${VAR} per daemon, so
-// identical files can resolve differently across peers. YAML (not
-// JSON) because the config tree's MarshalJSON on some leaf types
-// renders display strings (e.g. ByteSize), which would make the hash
-// depend on marshal flavor; YAML marshals the raw typed values.
-//
-// The per-node fields (listen.* ports, cluster.node_name/join) are
-// zeroed before hashing: they are legitimately different across peers
-// and must not count as divergence. The hazard this hash exists to
-// catch is ${VAR} interpolation and file content differing on the
-// shared, replicated fields.
+// identical files can resolve differently across peers. YAML, not JSON:
+// MarshalJSON renders display strings on some leaf types (e.g.
+// ByteSize); YAML marshals the raw typed values. The per-node fields
+// (listen.*, cluster.node_name/join) are zeroed before hashing: they
+// legitimately differ across peers and must not count as divergence.
 func resolvedConfigSHA256(cfg *config.Config) string {
 	c := *cfg
 	c.Listen = config.Listen{}
@@ -355,13 +337,10 @@ func resolvedConfigSHA256(cfg *config.Config) string {
 
 // swapPools reconciles the pool registry between old and new configs
 // (decisions 1 and 11): pools present in both keep their *origin.Pool
-// object and get their target list swapped under the pool mutex
-// (unchanged addrs keep their *Target objects); added pools are
-// constructed fresh; removed pools are returned for Close.
-//
-// The connect.* and health.active.* settings of existing pools are
-// cold (baked into the fasthttp.Client at boot / boot-started probe
-// goroutines), so only the target list moves.
+// object and get their target list swapped under the pool mutex (see
+// mergeTargets); added pools are built fresh; removed pools are
+// returned for Close. connect.* and health.active.* are cold — baked
+// into the fasthttp.Client and probes at boot — so only targets move.
 func (e *engine) swapPools(newCfg *config.Config, oldPools map[string]*origin.Pool, metrics *origin.Metrics) (map[string]*origin.Pool, []*origin.Pool, error) {
 	newPools := make(map[string]*origin.Pool, len(newCfg.UpstreamPools))
 	var removed []*origin.Pool
@@ -430,11 +409,10 @@ func (e *engine) applyConfigReload(ctx context.Context, rs *runState, newCfg *co
 	}
 
 	// (b)+(c) route table build: reuse unchanged routeEntries, build
-	// handlers for changed routes against the correct pool objects.
-	// Built BEFORE the store so a build failure leaves the running
-	// snapshot untouched; the pool target swaps from (a) already
-	// landed, which is the documented benign window (routes and target
-	// lists are independent dimensions).
+	// changed routes against the new pool objects. Built BEFORE the store
+	// so a build failure leaves the running snapshot untouched; the pool
+	// target swaps from (a) already landed — the documented benign window
+	// (routes and target lists are independent dimensions).
 	tb, newHandlers, changedHandlers, ok := e.buildRouteTableForReload(rs, oldCfg, newCfg, old, newPools, reloads, &res)
 	if !ok {
 		return res, old.gen, false

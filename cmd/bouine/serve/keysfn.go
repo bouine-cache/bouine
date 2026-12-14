@@ -13,13 +13,12 @@ import (
 )
 
 // keysFindFn builds the GET /v1/keys/find provider (bouine keys find,
-// issue #816): compute the primary key for a URL exactly the way the
-// data plane does — the matched route's key policy, falling back to
-// the default host-ful policy — then report this node's state via the
-// side-effect-free storage probe. No storage enumeration anywhere:
-// the deterministic key makes "look up this URL" a single map probe.
-// With peer=true in cluster mode the ring owner is queried over the
-// peer channel so the operator sees both ends of the miss.
+// issue #816): compute the URL's primary key as the data plane does (the
+// matched route's key policy, else the default host-ful one), then report
+// this node's state via the side-effect-free probe: the deterministic key
+// makes "look up this URL" a single map probe, never an enumeration.
+// peer=true in cluster mode also queries the ring owner (both ends of
+// the miss).
 func (e *engine) keysFindFn(rs *runState) func(ctx context.Context, rawURL string, peer bool) (admin.KeysFindResult, error) {
 	return func(ctx context.Context, rawURL string, peer bool) (admin.KeysFindResult, error) {
 		label, handler, policy := routeForURL(rs, rawURL)
@@ -65,17 +64,14 @@ func (e *engine) keysFindFn(rs *runState) func(ctx context.Context, rawURL strin
 }
 
 // keysTopFn builds the GET /v1/keys/top and /v1/keys/recent provider
-// (bouine keys top/recent, issue #816): the URL ring's recorded
-// traffic, most requests first ("top") or latest activity first
-// ("recent"). The ring is a sampled request-traffic view — it records
-// non-HIT results over URL prefixes — not a storage inventory, which
-// is why the endpoint is named after the ring, not the store.
-// The default (node=false, issue #971) is the merge of
-// every peer's ring from one peer-metrics fan-out through the
-// dashboard aggregator, so a load-balanced admin Service no longer
-// yields a silently partial traffic view; Peers/Partial report which
-// nodes answered and which were stale. node=true serves this node's
-// ring only (also the fallback when no dashboard handler is wired).
+// (bouine keys top/recent, issue #816): the URL ring's recorded traffic,
+// most requests first ("top") or latest activity first ("recent") — a
+// sampled request-traffic view, not a storage inventory, hence the
+// ring-named endpoint. The default (node=false, issue #971) merges every
+// peer's ring via one peer-metrics fan-out through the dashboard
+// aggregator, so a load-balanced admin Service is never silently partial
+// (Peers/Partial report who answered, who was stale). node=true serves
+// this node's ring only (the fallback when no dashboard is wired).
 func (e *engine) keysTopFn(rs *runState, dash *dashboard.Handler) func(ctx context.Context, kind, class string, limit int, node bool) admin.KeysTopResult {
 	return func(ctx context.Context, kind, class string, limit int, node bool) admin.KeysTopResult {
 		result := admin.KeysTopResult{
@@ -109,15 +105,12 @@ func (e *engine) keysTopFn(rs *runState, dash *dashboard.Handler) func(ctx conte
 	}
 }
 
-// keysTopClusterEntries fans out to every peer's /v1/peer/metrics
-// (one round-trip through the dashboard aggregator, the same path
-// the default `status` uses), merges the per-peer URL stats, and sorts
-// the merge with the local listing's ordering. The answering peer's
-// coverage is recorded on result; any stale or missing peer marks the
-// listing partial (issue #971 phase 3: never silently substitute
-// stale data). Caveat: per-peer sample rates can differ transiently
-// (hot config), so cluster numbers are approximate across differing
-// sample rates.
+// keysTopClusterEntries fans out to every peer's /v1/peer/metrics (one
+// aggregator round-trip, as the default `status` uses), merges the
+// per-peer URL stats, and sorts with the local listing's ordering; any
+// stale or missing peer marks the listing partial (issue #971 phase 3:
+// never silently substitute stale data). Caveat: per-peer sample rates
+// can differ (hot config), so cluster numbers are approximate.
 func keysTopClusterEntries(ctx context.Context, dash *dashboard.Handler, kind, class string, limit int, result *admin.KeysTopResult) []observability.URLTopStat {
 	peers := dash.ClusterMetricsSnapshot(ctx)
 	summaries := make([]observability.MetricsSummary, 0, len(peers))

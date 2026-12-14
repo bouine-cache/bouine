@@ -15,16 +15,13 @@ import (
 	"github.com/bouine-cache/bouine/pkg/header"
 )
 
-// explainURL recomputes the full cache decision chain for rawURL
-// against this node's stored view (issue #814). Read-only by
-// construction: every store read goes through the side-effect-free
-// Probe (the same surface bouine keys uses, issue #816), variant
-// enumeration rides the handler's variant index, and ban details come
-// from the lazy registry. The request context is the pinned nominal
-// request: browser-dialect Accept-Encoding, no other Vary-affecting
-// headers. The context parameter is the admin ExplainFn contract
-// (Config.ExplainFn); explain's store reads go through Probe, which
-// does not take one.
+// explainURL recomputes the full cache decision chain for rawURL against
+// this node's stored view (issue #814). Read-only by construction: store
+// reads go through the side-effect-free Probe (bouine keys' surface,
+// issue #816), variants ride the handler's variant index, bans come from
+// the lazy registry. Requests evaluate as the pinned nominal one
+// (browser-dialect Accept-Encoding, no other Vary headers); the ctx
+// parameter exists only for the admin ExplainFn contract.
 func explainURL(_ context.Context, rawURL string, rs *runState) admin.ExplainResult {
 	now := time.Now()
 	result := admin.ExplainResult{URL: rawURL}
@@ -56,20 +53,16 @@ func explainURL(_ context.Context, rawURL string, rs *runState) admin.ExplainRes
 	return result
 }
 
-// explainOwnerTargeted implements the default (cluster-view) read of
-// GET /v1/explain (issue #971): the owner-targeted document. In strong
-// cluster mode only the ring owner stores (non-owners forward fills
-// via /v1/peer/put), so when this node is not the owner the local
-// document is necessarily partial and the authoritative one is the
-// owner's, fetched over the peer explain RPC bounded by
-// PeerFetchTimeout. When this node IS the owner, or the cluster is
-// disabled, the local document is the answer. In eventual mode there
-// is no storage-affine owner — every node caches independently — so
-// the local document is the complete answer for the answering node
-// (the document names it in Cluster.Node) and is not marked partial.
-// An owner fetch failure (unreachable peer, or an older peer answering
-// 404 on the new RPC) likewise falls back to local with partial=true:
-// a peer outage never hides local state.
+// explainOwnerTargeted implements the default (cluster-view) read of GET
+// /v1/explain (issue #971): the owner-targeted document. In strong mode
+// only the ring owner stores (non-owners forward fills via /v1/peer/put),
+// so a non-owner fetches the owner's authoritative document over the peer
+// explain RPC (PeerFetchTimeout); this node being the owner, or no
+// cluster, answers locally. In eventual mode every node caches
+// independently, so the local document is the complete answer (named in
+// Cluster.Node, never marked partial). An owner fetch failure (unreachable
+// peer, or an older peer 404ing the RPC) falls back to local with
+// partial=true: a peer outage never hides local state.
 func explainOwnerTargeted(ctx context.Context, rawURL string, rs *runState) admin.ExplainResult {
 	local := func() admin.ExplainResult { return explainURL(ctx, rawURL, rs) }
 	if rs.clusterNode == nil || rs.peerFetcher == nil {
@@ -113,24 +106,21 @@ func explainOwnerTargeted(ctx context.Context, rawURL string, rs *runState) admi
 	return doc
 }
 
-// explainResolve mirrors the data plane's two-step lookup (the
-// primary carries the stored Vary metadata; the nominal request's
-// variant key selects the bucket) on top of the side-effect-free
-// Probe. The variant section fills as a side effect: the stored Vary
-// and the nominal bucket. Returns the resolved entry's state (nil on
-// variant-absent, not-stored, or banned-present — a lazily banned
-// entry is a miss on the next lookup, which is the question explain
-// answers).
+// explainResolve mirrors the data plane's two-step lookup (the primary
+// carries the stored Vary metadata; the nominal request's variant key
+// selects the bucket) on top of Probe, filling the variant section as a
+// side effect. Returns the resolved entry's state — nil on variant-absent,
+// not-stored, or banned (a lazily banned entry is a miss on the next
+// lookup, the question explain answers).
 func explainResolve(rs *runState, key api.Key, policy *cache.KeyPolicy, nominal header.Map, out *admin.ExplainVariant) (st api.KeyState, present, banned bool) {
 	primary, ok := rs.store.Probe(key)
 	if !ok {
 		return api.KeyState{}, false, false
 	}
 	if primary.Banned {
-		// A lazily banned entry is a miss on the next lookup (the
-		// data plane's Get evicts it) — but it physically sits in the
-		// tier, so the freshness data below still explains what was
-		// there: a full life under a banned headline is the answer.
+		// A lazily banned entry is a miss on the next lookup, but it
+		// physically sits in the tier, so the freshness data below
+		// still explains what was there.
 		return primary, true, true
 	}
 	if primary.Vary == "" {
@@ -158,12 +148,10 @@ func explainResolve(rs *runState, key api.Key, policy *cache.KeyPolicy, nominal 
 	return variant, true, false
 }
 
-// explainStoredVariants enumerates the live variants of the primary
-// key through the handler's variant index, resolving each with
-// Probe so index staleness (evicted-but-listed entries)
-// self-corrects — O(variants of this key), never a store scan.
-// Bucket labels probe the fixed encoding-bucket space against the
-// stored assertion key; non-encoding Vary keeps its hex only.
+// explainStoredVariants enumerates the primary key's live variants through
+// the handler's variant index, resolving each with Probe so staleness
+// (evicted-but-listed) self-corrects — never a store scan. Bucket labels
+// probe the fixed encoding-bucket space; non-encoding Vary keeps hex only.
 func explainStoredVariants(rs *runState, h *cache.Handler, key api.Key, policy *cache.KeyPolicy, out *admin.ExplainVariant) {
 	if h == nil {
 		return
@@ -188,11 +176,10 @@ func explainStoredVariants(rs *runState, h *cache.Handler, key api.Key, policy *
 	}
 }
 
-// probeVariantBucket resolves the human label of a stored variant by
-// testing the known encoding buckets against the variant's stored
-// assertion key — the same BuildVaryKey that stamped it, so the
-// label cannot lie. O(4) hash computations, cold path. Empty when
-// the Vary is not Accept-Encoding alone.
+// probeVariantBucket resolves a stored variant's human label by
+// testing the known encoding buckets against its stored assertion
+// key — the same BuildVaryKey that stamped it, so the label cannot
+// lie. O(4) hashes, cold path; empty for non-Accept-Encoding Vary.
 func probeVariantBucket(vary, varyKey string, policy *cache.KeyPolicy) string {
 	if !isAcceptEncodingOnly(vary) {
 		return ""
@@ -221,12 +208,11 @@ func explainStored(st api.KeyState, present bool) admin.ExplainStored {
 	return out
 }
 
-// explainCacheability re-derives whether this route would store a
-// response like the stored one — the same IsCacheableWithDefault
-// call the fill path makes, evaluated on the stored status and the
-// merged Cache-Control the codec carries (ADR-0053). Nothing
-// stored (or no matching route) means "unknown": the verdict is a
-// property of a response, and explain never fetches one.
+// explainCacheability re-derives whether this route would store a response
+// like the stored one — the same IsCacheableWithDefault call the fill path
+// makes on the stored status and the codec's merged Cache-Control (ADR-0053).
+// Nothing stored (or no route) is "unknown": the verdict is a property
+// of a response, and explain never fetches one.
 func explainCacheability(h *cache.Handler, st api.KeyState, present bool, nominal header.Map) admin.ExplainCacheability {
 	out := admin.ExplainCacheability{Verdict: "unknown"}
 	if !present || h == nil {
@@ -243,25 +229,21 @@ func explainCacheability(h *cache.Handler, st api.KeyState, present bool, nomina
 	return out
 }
 
-// explainBans reports the active lazy bans the URL is subject to.
-// With the entry present, its stored surrogate keys participate too
-// (the host and path the matcher reads are the request's, which
-// explain's URL supplies). When the eager ban scan already deleted
-// the entry, a URL-shaped candidate with a zero StoredAt stands in
-// — subject to every active ban, which is exactly the "would this
-// ban have invalidated this URL" question. Surrogate-key bans
-// cannot match a URL alone; they surface only while the entry is
-// still stored.
+// explainBans reports the active lazy bans the URL is subject to; with
+// the entry present, its stored surrogate keys participate too. When the
+// eager ban scan already deleted the entry, a URL-shaped candidate with
+// a zero StoredAt stands in — subject to every active ban, exactly the
+// "would this ban have invalidated this URL" question. Surrogate-key
+// bans cannot match a URL alone; they surface only while stored.
 func explainBans(rs *runState, rawURL string, key api.Key, st api.KeyState, present bool) []admin.ExplainBan {
 	candidate := urlCandidateObject(rawURL, key)
 	if candidate == nil {
 		return nil
 	}
 	if present {
-		// The entry's stored-at makes the candidate subject to exactly
-		// the bans the real object is subject to — same exemption
-		// rule, same predicates; a now() stamp would read as a post-ban
-		// fill and wrongly exempt it.
+		// The entry's stored-at makes the candidate subject to exactly the
+		// bans the real object is — same exemption rule and predicates; a
+		// now() stamp would read as a post-ban fill and wrongly exempt it.
 		if storedAt, err := time.Parse(time.RFC3339, st.StoredAt); err == nil {
 			candidate.StoredAt = storedAt
 		}
@@ -287,8 +269,7 @@ func explainBans(rs *runState, rawURL string, key api.Key, st api.KeyState, pres
 // explainCluster reports the ring owner for the key: the peer name,
 // whether this node is it, and this node's own name so the document
 // names the answering pod behind a load-balanced admin Service
-// (issue #971). No ring (cluster disabled or empty) means this node
-// owns everything.
+// (issue #971). No ring means this node owns everything.
 func explainCluster(rs *runState, key api.Key) admin.ExplainCluster {
 	node := ""
 	if rs.rings != nil {
@@ -307,14 +288,12 @@ func explainCluster(rs *runState, key api.Key) admin.ExplainCluster {
 	return out
 }
 
-// explainVerdict folds freshness into the final verdict and reason,
-// in the order the data plane would experience them: a lazily
-// banned entry is a miss on next lookup (explainResolve already
-// dropped it, and the ban descriptors carry the why), an expired
-// one a miss, a fresh one a hit, a stale one inside its swr/sie
-// window a stale-hit. The freshness data is always reported when an
-// entry exists — a banned entry's remaining life explains that
-// freshness was not the problem.
+// explainVerdict folds freshness into the final verdict and reason in
+// data-plane order: lazily banned is a miss on next lookup (explainResolve
+// already dropped it; the ban descriptors carry the why), expired a miss,
+// fresh a hit, stale inside its swr/sie window a stale-hit. Freshness data
+// is always reported when an entry exists — a banned entry's remaining
+// life shows freshness was not the problem.
 func explainVerdict(result *admin.ExplainResult, st api.KeyState, present, banned bool, now time.Time) {
 	if present {
 		result.TTL = explainTTL(st, now)
@@ -357,10 +336,9 @@ func explainVerdict(result *admin.ExplainResult, st api.KeyState, present, banne
 }
 
 // explainTTL renders the freshness lifecycle from the probed state:
-// verdict per zone and the remaining life inside the current zone
-// (the CLI bar's remaining fuel). KeyState carries raw facts only;
-// the age math and the clock live here, per its documented
-// contract.
+// verdict per zone and the remaining life inside the current zone (the
+// CLI bar's remaining fuel). KeyState carries raw facts only; the
+// age math and the clock live here, per its documented contract.
 func explainTTL(st api.KeyState, now time.Time) admin.ExplainTTL {
 	ttl := time.Duration(st.TTLSeconds) * time.Second
 	swr := time.Duration(st.SWRSeconds) * time.Second

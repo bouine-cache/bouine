@@ -31,13 +31,12 @@ import (
 
 type engine struct {
 	// hotCfg is the config the hot-knob registry reports file values
-	// from: the boot config at startup, swapped to each successfully
-	// reloaded config (issue #817) so drift reporting answers against
-	// the last-loaded file. The boot truth in cfg never changes —
-	// cold fields always describe what is actually running. Phase 2
-	// (#951) folds the last-applied config into runState.snapshot.cfg,
-	// which new code must read instead. Pointer-bearing fields lead
-	// the struct so the GC scan prefix stays minimal (fieldalignment).
+	// from: the boot config at startup, swapped to each reloaded
+	// config (issue #817) so drift reporting answers against the
+	// last-loaded file; e.cfg stays the boot truth for cold fields,
+	// and the last-applied config lives in runState.snapshot.cfg
+	// (#951), which new code must read. Pointer-bearing fields lead
+	// the struct (fieldalignment).
 	hotCfg atomic.Pointer[config.Config]
 
 	startTime  time.Time
@@ -80,11 +79,11 @@ type runState struct {
 
 	// fastPathHandlers holds one FastPathHandler per cache-enabled
 	// route (proxied and cached-static), built from that route's
-	// Handler so pool/policy attribution matches the slow path
-	// (issue #696). The engine wires SWR/peer closures onto them and
-	// exposes them to the listeners through the router's route table
-	// (buildRouter). nil entries never occur: routes without a cache
-	// handler register no fast path at all.
+	// Handler so pool/policy attribution matches the slow path (issue
+	// #696); SWR/peer closures are wired onto them and the listeners
+	// reach them through the router's route table (buildRouter). nil
+	// entries never occur: routes without a cache handler register no
+	// fast path.
 	fastPathHandlers []*cache.FastPathHandler
 
 	// router is the data-plane router built by buildHandler/buildRouter;
@@ -104,10 +103,9 @@ type runState struct {
 	peersFn        func() []api.PeerInfo
 	clusterMetrics *cluster.Metrics
 
-	// snapshot is the atomic hot-swappable routes+pools snapshot
-	// (issue #951 phase 2), published at boot by buildRouter and
-	// swapped by config reload. The route table inside it is what the
-	// router serves from. hotCfg is folded into snapshot.cfg.
+	// snapshot is the atomic hot-swappable routes+pools snapshot (issue
+	// #951 phase 2), published at boot and swapped by config reload;
+	// the router serves from its route table.
 	snapshot atomic.Pointer[configSnapshot]
 	// originMetrics is the origin metrics registry built at boot, kept
 	// so reload-built pools share the same collectors.
@@ -199,10 +197,9 @@ func (e *engine) applyRuntimeTuning() {
 func (e *engine) run(ctx context.Context) error {
 	e.applyRuntimeTuning()
 
-	// Create the sequencer early so the readiness gate is available
-	// before initSubsystems. The admin server (started below) wires
-	// ReadyFn to seq.IsReady, which checks both the shutdown flag and
-	// all registered startup conditions.
+	// Create the sequencer early so the readiness gate is available before
+	// initSubsystems; the admin server wires ReadyFn to seq.IsReady, which
+	// checks the shutdown flag and every startup condition.
 	seq := shutdown.NewSequencer(e.logger)
 	seq.Gate().Register("store-loaded")
 	seq.Gate().Register("listeners-bound")
@@ -219,10 +216,9 @@ func (e *engine) run(ctx context.Context) error {
 		return result
 	}
 
-	// Create a DrainFn closure for the /drain preStop endpoint. It marks
-	// the pod as not-ready (so /readyz starts failing and kube-proxy
-	// deregisters the pod) and then blocks for the configured drain
-	// duration to give endpoint propagation time before SIGTERM arrives.
+	// Create a DrainFn closure for the /drain preStop endpoint: mark the
+	// pod not-ready (so /readyz fails and kube-proxy deregisters it),
+	// then block the drain duration so endpoints propagate before SIGTERM.
 	drainDuration := e.cfg.Admin.DrainDuration
 	if drainDuration <= 0 {
 		drainDuration = 10 * time.Second
@@ -234,9 +230,8 @@ func (e *engine) run(ctx context.Context) error {
 	}
 
 	// Start a minimal admin server (healthz/readyz/version only) before
-	// initSubsystems so K8s probes can reach the admin port during the
-	// potentially long store-loading phase. The full admin handler is
-	// swapped in after subsystems are ready.
+	// initSubsystems so K8s probes can reach the admin port during store
+	// loading; the full admin handler is swapped in after.
 	g := supervised.NewGroup(ctx, e.logger)
 	adminAddr := e.adminAddr()
 	minimalAdmin := admin.NewMinimal(adminAddr, seq.IsReady, conditionsFn, drainFn, e.logger)
@@ -270,22 +265,19 @@ func (e *engine) run(ctx context.Context) error {
 	e.startClusterJoin(g, rs)                                        // gossip join with retry against seed peers
 	e.registerShutdownSteps(g, rs)                                   // ordered drain: readiness, store flush, cluster leave
 
-	// Listeners are started by startListeners (synchronous call above
-	// starts the supervised goroutines). Mark ready after the call
+	// startListeners binds synchronously above; mark ready after it
 	// returns — by then the listeners are bound.
 	seq.Gate().MarkReady("listeners-bound")
 	updateStartupMetrics(seq, rs.startupMetrics)
 
-	// Cluster join runs in a supervised goroutine (startClusterJoin) and
-	// does not gate readiness. This avoids a StatefulSet bootstrapping
-	// deadlock where pod-0 can't join because pod-1 hasn't started, but
-	// pod-1 won't start until pod-0 is ready.
+	// Cluster join runs in a supervised goroutine and does not gate
+	// readiness, avoiding a StatefulSet bootstrap deadlock (pod-0 can't
+	// join until pod-1 starts; pod-1 won't start until pod-0 is ready).
 	e.logStartupCompletion(ctx, seq, rs, startupBegin)
 
-	// Pool probe/reaper goroutines started by reload swaps live on
-	// rs.reloadG; wait for them too so they don't outlive the engine
-	// (issue #951 decision 11). Their context derives from the run
-	// context, so they stop when g.Wait() returns below.
+	// Reload-started pool goroutines live on rs.reloadG (issue #951
+	// decision 11); wait for them too so they don't outlive the engine —
+	// their context derives from the run context.
 	go func() { _ = rs.reloadG.Wait() }()
 	return g.Wait()
 }

@@ -34,15 +34,11 @@ import (
 )
 
 // buildStore creates a TieredStore (hot + warm + WAL) when WarmDir is
-// configured, or a plain HotStore for ephemeral/dev deployments.
-// warmMetrics, when non-nil, is injected into the warm store so it can
-// increment over-budget, eviction, and compaction counters inline.
-// walMetrics, when non-nil, is injected into the WAL log so it can
-// record write duration, queue depth, and write count metrics.
-// pools, when non-empty, arms the TTL reaper's stayin_alive grace gate
-// (ADR-0051): graced entries are reaped only while their origin pool
-// still has a healthy target. An empty map leaves the gate unset —
-// the store reaps every expired entry (historical behavior).
+// configured, or a plain HotStore otherwise. warmMetrics and walMetrics,
+// when non-nil, are injected into the warm store and WAL log for their
+// inline counters. pools, when non-empty, arms the TTL reaper's
+// stayin_alive grace gate (ADR-0051): graced entries are reaped only
+// while their origin pool still has a healthy target.
 func (e *engine) buildStore(warmMetrics *warm.Metrics, walMetrics *wal.Metrics, pools map[string]*origin.Pool) (storage.Store, error) {
 	hotAlgo := e.cfg.Storage.HotEvictionAlgorithm
 	if hotAlgo == "" {
@@ -84,13 +80,12 @@ func (e *engine) buildStore(warmMetrics *warm.Metrics, walMetrics *wal.Metrics, 
 	})
 }
 
-// mayReapDecider builds the HotStore's TTL-reaper grace gate
-// (ADR-0051). An expired KeepGrace entry may be reaped only while the
-// route's origin pool can still refill a miss; when every target is
-// ejected the entry is held so the stayin_alive route keeps serving
-// stale through the outage. Ungraced entries, unknown pools (and
-// pool-less routes, whose Pool stamp is empty) always reap — grace
-// cannot engage without a resolvable health signal.
+// mayReapDecider builds the TTL-reaper grace gate (ADR-0051): an
+// expired KeepGrace entry is reaped only while its origin pool can
+// still refill a miss — when every target is ejected the entry is
+// held so the stayin_alive route serves stale through the outage.
+// Ungraced entries and unknown or pool-less routes always reap:
+// grace needs a resolvable health signal.
 func mayReapDecider(pools map[string]*origin.Pool) func(obj *api.Object) bool {
 	return func(obj *api.Object) bool {
 		if !obj.KeepGrace {
@@ -331,17 +326,13 @@ func buildPoolConfig(pc config.UpstreamPool, logger observability.Logger, metric
 	}
 }
 
-// outboundFastOpenDialControl returns a net.Dialer Control that
-// enables outbound TCP Fast Open (TCP_FASTOPEN_CONNECT) on every dial
-// of the surface named what ("origin" or "peer", used in the startup
-// log), or nil when disabled or unsupported. Defaults to disabled —
-// an unset connect.tcp_fast_open / cluster.peer_tcp_fast_open stays
-// unwired; set the key to true to opt in. The option is probed once
-// here so a kernel without it (pre-4.11) skips the Control entirely
-// instead of paying a failing setsockopt on every dial. Per-socket
-// failures inside the Control are best-effort and never fail the
-// dial: TFO is advisory, and a latency optimization must not
-// manufacture connection errors.
+// outboundFastOpenDialControl returns a net.Dialer Control enabling
+// outbound TCP Fast Open (TCP_FASTOPEN_CONNECT) on every dial of the
+// surface named what, or nil when disabled or unsupported — probed
+// once here so a kernel without the option skips the Control instead
+// of paying a failing setsockopt per dial. Per-socket failures are
+// best-effort: TFO is advisory and must not manufacture connection
+// errors.
 func outboundFastOpenDialControl(enabled *bool, what string, logger observability.Logger) func(network, addr string, c syscall.RawConn) error {
 	if !boolDefault(enabled, false) {
 		return nil
@@ -363,15 +354,12 @@ func outboundFastOpenDialControl(enabled *bool, what string, logger observabilit
 	}
 }
 
-// resolveRouteFetchTimeout applies the per-route origin-fetch timeout
-// resolution order: an explicit cache.fetch_timeout wins; otherwise the
-// route inherits the pool's connect.response_header_timeout (resolved
-// with its built-in default by origin.NewPool), so a route without its
-// own knob keeps today's effective origin-wait bound. With the pool
-// client no longer carrying a client-level ReadTimeout cap (see
-// newOriginClient), this is the only defaulting site — an unset value
-// must never fall through to cache.defaultFetchTimeout (60s), which
-// would silently double the historical origin wait.
+// resolveRouteFetchTimeout: an explicit cache.fetch_timeout wins;
+// otherwise the route inherits the pool's resolved
+// connect.response_header_timeout. This is the only defaulting site —
+// an unset value must never fall through to
+// cache.defaultFetchTimeout (60s), which would silently double the
+// historical origin wait.
 func resolveRouteFetchTimeout(rc config.Route, p *origin.Pool) time.Duration {
 	if rc.Cache.FetchTimeout > 0 {
 		return rc.Cache.FetchTimeout
@@ -382,24 +370,15 @@ func resolveRouteFetchTimeout(rc config.Route, p *origin.Pool) time.Duration {
 	return 0
 }
 
-// buildRouter constructs the server.Router by iterating over the route table
-// and wiring each route to its upstream pool and cache handler. For every route
-// it resolves connection settings (dial timeout, keep-alive, optional hedge
-// transport) from the matching upstream pool config, then builds a
-// cache.Handler that owns the RFC 9111 state machine for that route.
+// buildRouter constructs the server.Router: each route resolves its
+// connection settings from its pool, then builds a cache.Handler that
+// owns the RFC 9111 state machine. A pool route with cache.enabled:
+// false (ADR-0074) is wired by buildDisabledPoolRoute instead.
 //
-// A pool route with cache.enabled: false (ADR-0074) is wired by
-// buildDisabledPoolRoute instead.
-//
-// Cluster extensions are wired here rather than in cache.Handler so that the
-// handler itself stays cluster-agnostic:
-//
-//   - In strong mode, OwnerFn and PeerFetch are set so on a MISS the handler
-//     can route the request to the consistent-hash owner node.
-//   - In eventual mode neither is set; every node caches independently.
-//
-// All cache handlers are collected into rs.handlers; the engine
-// filters via Handler.RefreshEnabled() for shutdown drain and metric polling.
+// Cluster extensions (OwnerFn/PeerFetch in strong mode, absent in
+// eventual mode) are wired here so cache.Handler stays
+// cluster-agnostic. All cache handlers are collected into rs.handlers
+// for the shutdown drain and metric polling.
 func (e *engine) buildRouter(rs *runState) *server.Router {
 	router := server.NewRouter(server.RouterConfig{Logger: e.logger, TrafficClassify: e.buildTrafficClassifier(rs)})
 	buildRouteFP := e.routeFPBuilder(rs)
@@ -624,16 +603,11 @@ func (e *engine) newStaticUpstream(rc config.Route) (fasthttp.RequestHandler, bo
 
 // wrapStaticUncached wires the non-cached static chain: strip_prefix,
 // path_rewrite, then the static header rewrites. These wrappers are
-// wired ONLY on the non-cached path: the router dispatches straight
-// into this chain, so the wrappers are the single application point
-// there. When cache is enabled the cache.Handler owns the origin-bound
-// URI — its originURI applies strip/rewrite on every miss, revalidate,
-// and bypass — so the upstream handed to it must be the bare static
-// handler. Wrapping both double-applies on every miss: a non-idempotent
-// pattern (/x/ -> /y/ on /x/x/f) silently resolved to /y/y/f. The same
-// restructure fixes strip_prefix, which carried the identical
-// double-strip on cached static routes (a /api prefix stripped
-// /api/api/f down to /f).
+// wired ONLY here: when cache is enabled the cache.Handler owns the
+// origin-bound URI (its originURI applies strip/rewrite on every miss,
+// revalidate, and bypass), so wrapping both sides double-applies — a
+// non-idempotent rewrite (/x/ -> /y/ on /x/x/f) silently resolved to
+// /y/y/f.
 func wrapStaticUncached(rc config.Route, handler fasthttp.RequestHandler) fasthttp.RequestHandler {
 	if rc.Request.StripPrefix != "" {
 		handler = stripPrefixFastHTTP(rc.Request.StripPrefix, handler)

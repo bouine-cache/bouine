@@ -128,10 +128,7 @@ func explainFn(rs *runState) func(ctx context.Context, rawURL string, node bool)
 // admin server. The admin listener was started before initSubsystems so
 // K8s probes could reach healthz/readyz during store loading.
 func (e *engine) swapAdminHandler(ctx context.Context, rs *runState, minimalAdmin *admin.Server, conditionsFn func() []admin.Condition, drainFn func()) {
-	addr := e.cfg.Listen.Admin
-	if addr == "" {
-		addr = ":9000"
-	}
+	addr := e.adminAddr()
 
 	ops := e.buildInvalidationOps(ctx, rs)
 	dash, dashMux := e.buildDashboard(rs, addr, ops) //nolint:contextcheck // dashboard built without context
@@ -207,6 +204,15 @@ func (e *engine) swapAdminHandler(ctx context.Context, rs *runState, minimalAdmi
 		FaviconHandler:     webdash.FaviconHandler(),
 	})
 	minimalAdmin.SwapHandler(srv.Handler())
+}
+
+// adminAddr resolves the admin bind address. config.Defaults already
+// fills ":9000"; the fallback covers hand-built test configs.
+func (e *engine) adminAddr() string {
+	if a := e.cfg.Listen.Admin; a != "" {
+		return a
+	}
+	return ":9000"
 }
 
 // buildPeerPutHandler creates the PeerPutHandler and wires its onStore

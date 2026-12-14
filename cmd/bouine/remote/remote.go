@@ -107,8 +107,7 @@ func currentMark(cur bool) string {
 	return ""
 }
 
-// setCurrentRemote rewrites current-remote in the remotes file while
-// preserving comments and key order via yaml.Node.
+// setCurrentRemote rewrites current-remote via yaml.Node, preserving comments and key order.
 func setCurrentRemote(path, name string) error {
 	if path == "" {
 		return fmt.Errorf("no remotes file configured (--remotes-file or $BOUINE_REMOTES_FILE)")

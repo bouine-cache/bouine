@@ -12,12 +12,10 @@ import (
 	"github.com/bouine-cache/bouine/pkg/bouineapi"
 )
 
-// flagFile points a subcommand at a specific config file
-// (bouine config reload --file).
+// flagFile points a subcommand at a specific config file (bouine config reload --file).
 const flagFile = "file"
 
-// New returns the config command group (get, set, diff, reload,
-// validate, schema).
+// New returns the config command group (get, set, diff, reload, validate, schema).
 func New() *cobra.Command {
 	c := &cobra.Command{
 		Use:   "config",
@@ -108,8 +106,8 @@ func showHotKnob(cmd *cobra.Command, knobs []bouineapi.HotKnob, key string) erro
 	return fmt.Errorf("unknown hot config key %q; run 'bouine config get' to list keys", key)
 }
 
-// renderHotKnobs writes the aligned key/value/source table. Aligned
-// with lipgloss.Width rather than len so multi-byte values line up.
+// renderHotKnobs writes the aligned key/value/source table. Alignment uses
+// lipgloss.Width rather than len so multi-byte values line up.
 func renderHotKnobs(knobs []bouineapi.HotKnob) string {
 	kw, vw := lipgloss.Width("key"), lipgloss.Width("value")
 	for _, k := range knobs {
@@ -153,9 +151,8 @@ func newConfigSetCmd() *cobra.Command {
 	return c
 }
 
-// renderHotSet renders from the wire result, not the request flag, so
-// the output can never claim an application the server did not make.
-// Applied sets report their cluster fan-out coverage.
+// renderHotSet renders from the wire result, not the request flag, so the output cannot
+// claim an application the server did not make. Applied sets report their fan-out coverage.
 func renderHotSet(res *bouineapi.HotSetResult) string {
 	if !res.Applied {
 		return fmt.Sprintf("dry-run: would set %s: %s -> %s (not applied)",
@@ -175,8 +172,7 @@ func renderHotSet(res *bouineapi.HotSetResult) string {
 	return line
 }
 
-// HotDriftRow is one knob whose runtime value diverges from the boot
-// config and will be lost at the next restart.
+// HotDriftRow is one knob whose runtime value diverges from boot config and is lost at restart.
 type HotDriftRow struct {
 	Key     string `json:"key"`
 	File    string `json:"file"`
@@ -241,9 +237,8 @@ func newConfigReloadCmd() *cobra.Command {
 	return c
 }
 
-// renderConfigReload prints the three-section report; needs_restart
-// is the section the operator must never miss, so it gets its own
-// shouting header.
+// renderConfigReload prints the three-section report; needs_restart is the section the
+// operator must never miss, so it gets its own shouting header.
 func renderConfigReload(res *bouineapi.ConfigReloadResult) string {
 	if len(res.Applied) == 0 && len(res.Unchanged) == 0 && len(res.NeedsRestart) == 0 {
 		return fmt.Sprintf("reloaded %s: no differences", res.Path)

@@ -2,13 +2,8 @@ package initcmd
 
 import "strings"
 
-// verificationHints maps raw probe-error substrings to a cause/remedy
-// hint, per transport family: the same wrapped error means Kubernetes
-// or kubeconfig trouble for a kube:// remote, daemon or token trouble
-// for a direct one. The raw error always prints; a matching hint is
-// appended so the operator sees what to fix while the raw text stays
-// available for bug reports. Empty family strings leave the raw error
-// alone (the other family's wording would be misleading).
+// verificationHints maps raw probe-error substrings to cause/remedy hints per transport
+// family (kube:// vs direct); empty family strings leave the raw error alone.
 var verificationHints = []struct {
 	substr       string
 	direct, kube string
@@ -51,10 +46,8 @@ var verificationHints = []struct {
 		"the proxied daemon returned 404, is the admin port right?"},
 }
 
-// verificationHint returns the cause/remedy hint for a verification
-// error, or "" when no known shape matches. server selects the
-// transport family so the same raw error can carry a family-specific
-// meaning.
+// verificationHint returns the cause/remedy hint for a verification error, or "" when
+// nothing matches; server selects the transport family for the same raw error.
 func verificationHint(server string, err error) string {
 	kube := strings.HasPrefix(server, "kube://")
 	s := err.Error()
@@ -73,8 +66,7 @@ func verificationHint(server string, err error) string {
 	return ""
 }
 
-// failText renders one verification failure: the raw error, with the
-// hint in parentheses when one matched.
+// failText renders the raw error, with the hint in parentheses when one matched.
 func failText(res initRemoteResult) string {
 	if res.Hint == "" {
 		return res.Error

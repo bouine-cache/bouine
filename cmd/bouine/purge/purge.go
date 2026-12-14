@@ -11,8 +11,7 @@ import (
 	"github.com/bouine-cache/bouine/pkg/bouineapi"
 )
 
-// New returns the purge command: exact-key invalidation, fanned out
-// over the selected remotes.
+// New returns the purge command: exact-key invalidation fanned out over the selected remotes.
 func New() *cobra.Command {
 	c := &cobra.Command{
 		Use:   "purge <url>",
@@ -69,8 +68,7 @@ func NewBan() *cobra.Command {
 	return c
 }
 
-// NewRefresh returns the refresh command: soft purge that triggers
-// revalidation on next access.
+// NewRefresh returns the refresh command: soft purge that triggers revalidation on next access.
 func NewRefresh() *cobra.Command {
 	var surrogateKey string
 	c := &cobra.Command{

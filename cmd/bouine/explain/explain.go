@@ -17,17 +17,14 @@ import (
 	"github.com/bouine-cache/bouine/pkg/bouineapi"
 )
 
-// explainEaseSteps is the fill animation's frame budget at ~30 fps:
-// ~300 ms of ease-out, then the program quits on the final frame
-// (issue #814's flag-less TTY flourish).
+// explainEaseSteps is the fill animation's frame budget: ~300 ms ease-out at ~30 fps (issue #814).
 const (
 	explainEaseSteps = 9
 	explainEaseFPS   = 30
 	flagExplainNode  = "node"
 )
 
-// New returns the explain command: the cache-decision tree for a URL,
-// cluster-targeted by default.
+// New returns the explain command: the decision tree for one URL, cluster-targeted by default.
 func New() *cobra.Command {
 	c := &cobra.Command{
 		Use:   "explain <url>",
@@ -54,8 +51,7 @@ func New() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			// Ctrl-C must abort the in-flight fetch cleanly, same
-			// contract as status.
+			// SIGINT cancels ctx so Ctrl-C aborts the in-flight fetch, same contract as status.
 			ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt)
 			defer stop()
 			client, err := cli.AdminClient(cmd)
@@ -82,10 +78,8 @@ func New() *cobra.Command {
 	return c
 }
 
-// explainNodeLine is the attribution header printed above the
-// document when it names the node that produced it (issue #971): the
-// answering/owner node, the ring owner, and the partial mark for a
-// fallback document.
+// explainNodeLine is the attribution header above the document (issue #971): the
+// producing node, the ring owner, and the partial mark for a fallback document.
 func explainNodeLine(doc *bouineapi.ExplainResult) string {
 	node := doc.Cluster.Node
 	if node == "" {
@@ -104,15 +98,10 @@ func explainNodeLine(doc *bouineapi.ExplainResult) string {
 	return line + "\n"
 }
 
-// runExplainText renders the document: the styled TTY frame (with
-// the bar's ease-in animation) on a terminal, the plain line-based
-// rendering everywhere else — pipes and scripts never see escape
-// sequences (issue #814; same routing probe as bouine status).
+// runExplainText renders the styled TTY frame (with the bar's ease-in animation) on a
+// terminal, plain line-based output everywhere else (issue #814; pipes never see escapes).
 func runExplainText(w interface{ Write([]byte) (int, error) }, doc *bouineapi.ExplainResult, fd uintptr) error {
-	// The document names the node that produced it (issue #971);
-	// behind a load-balanced admin Service that may be the ring
-	// owner, not the answering pod, so the header always prints when
-	// the name is known.
+	// The producer may be the ring owner, not this pod; always print the header (issue #971).
 	header := ""
 	if doc.Cluster.Node != "" {
 		header = explainNodeLine(doc)
@@ -123,16 +112,15 @@ func runExplainText(w interface{ Write([]byte) (int, error) }, doc *bouineapi.Ex
 	}
 	renderer := lipgloss.NewRenderer(out)
 	if meta, ok := newExplainBarMeta(doc); ok {
-		// The animation is decoration; a failing program run must
-		// never lose the document.
+		// The animation is decoration; a failing program run must never lose the document.
 		_ = animateExplainBar(renderer, meta)
 	}
 	st := tuiExplainStylist(renderer, view.NewPalette(renderer))
 	return printExplain(w, header+renderExplain(doc, st))
 }
 
-// renderExplainPlain renders the byte-stable version: zero escape
-// codes, identical modulo ANSI to the styled frame.
+// renderExplainPlain renders the byte-stable version: zero escape codes, identical
+// modulo ANSI to the styled frame.
 func renderExplainPlain(doc *bouineapi.ExplainResult) string {
 	var b strings.Builder
 	renderExplainText(&b, doc)
@@ -144,12 +132,8 @@ func printExplain(w interface{ Write([]byte) (int, error) }, s string) error {
 	return err
 }
 
-// animateExplainBar runs the inline fill animation: the current
-// zone's fill eases from 0 to final over ~300 ms via a small
-// bubbletea program (inline mode, no alt screen), leaving the final
-// frame in the scrollback. The final frame is byte-identical to the
-// static render — pinned by test — so the animation cannot change
-// what a pipe would have seen.
+// animateExplainBar runs the inline ~300 ms ease-out fill animation (no alt screen),
+// leaving the final frame in scrollback; it byte-equals the static render — pinned by test.
 func animateExplainBar(renderer *lipgloss.Renderer, meta explainBarMeta) error {
 	palette := view.NewPalette(renderer)
 	prog := tea.NewProgram(&explainBarModel{
@@ -160,9 +144,8 @@ func animateExplainBar(renderer *lipgloss.Renderer, meta explainBarMeta) error {
 	return err
 }
 
-// explainBarModel eases the bar's fillScale from 0 to 1 across
-// explainEaseSteps frames with a cubic ease-out, then quits. Any
-// keypress skips straight to the final frame.
+// explainBarModel eases the bar's fillScale from 0 to 1 across explainEaseSteps frames
+// with a cubic ease-out, then quits; any keypress skips straight to the final frame.
 type explainBarModel struct {
 	stylist explainStylist
 	meta    explainBarMeta
@@ -196,19 +179,15 @@ func (m *explainBarModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
-// View renders the strip at the eased fill. The final frame (step
-// explainEaseSteps-1, scale 1) must byte-equal the static strip —
-// the test pins it — so the animation ends exactly where the static
-// render is.
+// View renders the strip at the eased fill; the final frame (scale 1) must byte-equal
+// the static strip — pinned by test — so the animation ends at the static render.
 func (m *explainBarModel) View() string {
 	meta := m.meta
 	meta.fillScale = explainEaseOut(float64(m.step) / float64(explainEaseSteps-1))
 	return renderExplainBarStrip(meta, m.stylist)
 }
 
-// explainEaseOut is a cubic ease-out curve on t in [0, 1]: fast out
-// of the gate, settling onto the final fill — the spring feel of
-// the charm progress family without the dependency.
+// explainEaseOut is a cubic ease-out on t in [0,1] — the charm progress feel, no dependency.
 func explainEaseOut(t float64) float64 {
 	if t < 0 {
 		return 0

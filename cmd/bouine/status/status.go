@@ -17,8 +17,7 @@ import (
 	"github.com/bouine-cache/bouine/pkg/bouineapi"
 )
 
-// New returns the status command: the node or cluster cache status,
-// as a one-shot report, a --watch TUI, or JSON.
+// New returns the status command: one-shot report, --watch TUI, or JSON.
 func New() *cobra.Command {
 	var node, watch bool
 	var interval time.Duration
@@ -31,9 +30,7 @@ func New() *cobra.Command {
 			if interval <= 0 {
 				return fmt.Errorf("--interval must be positive, got %s", interval)
 			}
-			// Ctrl-C must exit the watch loop cleanly: cancel the
-			// command context on SIGINT so the in-flight fetch aborts
-			// and no partial frame is written.
+			// SIGINT cancels ctx so Ctrl-C aborts the in-flight fetch with no partial frame.
 			ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt)
 			defer stop()
 			return runStatus(ctx, cmd, node, watch, interval)
@@ -41,9 +38,7 @@ func New() *cobra.Command {
 	}
 	c.Flags().BoolVar(&node, "node", false,
 		"report the answering node only; the default aggregates peer stats (one peer-metrics round-trip) so a load-balanced admin Service yields one cluster view (issue #971)")
-	// --cluster was released in #813 as the opt-IN to the aggregate;
-	// the aggregate is now the default (issue #971). Keep the flag as a
-	// deprecated no-op for one release so existing scripts keep working.
+	// --cluster was the #813 opt-in; the aggregate is now default (issue #971). Deprecated no-op.
 	c.Flags().Bool("cluster", false, "deprecated: the cluster aggregate is now the default; use --node for the node-local report")
 	_ = c.Flags().MarkDeprecated("cluster", "the cluster aggregate is now the default; use --node for the node-local report")
 	c.Flags().BoolVar(&watch, "watch", false,
@@ -53,9 +48,7 @@ func New() *cobra.Command {
 	return c
 }
 
-// runStatus fetches one status document and renders it; --watch loops
-// on a ticker. Each frame is rendered whole (buffered) so an
-// interrupted frame never leaves partial output.
+// runStatus renders one status document; --watch loops on a ticker, each frame buffered whole.
 func runStatus(ctx context.Context, cmd *cobra.Command, node, watch bool, interval time.Duration) error {
 	format, err := cli.OutputFormat(cmd)
 	if err != nil {
@@ -65,10 +58,8 @@ func runStatus(ctx context.Context, cmd *cobra.Command, node, watch bool, interv
 	if err != nil {
 		return err
 	}
-	// Terminal routing (issue #813): on a TTY, a one-shot prints the
-	// styled frame inline and --watch runs the fullscreen alternate-
-	// screen TUI. Piped output and --format json keep the line-based
-	// rendering so scripts never see escape sequences.
+	// TTY routing (issue #813): one-shot prints the styled frame inline, --watch runs the
+	// fullscreen TUI; pipes and JSON keep line-based rendering so scripts see no escapes.
 	if format == cli.FormatText && view.IsTTY(os.Stdout.Fd()) {
 		if watch {
 			return runStatusTUI(ctx, client, node, interval)
@@ -102,9 +93,8 @@ func runStatus(ctx context.Context, cmd *cobra.Command, node, watch bool, interv
 	}
 }
 
-// printStatusReport fetches the status document once and renders it in
-// the line-based format (text or JSON) — the non-TTY path shared by
-// one-shot output and the --watch loop.
+// printStatusReport fetches once and renders line-based text or JSON — the non-TTY path
+// shared by one-shot output and the --watch loop.
 func printStatusReport(ctx context.Context, cmd *cobra.Command, client *bouineapi.Client, format string, node bool) error {
 	report, err := client.Status(ctx, node)
 	if err != nil {
@@ -124,9 +114,7 @@ func printStatusReport(ctx context.Context, cmd *cobra.Command, client *bouineap
 	return err
 }
 
-// renderStatusText writes the five sections (node, cache, origins,
-// cluster, insights) as plain text. Split from renderStatusTier and
-// friends so each stays under the 80-line function budget.
+// renderStatusText writes the five status sections (node, cache, origins, cluster, insights).
 func renderStatusText(b *strings.Builder, r *bouineapi.StatusReport) {
 	fmt.Fprintf(b, "node     %s  version %s  uptime %s",
 		r.Node.Name, r.Node.Version, formatUptime(r.Node.UptimeSec))
@@ -139,8 +127,7 @@ func renderStatusText(b *strings.Builder, r *bouineapi.StatusReport) {
 		r.Cache.HitRatio*100, r.Cache.Hits, r.Cache.Misses, r.Cache.Evictions)
 	renderTierLine(b, "hot", r.Cache.Hot)
 	renderTierLine(b, "warm", r.Cache.Warm)
-	// The cluster-aggregated cache section (issue #971) rides beside
-	// the node-local one; the local section above is unchanged.
+	// Cluster-aggregated cache section (issue #971) rides beside the node-local one.
 	if r.CacheCluster != nil {
 		cc := r.CacheCluster
 		fmt.Fprintf(b, "    cluster: hit ratio %.1f%%  (%d hits / %d misses)  evictions %d over %d peers",
@@ -212,10 +199,7 @@ func renderTierLine(b *strings.Builder, name string, t bouineapi.StatusTier) {
 	b.WriteString(line + "\n")
 }
 
-// renderOriginsText writes the origins section with the two-pass
-// last-change column alignment: collect the rows, measure the widest
-// head, then emit. Split from renderStatusText so both stay under
-// the complexity budget.
+// renderOriginsText writes the origins section with two-pass last-change column alignment.
 func renderOriginsText(b *strings.Builder, r *bouineapi.StatusReport) {
 	b.WriteString("origins\n")
 	type originRow struct{ head, change string }

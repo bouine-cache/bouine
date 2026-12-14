@@ -13,16 +13,7 @@ import (
 	"github.com/charmbracelet/lipgloss"
 )
 
-// First question of `bouine init` (issue #967): a select with three rows,
-// styled with huh's charm theme — "Yes — scan <suggested>" preselected,
-// "No — skip", and a third row that IS the editable field:
-// "kubeconfig path: <path>". Highlight it and type to edit inline; enter
-// saves whatever is in the row. The block cursor blinks while the row is
-// focused (before any validation). esc/ctrl+c abort.
-//
-// huh's stock Select cannot edit option labels, so this one widget is a
-// small custom tea.Model; everything after it uses huh forms. The model
-// is pure (Update handles tea.Msg only) so tests drive it without a pty.
+// The kubeconfig question is the one custom tea.Model (huh's Select cannot edit labels).
 
 const blinkInterval = 530 * time.Millisecond
 
@@ -106,10 +97,8 @@ func (m *kubeconfigChoiceModel) updateChoice(key tea.KeyMsg) {
 	}
 }
 
-// updatePathRow handles the editable third row: typing edits the path
-// inline, enter validates and saves whatever is written. It returns
-// tea.Quit when the picker is finished (without it the program hangs on
-// esc/ctrl+c/enter).
+// updatePathRow handles the editable third row: typing edits the path inline, enter
+// validates and saves; it must return tea.Quit when done or the program hangs.
 func (m *kubeconfigChoiceModel) updatePathRow(key tea.KeyMsg) tea.Cmd {
 	switch key.Type {
 	case tea.KeyCtrlC, tea.KeyEsc:
@@ -157,8 +146,7 @@ func (m *kubeconfigChoiceModel) editBuffer(key tea.KeyMsg) {
 	}
 }
 
-// View implements tea.Model, using huh's charm theme so the question
-// matches the huh forms that follow.
+// View implements tea.Model, using huh's charm theme to match the following huh forms.
 func (m kubeconfigChoiceModel) View() string {
 	styles := huh.ThemeCharm().Focused
 	rows := []string{
@@ -185,8 +173,7 @@ func (m kubeconfigChoiceModel) View() string {
 	return sb.String()
 }
 
-// pathRow renders the third row; while focused it carries the blinking
-// block cursor.
+// pathRow renders the third row; while focused it carries the blinking block cursor.
 func (m kubeconfigChoiceModel) pathRow() string {
 	if m.cursor != 2 {
 		return "kubeconfig path: " + string(m.path)
@@ -198,9 +185,8 @@ func (m kubeconfigChoiceModel) pathRow() string {
 	return "kubeconfig path: " + string(m.path[:m.pos]) + cursorCh + string(m.path[m.pos:])
 }
 
-// runKubeconfigChoice runs the picker on in (a terminal) and returns the
-// chosen path and whether to scan. ErrAbortInit on user cancel, ctx.Err()
-// on signal cancellation.
+// runKubeconfigChoice runs the picker on a terminal, returning the chosen path and
+// whether to scan; ErrAbortInit on user cancel, ctx.Err() on signal cancellation.
 func runKubeconfigChoice(ctx context.Context, in *os.File, out io.Writer, suggested string) (string, bool, error) {
 	m := newKubeconfigChoiceModel(suggested)
 	p := tea.NewProgram(m, tea.WithInput(in), tea.WithOutput(out), tea.WithContext(ctx))
@@ -213,8 +199,7 @@ func runKubeconfigChoice(ctx context.Context, in *os.File, out io.Writer, sugges
 	}
 	fm, ok := final.(kubeconfigChoiceModel)
 	if !ok || fm.abort || !fm.done {
-		// ctrl+c can make the program exit without Update seeing the
-		// key; any exit without an explicit confirm is an abort.
+		// ctrl+c can exit without Update seeing the key; any exit without explicit confirm aborts.
 		return "", false, ErrAbortInit
 	}
 	return fm.result, fm.scan, nil

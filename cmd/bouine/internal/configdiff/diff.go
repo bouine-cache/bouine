@@ -1,7 +1,5 @@
-// Package configdiff compares two effective configs leaf-by-leaf and
-// reports YAML-keyed paths, so diff output matches both the config
-// file vocabulary and the hot-knob keys. Shared by the config diff
-// subcommand and the daemon's reload coverage report.
+// Package configdiff compares two effective configs leaf-by-leaf and reports YAML-keyed
+// paths matching both the config file vocabulary and the hot-knob keys.
 package configdiff
 
 import (
@@ -23,9 +21,8 @@ type Row struct {
 
 var durationType = reflect.TypeOf(time.Duration(0))
 
-// Configs walks two configs in lockstep and returns every
-// differing leaf, sorted by path. Paths use YAML field names so they
-// match the config file and the hot-knob keys (cluster.ban_ttl).
+// Configs walks two configs in lockstep and returns every differing leaf, sorted by path;
+// paths use YAML field names so they match the file and hot-knob keys (cluster.ban_ttl).
 func Configs(a, b *config.Config) []Row {
 	var rows []Row
 	diffConfigValue(reflect.ValueOf(a), reflect.ValueOf(b), "", &rows)
@@ -33,9 +30,8 @@ func Configs(a, b *config.Config) []Row {
 	return rows
 }
 
-// diffConfigValue records differences between two values of the same
-// type into rows. Pointer pairs are dereferenced; nil-vs-set is a
-// leaf difference.
+// diffConfigValue records differences between two same-typed values into rows; pointer
+// pairs are dereferenced, and nil-vs-set is a leaf difference.
 func diffConfigValue(a, b reflect.Value, path string, rows *[]Row) {
 	if a.Kind() == reflect.Pointer {
 		if a.IsNil() != b.IsNil() {
@@ -74,8 +70,7 @@ func diffConfigStruct(a, b reflect.Value, path string, rows *[]Row) {
 	}
 }
 
-// diffConfigSlice compares element-wise by index; an index present on
-// only one side is reported against "<absent>".
+// diffConfigSlice compares element-wise by index; a one-sided index is reported against "<absent>".
 func diffConfigSlice(a, b reflect.Value, path string, rows *[]Row) {
 	for i := range max(a.Len(), b.Len()) {
 		child := fmt.Sprintf("%s[%d]", path, i)
@@ -90,8 +85,7 @@ func diffConfigSlice(a, b reflect.Value, path string, rows *[]Row) {
 	}
 }
 
-// diffConfigMap compares the union of both key sets, sorted for
-// deterministic output; config maps are string-keyed.
+// diffConfigMap compares the union of both key sets, sorted for deterministic output.
 func diffConfigMap(a, b reflect.Value, path string, rows *[]Row) {
 	keys := make([]string, 0, a.Len()+b.Len())
 	seen := make(map[string]struct{}, a.Len()+b.Len())
@@ -133,8 +127,7 @@ func diffConfigLeaf(a, b reflect.Value, path string, rows *[]Row) {
 	}
 }
 
-// formatConfigValue renders one side of a difference; durations are
-// humanized (24h0m0s, not nanoseconds) so the output is readable.
+// formatConfigValue renders one side of a difference; durations are humanized (24h0m0s, not ns).
 func formatConfigValue(v reflect.Value) string {
 	if v.Kind() == reflect.Pointer {
 		if v.IsNil() {
@@ -148,9 +141,8 @@ func formatConfigValue(v reflect.Value) string {
 	return fmt.Sprintf("%v", v.Interface())
 }
 
-// configFieldName maps a struct field to its YAML key so diff paths
-// match the config file vocabulary. Returns "" for fields excluded
-// from serialization ("-").
+// configFieldName maps a struct field to its YAML key so diff paths match the config
+// file vocabulary; "" means the field is excluded from serialization ("-").
 func configFieldName(field reflect.StructField) string {
 	for _, tag := range []string{"yaml", "json"} {
 		if name, _, _ := strings.Cut(field.Tag.Get(tag), ","); name != "" {

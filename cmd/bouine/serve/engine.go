@@ -238,10 +238,7 @@ func (e *engine) run(ctx context.Context) error {
 	// potentially long store-loading phase. The full admin handler is
 	// swapped in after subsystems are ready.
 	g := supervised.NewGroup(ctx, e.logger)
-	adminAddr := e.cfg.Listen.Admin
-	if adminAddr == "" {
-		adminAddr = ":9000"
-	}
+	adminAddr := e.adminAddr()
 	minimalAdmin := admin.NewMinimal(adminAddr, seq.IsReady, conditionsFn, drainFn, e.logger)
 	g.Go("admin", minimalAdmin.Serve)
 

@@ -840,8 +840,8 @@ func buildKeyPolicy(rk config.RouteKey) *cache.KeyPolicy {
 		return nil
 	}
 	p := cache.NewKeyPolicy(
-		buildStripSet(rk.StripQueryParams),
-		buildKeepSet(rk.KeepQueryParams),
+		buildStringSet(rk.StripQueryParams),
+		buildStringSet(rk.KeepQueryParams),
 		buildExcludeHeaderSet(rk.ExcludeHeaders),
 		rk.StripQueryPrefix,
 		rk.StripEmptyParams,
@@ -862,17 +862,6 @@ func excludeHost(rk config.RouteKey) bool {
 	return rk.IncludeHost != nil && !*rk.IncludeHost
 }
 
-func buildKeepSet(params []string) map[string]bool {
-	if len(params) == 0 {
-		return nil
-	}
-	m := make(map[string]bool, len(params))
-	for _, p := range params {
-		m[p] = true
-	}
-	return m
-}
-
 // hasKeyPolicy checks the query/header/host fields only.
 func hasKeyPolicy(rk config.RouteKey) bool {
 	return len(rk.StripQueryParams) > 0 || len(rk.ExcludeHeaders) > 0 ||
@@ -885,9 +874,9 @@ func hasKeyPolicy(rk config.RouteKey) bool {
 		len(rk.CookieValues) > 0
 }
 
-// buildStripSet converts a config []string into a map for O(1) lookup.
+// buildStringSet converts a config []string into a set for O(1) lookup.
 // Returns nil when the list is empty (no allocation).
-func buildStripSet(params []string) map[string]bool {
+func buildStringSet(params []string) map[string]bool {
 	if len(params) == 0 {
 		return nil
 	}

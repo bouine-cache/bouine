@@ -12,32 +12,6 @@ import (
 	"github.com/bouine-cache/bouine/internal/observability"
 )
 
-// routeForURL resolves the route a URL's host+path matches, via the
-// same first-match-wins walk policyForURL uses, and returns the
-// matched label, its cache handler, and the handler's key policy.
-// label/handler/policy are zero when no route matches (the default
-// host-ful key policy then applies, and an unmatched URL is by
-// definition un-stored).
-func routeForURL(rs *runState, rawURL string) (label string, handler *cache.Handler, policy *cache.KeyPolicy) {
-	if rs == nil || rs.router == nil {
-		return "", nil, nil
-	}
-	u, err := url.Parse(rawURL)
-	if err != nil || u.Host == "" {
-		return "", nil, nil
-	}
-	label = rs.router.MatchByHostPath(u.Host, u.Path)
-	if label == "" {
-		return "", nil, nil
-	}
-	for _, h := range rs.handlers {
-		if h.RouteName() == label {
-			return label, h, h.KeyPolicy()
-		}
-	}
-	return label, nil, nil
-}
-
 // keysFindFn builds the GET /v1/keys/find provider (bouine keys find,
 // issue #816): compute the primary key for a URL exactly the way the
 // data plane does — the matched route's key policy, falling back to

@@ -57,26 +57,28 @@ func upsertRemoteEntry(data []byte, entry remoteEntry, currentRemote string) ([]
 	if seq.Kind != yaml.SequenceNode {
 		return nil, errors.New(`remotes file: "remotes" is not a list`)
 	}
-	replaced := false
-	for i, item := range seq.Content {
-		if name := mappingValue(item, "name"); name != nil && name.Value == entry.Name {
-			newNode := entryNode.Content[0]
-			// keep the replaced entry's comments attached to the new node
-			newNode.HeadComment = item.HeadComment
-			newNode.LineComment = item.LineComment
-			newNode.FootComment = item.FootComment
-			seq.Content[i] = newNode
-			replaced = true
-			break
-		}
-	}
-	if !replaced {
-		seq.Content = append(seq.Content, entryNode.Content[0])
-	}
+	upsertIntoSeq(seq, &entryNode, entry.Name)
 	if currentRemote != "" {
 		setMappingValue(root, "current-remote", currentRemote)
 	}
 	return yaml.Marshal(&node)
+}
+
+// upsertIntoSeq replaces the named entry in the remotes sequence, or
+// appends it when absent, keeping a replaced entry's comments attached
+// to the new node.
+func upsertIntoSeq(seq *yaml.Node, entryNode *yaml.Node, name string) {
+	for i, item := range seq.Content {
+		if nameNode := mappingValue(item, "name"); nameNode != nil && nameNode.Value == name {
+			newNode := entryNode.Content[0]
+			newNode.HeadComment = item.HeadComment
+			newNode.LineComment = item.LineComment
+			newNode.FootComment = item.FootComment
+			seq.Content[i] = newNode
+			return
+		}
+	}
+	seq.Content = append(seq.Content, entryNode.Content[0])
 }
 
 // mergePinsOnUpsert carries the existing entry's kubeconfig context

@@ -76,22 +76,7 @@ func runStatus(ctx context.Context, cmd *cobra.Command, node, watch bool, interv
 		return renderInlineFrame(cmd.OutOrStdout(), report, inlineWidth())
 	}
 	render := func() error {
-		report, err := client.Status(ctx, node)
-		if err != nil {
-			return err
-		}
-		if format == formatJSON {
-			out, err := json.MarshalIndent(report, "", "  ")
-			if err != nil {
-				return fmt.Errorf("marshal status: %w", err)
-			}
-			_, err = fmt.Fprintln(cmd.OutOrStdout(), string(out))
-			return err
-		}
-		var b strings.Builder
-		renderStatusText(&b, report)
-		_, err = fmt.Fprint(cmd.OutOrStdout(), b.String())
-		return err
+		return printStatusReport(ctx, cmd, client, format, node)
 	}
 	if !watch {
 		return render()
@@ -111,6 +96,28 @@ func runStatus(ctx context.Context, cmd *cobra.Command, node, watch bool, interv
 			}
 		}
 	}
+}
+
+// printStatusReport fetches the status document once and renders it in
+// the line-based format (text or JSON) — the non-TTY path shared by
+// one-shot output and the --watch loop.
+func printStatusReport(ctx context.Context, cmd *cobra.Command, client *bouineapi.Client, format string, node bool) error {
+	report, err := client.Status(ctx, node)
+	if err != nil {
+		return err
+	}
+	if format == formatJSON {
+		out, err := json.MarshalIndent(report, "", "  ")
+		if err != nil {
+			return fmt.Errorf("marshal status: %w", err)
+		}
+		_, err = fmt.Fprintln(cmd.OutOrStdout(), string(out))
+		return err
+	}
+	var b strings.Builder
+	renderStatusText(&b, report)
+	_, err = fmt.Fprint(cmd.OutOrStdout(), b.String())
+	return err
 }
 
 // renderStatusText writes the five sections (node, cache, origins,

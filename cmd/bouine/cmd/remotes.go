@@ -180,6 +180,17 @@ func (r remoteEntry) toRemote() (bouineapi.Remote, error) {
 // both); --remote and --selector remain mutually exclusive. Without any
 // of them the file's current-remote is used, falling back to the default
 // server.
+// remotesFileFallback decides what a failed remotes-file load means: a
+// malformed file must not be silently ignored when the user explicitly
+// asked for a named remote or selector from it, but --server alone
+// stays ad-hoc and keeps working.
+func remotesFileFallback(out []bouineapi.Remote, err error, serverSet bool, remoteFlag, selector string) ([]bouineapi.Remote, error) {
+	if serverSet && remoteFlag == "" && selector == "" {
+		return out, nil
+	}
+	return nil, err
+}
+
 func resolveRemotes(cmd *cobra.Command) ([]bouineapi.Remote, error) {
 	serverSet := lookupFlag(cmd, flagServer) != nil && lookupFlag(cmd, flagServer).Changed || os.Getenv(envServer) != ""
 	remoteFlag := flagOrEnv(cmd, flagRemote, "", "")
@@ -198,12 +209,7 @@ func resolveRemotes(cmd *cobra.Command) ([]bouineapi.Remote, error) {
 
 	rf, err := loadRemotesFile(remotesFilePath(cmd))
 	if err != nil {
-		// A malformed remotes file must not be silently ignored when the
-		// user explicitly asked for a named remote or selector from it.
-		if serverSet && remoteFlag == "" && selector == "" {
-			return out, nil
-		}
-		return nil, err
+		return remotesFileFallback(out, err, serverSet, remoteFlag, selector)
 	}
 
 	if remoteFlag != "" {

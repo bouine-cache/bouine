@@ -1,4 +1,4 @@
-package cmd
+package cli
 
 import (
 	"context"
@@ -179,7 +179,7 @@ func TestClientForRemoteVersionGate(t *testing.T) {
 		kc := writeKubeconfigForServer(t, srv.URL)
 		t.Cleanup(srv.Close)
 
-		_, err := clientForRemote(context.Background(), bouineapi.Remote{Name: "prod", Server: "kube://prod/bouine-admin:9000", Kubeconfig: kc})
+		_, err := ClientForRemote(context.Background(), bouineapi.Remote{Name: "prod", Server: "kube://prod/bouine-admin:9000", Kubeconfig: kc})
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), tc.want)
 	}

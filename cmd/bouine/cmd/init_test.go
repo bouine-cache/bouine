@@ -14,6 +14,8 @@ import (
 	"github.com/spf13/pflag"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/bouine-cache/bouine/cmd/bouine/internal/cli"
 )
 
 // fakeAdmin serves the endpoints init probes: /version, /v1/status,
@@ -62,12 +64,12 @@ func TestInitNonInteractiveManualRemote(t *testing.T) {
 		"--labels", "tier=edge,region=eu",
 		"--remotes-file", remotes)
 	require.NoError(t, err)
-	assert.Equal(t, ExitOK, ExitCode(err))
+	assert.Equal(t, cli.ExitOK, cli.ExitCode(err))
 	assert.Contains(t, out, "test")
 	assert.Contains(t, out, "1 peers")
 	assert.NotContains(t, out, "secret-value", "token value must never appear in output")
 
-	rf, err := loadRemotesFile(remotes)
+	rf, err := cli.LoadRemotesFile(remotes)
 	require.NoError(t, err)
 	require.Len(t, rf.Remotes, 1)
 	assert.Equal(t, "test", rf.Remotes[0].Name)
@@ -112,7 +114,7 @@ func TestInitNonInteractiveIdempotentUpsert(t *testing.T) {
 	_, err = runInitCmd(t, append(args, "--labels", "v=2")...)
 	require.NoError(t, err)
 
-	rf, err := loadRemotesFile(remotes)
+	rf, err := cli.LoadRemotesFile(remotes)
 	require.NoError(t, err)
 	require.Len(t, rf.Remotes, 1, "re-run must upsert, not duplicate")
 	assert.Equal(t, map[string]string{"v": "2"}, rf.Remotes[0].Labels)
@@ -120,7 +122,7 @@ func TestInitNonInteractiveIdempotentUpsert(t *testing.T) {
 
 func TestInitNonInteractiveTokenFile(t *testing.T) {
 	srv := fakeAdmin(t)
-	t.Setenv(envToken, "file-secret") // BOUINE_TOKEN
+	t.Setenv(cli.EnvToken, "file-secret") // BOUINE_TOKEN
 	dir := t.TempDir()
 	remotes := filepath.Join(dir, "remotes.yaml")
 	tokenFile := filepath.Join(dir, "prod.token")
@@ -136,7 +138,7 @@ func TestInitNonInteractiveTokenFile(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "file-secret\n", string(data))
 
-	rf, err := loadRemotesFile(remotes)
+	rf, err := cli.LoadRemotesFile(remotes)
 	require.NoError(t, err)
 	assert.Equal(t, tokenFile, rf.Remotes[0].TokenFile)
 	assert.Empty(t, rf.Remotes[0].TokenEnv)
@@ -149,7 +151,7 @@ func TestInitNonInteractiveVerifyFailureWritesNothing(t *testing.T) {
 	out, err := runInitCmd(t, "init", "--non-interactive", "--name", "dead",
 		"--server", "127.0.0.1:1", "--remotes-file", remotes)
 	require.Error(t, err)
-	assert.Equal(t, ExitTransient, ExitCode(err))
+	assert.Equal(t, cli.ExitTransient, cli.ExitCode(err))
 	// the refusal must say why, not just count
 	assert.Contains(t, out, "dead: verification failed:")
 	assert.Contains(t, out, "connection refused")
@@ -170,7 +172,7 @@ func TestInitNonInteractiveJSONRefusalPrintsReport(t *testing.T) {
 		"--remotes-file", filepath.Join(t.TempDir(), "remotes.yaml")})
 	err := root.Execute()
 	require.Error(t, err)
-	assert.Equal(t, ExitTransient, ExitCode(err))
+	assert.Equal(t, cli.ExitTransient, cli.ExitCode(err))
 
 	// --format json is the agent-safe contract: the report must be
 	// parseable on stdout even when nothing is written (exit 4).
@@ -189,8 +191,8 @@ func TestInitNonInteractiveForceWritesDespiteFailure(t *testing.T) {
 	_, err := runInitCmd(t, "init", "--non-interactive", "--name", "dead",
 		"--server", "127.0.0.1:1", "--force", "--remotes-file", remotes)
 	require.Error(t, err)
-	assert.Equal(t, ExitPartial, ExitCode(err))
-	rf, loadErr := loadRemotesFile(remotes)
+	assert.Equal(t, cli.ExitPartial, cli.ExitCode(err))
+	rf, loadErr := cli.LoadRemotesFile(remotes)
 	require.NoError(t, loadErr)
 	require.Len(t, rf.Remotes, 1)
 	assert.Equal(t, "dead", rf.CurrentRemote)
@@ -202,12 +204,12 @@ func TestInitUsageErrors(t *testing.T) {
 	// no input at all in non-interactive mode
 	_, err := runInitCmd(t, "init", "--non-interactive", "--remotes-file", remotes)
 	require.Error(t, err)
-	assert.Equal(t, ExitUsage, ExitCode(err))
+	assert.Equal(t, cli.ExitUsage, cli.ExitCode(err))
 
 	// --name without --server
 	_, err = runInitCmd(t, "init", "--non-interactive", "--name", "x", "--remotes-file", remotes)
 	require.Error(t, err)
-	assert.Equal(t, ExitUsage, ExitCode(err))
+	assert.Equal(t, cli.ExitUsage, cli.ExitCode(err))
 
 	// --token-env and --token-file together
 	srv := fakeAdmin(t)
@@ -215,29 +217,29 @@ func TestInitUsageErrors(t *testing.T) {
 		"--server", hostPort(t, srv), "--token-env", "A", "--token-file", "/tmp/t",
 		"--remotes-file", remotes)
 	require.Error(t, err)
-	assert.Equal(t, ExitUsage, ExitCode(err))
+	assert.Equal(t, cli.ExitUsage, cli.ExitCode(err))
 
 	// bad kubeconfig path
 	_, err = runInitCmd(t, "init", "--non-interactive", "--scan-kubeconfig",
 		"--kubeconfig", filepath.Join(t.TempDir(), "missing"), "--remotes-file", remotes)
 	require.Error(t, err)
-	assert.Equal(t, ExitLocal, ExitCode(err))
+	assert.Equal(t, cli.ExitLocal, cli.ExitCode(err))
 }
 
 func TestInitUnknownFlagIsUsageExit(t *testing.T) {
 	fs := pflag.NewFlagSet("t", pflag.ContinueOnError)
 	parseErr := fs.Parse([]string{"--bogus"})
 	require.Error(t, parseErr)
-	assert.Equal(t, ExitUsage, ExitCode(parseErr))
+	assert.Equal(t, cli.ExitUsage, cli.ExitCode(parseErr))
 }
 
 func TestExitCode(t *testing.T) {
-	assert.Equal(t, ExitOK, ExitCode(nil))
-	assert.Equal(t, ExitError, ExitCode(errors.New("boom")))
-	assert.Equal(t, ExitPartial, ExitCode(exitWith(ExitPartial, errors.New("partial"))))
-	assert.Equal(t, ExitTransient, ExitCode(exitWith(ExitTransient, errors.New("down"))))
-	assert.Equal(t, ExitLocal, ExitCode(exitWith(ExitLocal, errors.New("fs"))))
-	assert.Equal(t, ExitUsage, ExitCode(exitWith(ExitUsage, errors.New("usage"))))
+	assert.Equal(t, cli.ExitOK, cli.ExitCode(nil))
+	assert.Equal(t, cli.ExitError, cli.ExitCode(errors.New("boom")))
+	assert.Equal(t, cli.ExitPartial, cli.ExitCode(cli.ExitWith(cli.ExitPartial, errors.New("partial"))))
+	assert.Equal(t, cli.ExitTransient, cli.ExitCode(cli.ExitWith(cli.ExitTransient, errors.New("down"))))
+	assert.Equal(t, cli.ExitLocal, cli.ExitCode(cli.ExitWith(cli.ExitLocal, errors.New("fs"))))
+	assert.Equal(t, cli.ExitUsage, cli.ExitCode(cli.ExitWith(cli.ExitUsage, errors.New("usage"))))
 }
 
 func TestInitRegisteredWithAlias(t *testing.T) {

@@ -7,13 +7,10 @@ import (
 	"github.com/charmbracelet/lipgloss"
 	"github.com/spf13/cobra"
 
+	"github.com/bouine-cache/bouine/cmd/bouine/internal/cli"
 	"github.com/bouine-cache/bouine/internal/config"
 	"github.com/bouine-cache/bouine/pkg/bouineapi"
 )
-
-// flagDryRun marks commands that validate and report without
-// applying (bouine config set --dry-run).
-const flagDryRun = "dry-run"
 
 // flagFile points a subcommand at a specific config file
 // (bouine config reload --file).
@@ -84,7 +81,7 @@ func newConfigGetCmd() *cobra.Command {
 			"value, so scripts can read it: $(bouine config get cluster.ban_ttl).",
 		Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			client, err := adminClient(cmd)
+			client, err := cli.AdminClient(cmd)
 			if err != nil {
 				return err
 			}
@@ -95,7 +92,7 @@ func newConfigGetCmd() *cobra.Command {
 			if len(args) == 1 {
 				return showHotKnob(cmd, knobs, args[0])
 			}
-			return printResult(cmd, renderHotKnobs(knobs), knobs)
+			return cli.PrintResult(cmd, renderHotKnobs(knobs), knobs)
 		},
 	}
 }
@@ -103,7 +100,7 @@ func newConfigGetCmd() *cobra.Command {
 func showHotKnob(cmd *cobra.Command, knobs []bouineapi.HotKnob, key string) error {
 	for _, k := range knobs {
 		if k.Key == key {
-			return printResult(cmd, k.Value, k)
+			return cli.PrintResult(cmd, k.Value, k)
 		}
 	}
 	return fmt.Errorf("unknown hot config key %q; run 'bouine config get' to list keys", key)
@@ -135,11 +132,11 @@ func newConfigSetCmd() *cobra.Command {
 			"would-be change without applying it.",
 		Args: cobra.ExactArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			dryRun, err := cmd.Flags().GetBool(flagDryRun)
+			dryRun, err := cmd.Flags().GetBool(cli.FlagDryRun)
 			if err != nil {
 				return err
 			}
-			client, err := adminClient(cmd)
+			client, err := cli.AdminClient(cmd)
 			if err != nil {
 				return err
 			}
@@ -147,10 +144,10 @@ func newConfigSetCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			return printResult(cmd, renderHotSet(res), res)
+			return cli.PrintResult(cmd, renderHotSet(res), res)
 		},
 	}
-	c.Flags().Bool(flagDryRun, false, "validate the change and report it without applying")
+	c.Flags().Bool(cli.FlagDryRun, false, "validate the change and report it without applying")
 	return c
 }
 
@@ -227,7 +224,7 @@ func newConfigReloadCmd() *cobra.Command {
 			if file != "" {
 				return fmt.Errorf("--%s is deprecated: the daemon only reloads its own boot config file; edit that file in place and run 'bouine config reload' (issue #951 decision 5)", flagFile)
 			}
-			client, err := adminClient(cmd)
+			client, err := cli.AdminClient(cmd)
 			if err != nil {
 				return err
 			}
@@ -235,7 +232,7 @@ func newConfigReloadCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			return printResult(cmd, renderConfigReload(res), res)
+			return cli.PrintResult(cmd, renderConfigReload(res), res)
 		},
 	}
 	c.Flags().String(flagFile, "", "DEPRECATED (issue #951 decision 5): only the daemon's boot config file can be reloaded; a non-empty value is rejected")
@@ -267,7 +264,7 @@ func renderConfigReload(res *bouineapi.ConfigReloadResult) string {
 }
 
 func runConfigRuntimeDiff(cmd *cobra.Command) error {
-	client, err := adminClient(cmd)
+	client, err := cli.AdminClient(cmd)
 	if err != nil {
 		return err
 	}
@@ -281,7 +278,7 @@ func runConfigRuntimeDiff(cmd *cobra.Command) error {
 			rows = append(rows, hotDriftRow{Key: k.Key, File: k.FileValue, Runtime: k.Value})
 		}
 	}
-	return printResult(cmd, renderHotDrift(rows), rows)
+	return cli.PrintResult(cmd, renderHotDrift(rows), rows)
 }
 
 func renderHotDrift(rows []hotDriftRow) string {

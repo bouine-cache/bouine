@@ -5,6 +5,8 @@ import (
 	"fmt"
 
 	"github.com/spf13/cobra"
+
+	"github.com/bouine-cache/bouine/cmd/bouine/internal/cli"
 )
 
 func newClusterCmd() *cobra.Command {
@@ -22,7 +24,7 @@ func newClusterPeersCmd() *cobra.Command {
 		Short: "List live cluster peers",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			client, err := adminClient(cmd)
+			client, err := cli.AdminClient(cmd)
 			if err != nil {
 				return err
 			}
@@ -30,11 +32,11 @@ func newClusterPeersCmd() *cobra.Command {
 			if err != nil {
 				return fmt.Errorf("cluster peers: %w", err)
 			}
-			format, err := outputFormat(cmd)
+			format, err := cli.OutputFormat(cmd)
 			if err != nil {
 				return err
 			}
-			if format == formatJSON {
+			if format == cli.FormatJSON {
 				out, err := json.MarshalIndent(peers, "", "  ")
 				if err != nil {
 					return fmt.Errorf("marshal peers: %w", err)

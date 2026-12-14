@@ -176,11 +176,11 @@ templ: ## Regenerate dashboard _templ.go files from *.templ sources.
 
 .PHONY: schema-sync
 schema-sync: ## Sync embedded schema from the Helm chart.
-	cp deploy/helm/bouine/values.schema.json cmd/bouine/cmd/embedded/values.schema.json
+	cp deploy/helm/bouine/values.schema.json cmd/bouine/config/embedded/values.schema.json
 
 .PHONY: schema-check
 schema-check: ## Verify embedded schema is in sync with the Helm chart.
-	@diff -q deploy/helm/bouine/values.schema.json cmd/bouine/cmd/embedded/values.schema.json || \
+	@diff -q deploy/helm/bouine/values.schema.json cmd/bouine/config/embedded/values.schema.json || \
 		{ echo "ERROR: embedded schema out of sync. Run: make schema-sync"; exit 1; }
 
 .PHONY: hooks

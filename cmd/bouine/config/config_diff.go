@@ -8,18 +8,18 @@ import (
 
 	"github.com/bouine-cache/bouine/cmd/bouine/internal/cli"
 	"github.com/bouine-cache/bouine/cmd/bouine/internal/configdiff"
-	cfg "github.com/bouine-cache/bouine/internal/config"
+	bouinecfg "github.com/bouine-cache/bouine/internal/config"
 )
 
 // runConfigFileDiff previews a deploy: both files go through
-// cfg.Load (so defaults are filled and both sides are validated),
+// bouinecfg.Load (so defaults are filled and both sides are validated),
 // then every differing leaf is reported with its YAML path.
 func runConfigFileDiff(cmd *cobra.Command, pathA, pathB string) error {
-	a, err := cfg.Load(pathA)
+	a, err := bouinecfg.Load(pathA)
 	if err != nil {
 		return fmt.Errorf("%s: %w", pathA, err)
 	}
-	b, err := cfg.Load(pathB)
+	b, err := bouinecfg.Load(pathB)
 	if err != nil {
 		return fmt.Errorf("%s: %w", pathB, err)
 	}

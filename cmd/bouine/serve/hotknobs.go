@@ -16,36 +16,25 @@ import (
 	"github.com/bouine-cache/bouine/internal/storage"
 )
 
-// hotKnob is one runtime-tunable config knob (#815). get and set are
-// engine-owned closures over the running components; set validates,
-// normalizes, and applies atomically, returning the normalized value.
+// hotKnob is one runtime-tunable knob (#815): get/set are engine-owned closures;
+// set validates, normalizes, and applies atomically, returning the normalized value.
 //
 //nolint:govet // fieldalignment: admin-plane type, not on any hot path
 type hotKnob struct {
 	key         string
 	description string
-	// def is the knob's built-in default, the value the boot config
-	// falls back to when it leaves the knob at zero.
+	// built-in default; what the boot config falls back to at zero.
 	def string
-	// fileValue is the effective boot value: what a restart restores.
-	// For a knob the file leaves at zero this is the built-in default,
-	// not "0", so drift rows read truthfully ("back to 24h0m0s").
+	// effective boot value (default, not "0", when unset) so drift rows read truthfully.
 	fileValue string
-	// fromFile reports whether the boot config set the knob
-	// explicitly; false means fileValue comes from defaults.
+	// whether the boot config set the knob explicitly.
 	fromFile bool
 	get      func() string
-	// set validates and normalizes the value, applying it only when
-	// apply is true. With apply false (bouine config set --dry-run)
-	// it must not mutate any live state, so a dry run predicts the
-	// real outcome, including capability errors.
+	// validates/normalizes; apply=false (dry-run) must not mutate live state.
 	set func(value string, apply bool) (string, error)
 }
 
-// source reports where the running value comes from: "file" when it
-// matches an explicit boot-config value, "default" when it matches
-// the effective value the file left to defaults, "runtime" when it
-// drifted (the surface `bouine config diff` reports).
+// source: "file" = explicit boot value, "default" = file left it, "runtime" = drifted.
 func (k hotKnob) source(value string) string {
 	if value == k.fileValue {
 		if k.fromFile {
@@ -56,9 +45,7 @@ func (k hotKnob) source(value string) string {
 	return "runtime"
 }
 
-// hotKnobsFn builds the GET /v1/config/hot document: every knob with
-// its live value, source, and the boot-config value it will return to
-// at restart.
+// hotKnobsFn builds the GET /v1/config/hot document: live value, source, restart value.
 func (e *engine) hotKnobsFn(knobs func() []hotKnob) func() []admin.HotKnob {
 	return func() []admin.HotKnob {
 		list := knobs()
@@ -78,11 +65,8 @@ func (e *engine) hotKnobsFn(knobs func() []hotKnob) func() []admin.HotKnob {
 	}
 }
 
-// hotApplyLocal finds req's knob and applies it through the registry (dry
-// runs validate and normalize only). It never fans out: only the admin
-// surface propagates (the peer route shares this core) — that asymmetry
-// is what keeps the fan-out loop-free. issuer names the originating node
-// in the audit log (empty for local admin requests).
+// hotApplyLocal applies one knob via the registry; never fans out — only the admin
+// surface propagates (keeps fan-out loop-free); issuer names the audit origin.
 func (e *engine) hotApplyLocal(knobs func() []hotKnob, sets *prometheus.CounterVec, req admin.HotSetRequest, issuer string) (admin.HotSetResult, error) {
 	for _, k := range knobs() {
 		if k.key != req.Key {
@@ -103,9 +87,7 @@ func (e *engine) hotApplyLocal(knobs func() []hotKnob, sets *prometheus.CounterV
 	return admin.HotSetResult{}, unknownHotKeyError(req.Key)
 }
 
-// unknownHotKeyError explains why a key is not in the hot registry,
-// including the cold-only per-route namespace so operators get the
-// fix, not just the refusal.
+// unknownHotKeyError names the cold-only per-route namespace so operators get the fix.
 func unknownHotKeyError(key string) error {
 	if strings.HasPrefix(key, "route:") {
 		return fmt.Errorf("per-route values are not hot-appliable: route tables are built at startup; set the route in your YAML and redeploy")
@@ -113,10 +95,7 @@ func unknownHotKeyError(key string) error {
 	return fmt.Errorf("unknown hot config key %q; run 'bouine config get' to list keys", key)
 }
 
-// hotSetFn is the admin POST /v1/config/hot applier: one local
-// application, then a synchronous cluster fan-out so the fleet's
-// runtime overrides stay identical (issue #815 follow-up). Dry runs
-// never fan out; broadcast is nil on a single-node engine.
+// hotSetFn: local apply + synchronous fan-out (issue #815); dry runs never fan out.
 func (e *engine) hotSetFn(knobs func() []hotKnob, sets *prometheus.CounterVec, broadcast func(context.Context, string, string) int) func(context.Context, admin.HotSetRequest) (admin.HotSetResult, error) {
 	return func(ctx context.Context, req admin.HotSetRequest) (admin.HotSetResult, error) {
 		res, err := e.hotApplyLocal(knobs, sets, req, "")
@@ -128,8 +107,7 @@ func (e *engine) hotSetFn(knobs func() []hotKnob, sets *prometheus.CounterVec, b
 	}
 }
 
-// hotBroadcastFn adapts the cluster broadcaster to the hotSetFn
-// signature; nil when no cluster is running.
+// hotBroadcastFn adapts the broadcaster to hotSetFn's signature; nil without a cluster.
 func (e *engine) hotBroadcastFn(rs *runState) func(context.Context, string, string) int {
 	if rs.broadcaster == nil {
 		return nil
@@ -159,19 +137,13 @@ func applyHotKnob(k hotKnob, req admin.HotSetRequest, sets *prometheus.CounterVe
 	return res, nil
 }
 
-// hotKnobList builds the engine's hot knob set over the running components
-// (issue #815). Every knob added here is instantly available to `bouine
-// config get/set/diff`; knobs whose component is missing report
-// unavailable, not a failed endpoint. File values come from hotCfg (the
-// last-loaded config), keeping drift reporting truthful across reloads.
+// hotKnobList builds the knob set over the live components (issue #815); missing
+// components report unavailable; file values from hotCfg keep drift truthful.
 func (e *engine) hotKnobList(rs *runState) []hotKnob {
 	return e.hotKnobsFor(e.hotCfg.Load(), rs)
 }
 
-// hotKnobsFor builds the registry against an arbitrary config tree:
-// the get/set closures always bind the LIVE components, while
-// fileValue/fromFile come from cfg. config reload (issue #817) builds
-// the registry from the re-parsed file to apply its knob values.
+// hotKnobsFor builds the registry against cfg; get/set bind live components (issue #817).
 func (e *engine) hotKnobsFor(cfg *config.Config, rs *runState) []hotKnob {
 	knobs := []hotKnob{
 		banTTLKnob(cfg.Cluster.BanTTL, rs.store),
@@ -181,12 +153,8 @@ func (e *engine) hotKnobsFor(cfg *config.Config, rs *runState) []hotKnob {
 	return append(knobs, poolKnobs(cfg, e.cfg, rs.pools)...)
 }
 
-// poolKnobs builds the per-pool scoped knobs (bouine config pool:<name>.
-// <field>, issue #815 follow-up): every pool contributes its hot-appliable
-// health fields, sorted by name for a deterministic GET document. File
-// values come from cfg; live values from the pool itself. bootCfg answers
-// capability only — which eject_for windows had a reaper started at boot
-// (issue #817 reloads must not claim to apply values nothing will honor).
+// poolKnobs builds per-pool knobs, name-sorted (issue #815); bootCfg answers
+// capability only — which eject_for reapers boot started (issue #817).
 func poolKnobs(cfg *config.Config, bootCfg *config.Config, pools map[string]*origin.Pool) []hotKnob {
 	fileValues := make(map[string]config.HealthPolicy, len(cfg.UpstreamPools))
 	for _, pool := range cfg.UpstreamPools {
@@ -205,10 +173,7 @@ func poolKnobs(cfg *config.Config, bootCfg *config.Config, pools map[string]*ori
 	for _, name := range names {
 		health, present := fileValues[name]
 		if !present {
-			// Pool absent from this config (only possible from a reloaded
-			// file): membership is cold-only, so no knob exists — the
-			// reload report lists the pool rows under needs_restart
-			// instead of applying zeros to a removed pool.
+			// Pool absent from the reloaded file: membership is cold-only, so a needs_restart row.
 			continue
 		}
 		bootHealth := bootValues[name]
@@ -220,8 +185,7 @@ func poolKnobs(cfg *config.Config, bootCfg *config.Config, pools map[string]*ori
 	return knobs
 }
 
-// hotSetsMetric registers the hot-config audit counter on the
-// engine's Prometheus registry.
+// hotSetsMetric registers the hot-config audit counter.
 func (e *engine) hotSetsMetric() *prometheus.CounterVec {
 	sets := prometheus.NewCounterVec(prometheus.CounterOpts{
 		Name: "bouine_config_hot_sets_total",
@@ -231,12 +195,9 @@ func (e *engine) hotSetsMetric() *prometheus.CounterVec {
 	return sets
 }
 
-// banTTLKnob builds the cluster.ban_ttl knob over whichever store
-// implementation exposes the setter.
+// banTTLKnob builds cluster.ban_ttl over stores exposing the setter.
 func banTTLKnob(fileValue time.Duration, store any) hotKnob {
-	// Zero in the boot config means the built-in default applies, so
-	// the effective restore value (and the knob default shown in the
-	// wire doc) is DefaultBanTTL, not 0s.
+	// Zero in config means DefaultBanTTL applies — the shown default, not 0s.
 	effective := storage.DefaultBanTTL
 	if fileValue > 0 {
 		effective = fileValue
@@ -261,9 +222,7 @@ func banTTLKnob(fileValue time.Duration, store any) hotKnob {
 			if err != nil {
 				return "", fmt.Errorf("invalid duration %q: %w", value, err)
 			}
-			// The capability check runs before apply so a dry run on a
-			// store without the setter reports the same error a real
-			// set would.
+			// Capability check before apply so dry runs report the same error.
 			ts, ok := store.(interface {
 				SetBanTTL(time.Duration)
 				BanTTL() time.Duration
@@ -279,9 +238,7 @@ func banTTLKnob(fileValue time.Duration, store any) hotKnob {
 	}
 }
 
-// urlRingSampleRateKnob builds the url_ring_sample_rate knob over the
-// observability rings. The built-in default is 0 (record everything),
-// so an unset knob and a zero-valued file entry are the same value.
+// urlRingSampleRateKnob builds the ring sample-rate knob (default 0 = record all).
 func urlRingSampleRateKnob(fileValue int, get func() int, set func(int)) hotKnob {
 	return hotKnob{
 		key:         "url_ring_sample_rate",
@@ -308,10 +265,7 @@ func urlRingSampleRateKnob(fileValue int, get func() int, set func(int)) hotKnob
 	}
 }
 
-// poolConsecutive5xxKnob builds the pool:<name>.health.passive.consecutive_5xx
-// knob: how many consecutive failed fetches passively eject a target
-// from this pool. Fully hot: the cache-path fetch reads the atomic
-// threshold per request, so a change takes effect immediately.
+// poolConsecutive5xxKnob: consecutive-5xx eject threshold, fully hot (read per request).
 func poolConsecutive5xxKnob(poolName string, fileValue int, p *origin.Pool) hotKnob {
 	return hotKnob{
 		key:         "pool:" + poolName + ".health.passive.consecutive_5xx",
@@ -336,16 +290,10 @@ func poolConsecutive5xxKnob(poolName string, fileValue int, p *origin.Pool) hotK
 	}
 }
 
-// poolEjectForKnob builds the pool:<name>.health.passive.eject_for
-// knob: how long a passively ejected target stays out before the
-// EjectReaper restores it. The reaper runs only when started at boot
-// (see the reaperRuns note below), so dry runs and real sets on a
-// reaper-less pool fail with the same precise error.
+// poolEjectForKnob: how long an ejected target stays out; the reaper must have
+// started at boot, so reaper-less pools fail dry runs and real sets alike.
 func poolEjectForKnob(poolName string, fileValue, bootValue time.Duration, bootConsecutive5xx int, p *origin.Pool) hotKnob {
-	// The reaper goroutine is started once, at boot, for pools whose
-	// boot config ran one — an explicit window, or passive health with
-	// the unset window resolving to the 30s default — so the capability
-	// is derived from BOOT values, never the (possibly reloaded) file.
+	// Reapers start once at boot — capability derives from BOOT values, not the reloaded file.
 	reaperRuns := bootValue > 0 || bootConsecutive5xx > 0
 	return hotKnob{
 		key: "pool:" + poolName + ".health.passive.eject_for",
@@ -373,8 +321,7 @@ func poolEjectForKnob(poolName string, fileValue, bootValue time.Duration, bootC
 	}
 }
 
-// parseHotDuration accepts Go duration syntax ("90m", "1h30m") or a
-// bare integer read as seconds, matching how operators type values.
+// parseHotDuration accepts Go duration syntax or a bare integer read as seconds.
 func parseHotDuration(value string) (time.Duration, error) {
 	if secs, err := strconv.Atoi(value); err == nil {
 		if secs < 0 {

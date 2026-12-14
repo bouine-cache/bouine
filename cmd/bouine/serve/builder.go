@@ -1,9 +1,5 @@
 package serve
 
-// builder.go builds what the config tree describes: the store, cluster
-// node, origin pools, the router and its route handlers (proxied, static,
-// and cache-disabled), and the key-policy helpers they share.
-
 import (
 	"context"
 	"errors"
@@ -33,12 +29,8 @@ import (
 	"github.com/valyala/fasthttp"
 )
 
-// buildStore creates a TieredStore (hot + warm + WAL) when WarmDir is
-// configured, or a plain HotStore otherwise. warmMetrics and walMetrics,
-// when non-nil, are injected into the warm store and WAL log for their
-// inline counters. pools, when non-empty, arms the TTL reaper's
-// stayin_alive grace gate (ADR-0051): graced entries are reaped only
-// while their origin pool still has a healthy target.
+// buildStore returns a TieredStore (hot+warm+WAL) when WarmDir is set, else a HotStore;
+// non-nil metrics are injected, non-empty pools arm the reaper grace gate (ADR-0051).
 func (e *engine) buildStore(warmMetrics *warm.Metrics, walMetrics *wal.Metrics, pools map[string]*origin.Pool) (storage.Store, error) {
 	hotAlgo := e.cfg.Storage.HotEvictionAlgorithm
 	if hotAlgo == "" {
@@ -80,12 +72,8 @@ func (e *engine) buildStore(warmMetrics *warm.Metrics, walMetrics *wal.Metrics, 
 	})
 }
 
-// mayReapDecider builds the TTL-reaper grace gate (ADR-0051): an
-// expired KeepGrace entry is reaped only while its origin pool can
-// still refill a miss — when every target is ejected the entry is
-// held so the stayin_alive route serves stale through the outage.
-// Ungraced entries and unknown or pool-less routes always reap:
-// grace needs a resolvable health signal.
+// mayReapDecider builds the TTL-reaper grace gate (ADR-0051): graced entries
+// reap only while their pool has a healthy target; ungraced/pool-less always reap.
 func mayReapDecider(pools map[string]*origin.Pool) func(obj *api.Object) bool {
 	return func(obj *api.Object) bool {
 		if !obj.KeepGrace {
@@ -99,12 +87,8 @@ func mayReapDecider(pools map[string]*origin.Pool) func(obj *api.Object) bool {
 	}
 }
 
-// buildCluster initialises the gossip cluster node from the Listen and Cluster
-// config sections. When POD_IP is set (Kubernetes Downward API), it resolves the
-// IP and builds fully-qualified advertise addresses for the cluster, admin, and
-// data-plane ports so that peer-to-peer RPCs are routable across pods. If POD_IP
-// is a hostname rather than a dotted IP, DNS lookup is retried up to five times
-// with back-off to tolerate slow container start order in Docker Compose.
+// buildCluster builds the gossip node; POD_IP (K8s Downward API) yields routable
+// cluster/admin/data advertise addresses, hostname values resolved with retries.
 func (e *engine) buildCluster(ctx context.Context) (*cluster.Cluster, error) {
 	hostname := e.cfg.Cluster.NodeName
 	if hostname == "" {
@@ -114,31 +98,22 @@ func (e *engine) buildCluster(ctx context.Context) (*cluster.Cluster, error) {
 		hostname = "bouine"
 	}
 
-	// In Kubernetes, POD_IP is injected via the Downward API.
-	// Use it to make all advertised addresses routable by peers.
-	// Without this, PeerInfo fields contain bind addresses like ":9000"
-	// which are not reachable from other pods.
+	// POD_IP makes advertised addrs routable; bind addrs like ":9000" are unreachable cross-pod.
 	advertiseAddr := ""
 	peerInfo := api.PeerInfo{
 		Name:      hostname,
 		Addr:      e.cfg.Listen.Cluster,
 		AdminAddr: e.cfg.Listen.Admin,
 		DataAddr:  e.cfg.Listen.HTTP,
-		// Version rides the gossip metadata so peers can report each
-		// other's daemon version (issue #971: `bouine version` warns
-		// on mismatch during a rolling upgrade). Old peers ignore the
-		// new non-empty string.
+		// Rides gossip metadata for upgrade-mismatch warnings (issue #971); old peers ignore it.
 		Version: buildinfo.Version,
 		Weight:  1.0,
 	}
 	if podIP := os.Getenv("POD_IP"); podIP != "" {
-		// Resolve hostname to IP if needed. memberlist requires a routable IP
-		// for AdvertiseAddr (hostnames are rejected). Docker Compose service
-		// names are valid DNS names but memberlist won't accept them directly.
+		// memberlist rejects hostnames for AdvertiseAddr, so resolve the POD_IP hostname to an IP.
 		resolvedIP := podIP
 		if net.ParseIP(podIP) == nil {
-			// DNS may not be ready yet in Docker Compose (other containers
-			// may still be starting). Retry a few times.
+			// DNS may lag container startup in Compose; retry before giving up.
 			for i := range 5 {
 				addrs, err := net.DefaultResolver.LookupHost(ctx, podIP)
 				if err == nil && len(addrs) > 0 {
@@ -185,32 +160,19 @@ func listenPort(addr, defaultPort string) string {
 	return port
 }
 
-// buildHandler assembles the full data-plane stack for a single HTTP
-// listener. The middleware chain is:
-//
-//  1. tracing.FastHTTPMiddleware — single OTel span for the pipeline layer.
-//  2. DataPlaneMetrics.FastHTTPMiddleware — Prometheus counters, histograms,
-//     ring buffers, and merged structured access log.
-
-// stripPrefixFastHTTP strips the given prefix from the request path before
-// forwarding to next. Used by static routes; proxied routes are stripped
-// inside cache.Handler. Both share cache.StripRequestURI so boundary
-// semantics (exact match → "/", "?query" keeps its "/" root, mid-segment
-// pass-through) are defined in exactly one place.
+// stripPrefixFastHTTP strips the prefix before next (static routes); proxied routes
+// strip inside cache.Handler — both share StripRequestURI so semantics are defined once.
 func stripPrefixFastHTTP(prefix string, next fasthttp.RequestHandler) fasthttp.RequestHandler {
 	prefixBytes := []byte(prefix)
 	return func(ctx *fasthttp.RequestCtx) {
-		// When no strip applies, StripRequestURI returns the URI
-		// unchanged, so re-setting it is a no-op.
+		// StripRequestURI returns the URI unchanged when no strip applies; re-setting is a no-op.
 		ctx.Request.SetRequestURIBytes(cache.StripRequestURI(prefixBytes, ctx.RequestURI()))
 		next(ctx)
 	}
 }
 
-// pathRewriteFastHTTP rewrites the request path with the compiled
-// path_rewrite before forwarding to next. The regex sibling of
-// stripPrefixFastHTTP: same surface (static routes without cache),
-// same boundary semantics via cache.PathRewrite.RewriteURI.
+// pathRewriteFastHTTP applies the compiled path_rewrite before next; the regex
+// sibling of stripPrefixFastHTTP (static routes without cache).
 func pathRewriteFastHTTP(rw *cache.PathRewrite, next fasthttp.RequestHandler) fasthttp.RequestHandler {
 	return func(ctx *fasthttp.RequestCtx) {
 		rw.Apply(&ctx.Request)
@@ -218,10 +180,8 @@ func pathRewriteFastHTTP(rw *cache.PathRewrite, next fasthttp.RequestHandler) fa
 	}
 }
 
-// buildPathRewrite compiles the route's request.path_rewrite into a
-// cache.PathRewrite. The pattern was validated and compiled once by
-// config.validatePathRewrite; the second compile here is the one the
-// handler keeps. Returns nil when path_rewrite is not configured.
+// buildPathRewrite compiles request.path_rewrite into a cache.PathRewrite;
+// nil when unset.
 func buildPathRewrite(rc config.Route) *cache.PathRewrite {
 	pw := rc.Request.PathRewrite
 	if pw.Match == "" || pw.Replace == "" {
@@ -230,11 +190,8 @@ func buildPathRewrite(rc config.Route) *cache.PathRewrite {
 	return cache.NewPathRewrite(pw.Match, pw.Replace)
 }
 
-// buildForwardedPolicy compiles the route's request.forwarded block into
-// a cache.ForwardedPolicy (issue #769). Validation rejects forwarded on
-// static routes and any header_set overlap, and defaults max_append, so
-// this only maps the validated fields. Returns the zero (disabled)
-// policy when the block is unset.
+// buildForwardedPolicy maps the validated request.forwarded block (issue #769);
+// zero policy when unset.
 func buildForwardedPolicy(rc config.Route) cache.ForwardedPolicy {
 	f := rc.Request.Forwarded
 	return cache.ForwardedPolicy{
@@ -246,35 +203,27 @@ func buildForwardedPolicy(rc config.Route) cache.ForwardedPolicy {
 	}
 }
 
+// buildHandler assembles the per-listener stack: tracing → metrics → router.
 func (e *engine) buildHandler(rs *runState) fasthttp.RequestHandler {
 	router := e.buildRouter(rs)
-	// Retain the router: startListeners wraps it into the routed H1
-	// fast path (issue #696). Must be set before listeners start.
+	// Retained for the routed H1 fast path (issue #696); set before listeners start.
 	rs.router = router
-	// The metrics middleware attributes by upstream pool: the label set
-	// stays bounded by the pool configuration, unlike route names.
+	// Attribute by pool, not route: labels stay bounded by pool config.
 	poolNames := make([]string, 0, len(e.cfg.UpstreamPools))
 	for _, pc := range e.cfg.UpstreamPools {
 		poolNames = append(poolNames, pc.Name)
 	}
 	rs.dpMetrics.PreResolveRoutes(poolNames)
-	// The traffic-class slot table comes from the same config slice the
-	// classifier was compiled from, so classifier outputs always hit
-	// pre-resolved slots.
+	// Same config slice the classifier was built from, so outputs hit pre-resolved slots.
 	rs.dpMetrics.PreResolveTrafficClasses(rs.trafficClassify.ClassNames())
 	rs.dpMetrics.SetNowFunc(platform.CoarseNow)
 
-	// Native fasthttp middleware chain: tracing → metrics → router.
-	// The cache handler's ServeRequest is synchronous (no adaptor
-	// goroutine), so reading ctx.Response in the metrics middleware
-	// after the handler returns is race-free.
+	// ServeRequest is synchronous, so reading ctx.Response after it returns is race-free.
 	metricsWrapped := rs.dpMetrics.FastHTTPMiddleware(router.ServeRequest)
 	return tracing.FastHTTPMiddleware("bouine.pipeline", metricsWrapped)
 }
 
-// trafficClassSpecs maps the config tree's traffic classes onto the
-// server layer's spec type so the server layer keeps its dependency
-// diet.
+// trafficClassSpecs maps config traffic classes onto the server layer's spec type.
 func trafficClassSpecs(classes []config.TrafficClass) []server.TrafficClassSpec {
 	if len(classes) == 0 {
 		return nil
@@ -286,10 +235,7 @@ func trafficClassSpecs(classes []config.TrafficClass) []server.TrafficClassSpec 
 	return specs
 }
 
-// buildPools constructs one origin.Pool per upstream_pools entry in the config.
-// Each pool holds the target addresses and passive health state for a named
-// upstream. Pools are keyed by name and passed to buildRouter so each route can
-// reference its upstream by the name declared in config.
+// buildPools builds one origin.Pool per upstream_pools entry, keyed by name.
 func (e *engine) buildPools(metrics *origin.Metrics) (map[string]*origin.Pool, error) {
 	pools := make(map[string]*origin.Pool, len(e.cfg.UpstreamPools))
 	for _, pc := range e.cfg.UpstreamPools {
@@ -302,11 +248,8 @@ func (e *engine) buildPools(metrics *origin.Metrics) (map[string]*origin.Pool, e
 	return pools, nil
 }
 
-// buildPoolConfig maps an upstream pool's config into the origin pool
-// constructor, including the connect policy (dial timeout, TCP
-// keep-alive, per-host connection cap, idle duration, response header
-// timeout). Zero values are resolved to built-in defaults inside
-// origin.NewPool.
+// buildPoolConfig maps a pool's config into origin.PoolConfig; zeros default
+// inside origin.NewPool.
 func buildPoolConfig(pc config.UpstreamPool, logger observability.Logger, metrics *origin.Metrics) origin.PoolConfig {
 	return origin.PoolConfig{
 		Name:                  pc.Name,
@@ -326,13 +269,8 @@ func buildPoolConfig(pc config.UpstreamPool, logger observability.Logger, metric
 	}
 }
 
-// outboundFastOpenDialControl returns a net.Dialer Control enabling
-// outbound TCP Fast Open (TCP_FASTOPEN_CONNECT) on every dial of the
-// surface named what, or nil when disabled or unsupported — probed
-// once here so a kernel without the option skips the Control instead
-// of paying a failing setsockopt per dial. Per-socket failures are
-// best-effort: TFO is advisory and must not manufacture connection
-// errors.
+// outboundFastOpenDialControl returns a Control enabling TCP Fast Open on dials of
+// surface what, or nil when disabled/unsupported (probed once); failures best-effort.
 func outboundFastOpenDialControl(enabled *bool, what string, logger observability.Logger) func(network, addr string, c syscall.RawConn) error {
 	if !boolDefault(enabled, false) {
 		return nil
@@ -354,12 +292,8 @@ func outboundFastOpenDialControl(enabled *bool, what string, logger observabilit
 	}
 }
 
-// resolveRouteFetchTimeout: an explicit cache.fetch_timeout wins;
-// otherwise the route inherits the pool's resolved
-// connect.response_header_timeout. This is the only defaulting site —
-// an unset value must never fall through to
-// cache.defaultFetchTimeout (60s), which would silently double the
-// historical origin wait.
+// resolveRouteFetchTimeout: explicit fetch_timeout wins, else the pool's
+// response_header_timeout; the only defaulting site — never the 60s default.
 func resolveRouteFetchTimeout(rc config.Route, p *origin.Pool) time.Duration {
 	if rc.Cache.FetchTimeout > 0 {
 		return rc.Cache.FetchTimeout
@@ -370,15 +304,8 @@ func resolveRouteFetchTimeout(rc config.Route, p *origin.Pool) time.Duration {
 	return 0
 }
 
-// buildRouter constructs the server.Router: each route resolves its
-// connection settings from its pool, then builds a cache.Handler that
-// owns the RFC 9111 state machine. A pool route with cache.enabled:
-// false (ADR-0074) is wired by buildDisabledPoolRoute instead.
-//
-// Cluster extensions (OwnerFn/PeerFetch in strong mode, absent in
-// eventual mode) are wired here so cache.Handler stays
-// cluster-agnostic. All cache handlers are collected into rs.handlers
-// for the shutdown drain and metric polling.
+// buildRouter lowers routes onto the router as cache.Handlers (RFC 9111 state machine);
+// cluster closures wired here; cache-disabled routes (ADR-0074) via buildDisabledPoolRoute.
 func (e *engine) buildRouter(rs *runState) *server.Router {
 	router := server.NewRouter(server.RouterConfig{Logger: e.logger, TrafficClassify: e.buildTrafficClassifier(rs)})
 	buildRouteFP := e.routeFPBuilder(rs)
@@ -457,22 +384,15 @@ func (e *engine) buildRouter(rs *runState) *server.Router {
 		rs.handlers = append(rs.handlers, cached)
 		e.addRoute(router, rc, cached.ServeRequest, buildRouteFP(cached))
 	}
-	// Route shadow detection is boot-only, mirroring the traffic-class
-	// report above: a fully-shadowed later route can never be selected,
-	// so the dead config is surfaced at Error level while boot proceeds
-	// with declaration-order precedence (issue #772).
+	// Shadowed routes are dead config; Error-level but boot proceeds (issue #772).
 	for _, msg := range router.ShadowedRoutes() {
 		e.logger.Error(msg)
 	}
 	return router
 }
 
-// addRoute lowers one configured route onto the router with the full
-// match predicate (issue #772): wildcard host and anchored RE2 path
-// included. A regex that fails to compile here cannot happen for a
-// config that passed config.Validate; it is still log-and-skip (the
-// static-route failure mode) rather than panic so a hand-built route
-// table degrades the same way a bad static root does.
+// addRoute lowers one route with the full match predicate (issue #772); a bad
+// regex is log-and-skip, never panic.
 func (e *engine) addRoute(router *server.Router, rc config.Route, handler fasthttp.RequestHandler, fastPath api.FastPathHandler) {
 	err := router.AddRouteSpec(server.RouteSpec{
 		Host:       rc.Match.Host,
@@ -489,14 +409,8 @@ func (e *engine) addRoute(router *server.Router, rc config.Route, handler fastht
 	}
 }
 
-// buildDisabledPoolRoute wires a pool route with cache.enabled: false
-// (ADR-0074) as a pure reverse proxy: a cache.Handler with the bypass
-// gate permanently open (cache.HandlerConfig.Disabled). It keeps only
-// what the BYPASS path exercises — policies, forwarded, fetch knobs,
-// fetch-shed counter, attribution — no key policy or TTL knobs (dead
-// config, rejected at load), no refresh/cluster/purge wiring, no fast
-// path, and it is not appended to rs.handlers. Store stays wired for
-// the RFC 9111 §4.4 invalidating dispatch on unsafe methods only.
+// buildDisabledPoolRoute wires cache.enabled:false (ADR-0074) as a pure proxy: bypass
+// knobs only, not in rs.handlers; store stays for RFC 9111 §4.4 unsafe-method dispatch.
 func (e *engine) buildDisabledPoolRoute(router *server.Router, rs *runState, rc config.Route, p *origin.Pool) {
 	cfg := cache.HandlerConfig{
 		Upstream:                p.FastHandler(0),
@@ -524,12 +438,8 @@ func (e *engine) buildDisabledPoolRoute(router *server.Router, rs *runState, rc 
 	e.addRoute(router, rc, disabled.ServeRequest, nil)
 }
 
-// routeFPBuilder produces the per-route H1 fast-path constructor: each
-// cache-enabled route registers the FastPathHandler built from its own
-// Handler, so hits carry the route's pool attribution and run under the
-// route's KeyPolicy (issue #696). A single store-level handler cannot —
-// the store is shared across routes and knows nothing about them. Every
-// built handler joins rs.fastPathHandlers for shutdown drain.
+// routeFPBuilder yields the per-route fast-path constructor so hits carry the
+// route's attribution and KeyPolicy (issue #696); handlers join the drain list.
 func (e *engine) routeFPBuilder(rs *runState) func(*cache.Handler) *cache.FastPathHandler {
 	return func(cached *cache.Handler) *cache.FastPathHandler {
 		fp := cache.NewFastPathHandler(cached)
@@ -538,13 +448,8 @@ func (e *engine) routeFPBuilder(rs *runState) func(*cache.Handler) *cache.FastPa
 	}
 }
 
-// buildTrafficClassifier compiles the configured traffic classes once
-// and reports boot-only shadow findings: a fully-shadowed later
-// pattern can never select its class, so the dead config is surfaced
-// at Error level while boot proceeds with declaration-order
-// precedence. The classifier is shared by the router (slow path) and
-// the routed fast path — both run the same classify over the same
-// Host.
+// buildTrafficClassifier compiles traffic classes once and logs shadowed
+// patterns at Error while boot proceeds; shared by router and fast path.
 func (e *engine) buildTrafficClassifier(rs *runState) *server.TrafficClassifier {
 	rs.trafficClassify = server.NewTrafficClassifier(trafficClassSpecs(e.cfg.Metrics.TrafficClasses))
 	for _, msg := range rs.trafficClassify.ShadowedPatterns() {
@@ -553,13 +458,8 @@ func (e *engine) buildTrafficClassifier(rs *runState) *server.TrafficClassifier 
 	return rs.trafficClassify
 }
 
-// buildStaticRoute wires a route that serves files from a local directory
-// instead of proxying to an upstream pool. When cache is explicitly enabled
-// for the route, the static handler is wrapped in a cache.Handler so cached
-// objects benefit from the same TTL, SWR, SIE, eviction, and cluster
-// replication as proxied responses. When cache is not explicitly enabled
-// (default for static routes), the static handler serves directly from disk
-// and the OS page cache provides the hot caching layer.
+// buildStaticRoute serves files from a local directory; explicit cache.enabled
+// wraps the handler for TTL/SWR/SIE/replication parity, else disk + page cache.
 func (e *engine) buildStaticRoute(router *server.Router, rs *runState, rc config.Route, buildRouteFP func(*cache.Handler) *cache.FastPathHandler) {
 	handler, ok := e.newStaticUpstream(rc)
 	if !ok {
@@ -576,16 +476,11 @@ func (e *engine) buildStaticRoute(router *server.Router, rs *runState, rc config
 	cfg := e.staticRouteHandlerConfig(rs, rc, handler)
 	cached := cache.NewHandler(cfg)
 	rs.handlers = append(rs.handlers, cached)
-	// Cache-enabled static routes register the per-route fast path
-	// like proxied ones. Pool-less routes leave resp.Pool empty and
-	// the metrics hook attributes them to "_default" — matching the
-	// slow path's middleware behavior for pool-less routes.
+	// Pool-less routes attribute to "_default", matching the slow path's middleware.
 	e.addRoute(router, rc, cached.ServeRequest, buildRouteFP(cached))
 }
 
-// newStaticUpstream builds the static file handler for a route. ok is
-// false when the root is unusable; the failure is logged and the route
-// skipped, matching the boot behavior.
+// newStaticUpstream builds the static handler; ok false logs-and-skips a bad root.
 func (e *engine) newStaticUpstream(rc config.Route) (fasthttp.RequestHandler, bool) {
 	sh, err := staticfile.New(staticfile.Config{
 		Root:       rc.Static.Root,
@@ -601,13 +496,8 @@ func (e *engine) newStaticUpstream(rc config.Route) (fasthttp.RequestHandler, bo
 	return sh.ServeRequest, true
 }
 
-// wrapStaticUncached wires the non-cached static chain: strip_prefix,
-// path_rewrite, then the static header rewrites. These wrappers are
-// wired ONLY here: when cache is enabled the cache.Handler owns the
-// origin-bound URI (its originURI applies strip/rewrite on every miss,
-// revalidate, and bypass), so wrapping both sides double-applies — a
-// non-idempotent rewrite (/x/ -> /y/ on /x/x/f) silently resolved to
-// /y/y/f.
+// wrapStaticUncached wires strip_prefix, path_rewrite, and header rewrites ONLY here —
+// cache.Handler owns the origin URI when enabled, so wrapping both sides double-applies.
 func wrapStaticUncached(rc config.Route, handler fasthttp.RequestHandler) fasthttp.RequestHandler {
 	if rc.Request.StripPrefix != "" {
 		handler = stripPrefixFastHTTP(rc.Request.StripPrefix, handler)
@@ -618,10 +508,8 @@ func wrapStaticUncached(rc config.Route, handler fasthttp.RequestHandler) fastht
 	return wrapStaticRewrites(rc, handler)
 }
 
-// staticRouteHandlerConfig assembles the cache.HandlerConfig for a
-// cache-enabled static route — the shared body of the boot static-route
-// builder and the reload rebuild (issue #951 phase 2), mirroring
-// routeHandlerConfig for pool routes.
+// staticRouteHandlerConfig assembles a cache-enabled static route's config,
+// shared by boot and reload (issue #951).
 func (e *engine) staticRouteHandlerConfig(rs *runState, rc config.Route, upstream fasthttp.RequestHandler) cache.HandlerConfig {
 	cfg := cache.HandlerConfig{
 		Upstream:                upstream,
@@ -661,20 +549,14 @@ func (e *engine) staticRouteHandlerConfig(rs *runState, rc config.Route, upstrea
 	}
 	applyRefreshConfig(&cfg, rc.Cache)
 	applyClusterClosures(&cfg, e, rs)
-	// Data-plane invalidation fan-out for cache-enabled static routes;
-	// same rationale as the proxied-route wiring (issue #753).
+	// Data-plane invalidation fan-out, same as proxied routes (issue #753).
 	cfg.PurgeBroadcast = rs.dataPlanePurgeBroadcast()
 	cfg.OnInvalidated = rs.cfProp.PropagateForWrite
 	return cfg
 }
 
-// applyClusterClosures wires the strong-mode cluster surfaces onto a
-// cache handler config: the ownerFn/peerFetch pair (same closures the
-// fast path uses), the consumer-side peer-fetch counters, and the
-// write-to-owner RPC. Shared by the proxied-route and static-route
-// builders — the wiring is identical and was duplicated inline before
-// the ADR-0068 counter made it drift-prone. No-op when clustering is
-// not in strong mode.
+// applyClusterClosures wires strong-mode cluster surfaces onto a handler
+// config, shared by both route builders (ADR-0068); no-op outside strong mode.
 func applyClusterClosures(cfg *cache.HandlerConfig, e *engine, rs *runState) {
 	ownerFn, peerFetchFn := clusterFastPathClosures(e, rs)
 	if ownerFn == nil || peerFetchFn == nil {
@@ -685,18 +567,13 @@ func applyClusterClosures(cfg *cache.HandlerConfig, e *engine, rs *runState) {
 	cfg.OnPeerVariantMismatch = func() { rs.clusterMetrics.IncPeerFetchVariantMismatch("consumer") }
 	cfg.OnResolverTwoStep = func() { rs.clusterMetrics.IncPeerFetchResolverAnswer("consumer") }
 	cfg.OnResolverDerivedFallback = func() { rs.clusterMetrics.IncPeerFetchDerivedFallback() }
-	// Write-to-owner RPC: a non-owner that fetches from origin
-	// forwards the object to the owner so subsequent peer-fetches
-	// hit (issue #509). Fire-and-forget in a bounded goroutine so
-	// the response path is never blocked on the RPC.
+	// Write-to-owner RPC (issue #509): fire-and-forget so the response path never blocks.
 	cfg.PeerPut = func(ctx context.Context, owner api.PeerInfo, obj *api.Object) {
 		go func() {
 			putCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cluster.PeerFetchTimeout)
 			defer cancel()
 			if err := rs.peerFetcher.Put(putCtx, owner, obj); err != nil {
-				// Oversize is deterministic — every fill of this object
-				// skips forever — unlike transient put errors, so it warns
-				// like the gossip oversized-drop path (issue #754).
+				// Oversize is deterministic, so warn (issue #754); transient errors stay Debug.
 				if errors.Is(err, cluster.ErrPeerPutOversize) {
 					e.logger.Warn("peer put skipped: object exceeds the peer body ceiling",
 						"owner", owner.Name, "key", obj.Key,
@@ -710,10 +587,8 @@ func applyClusterClosures(cfg *cache.HandlerConfig, e *engine, rs *runState) {
 	}
 }
 
-// clusterFastPathClosures builds the ownerFn/peerFetch closures shared
-// by the slow-path HandlerConfig and the fast-path handler (strong mode
-// only). Reused so both paths hit the same ring and fetcher; nil when
-// clustering is not in strong mode.
+// clusterFastPathClosures builds the ownerFn/peerFetch pair shared by slow and
+// fast paths; nils outside strong mode.
 func clusterFastPathClosures(e *engine, rs *runState) (func(key api.Key) (owner api.PeerInfo, isLocal bool), func(ctx context.Context, peer api.PeerInfo, key api.Key, varyKey string) (*api.Object, error)) {
 	if rs.clusterNode == nil || rs.peerFetcher == nil || e.cfg.Cluster.Mode != config.ClusterModeStrong {
 		return nil, nil
@@ -731,9 +606,8 @@ func clusterFastPathClosures(e *engine, rs *runState) (func(key api.Key) (owner 
 	return ownerFn, peerFetch
 }
 
-// staticHeaderRewriter applies a route's header rewrite directives around
-// a non-cached static handler. The cache.Handler implements the same
-// semantics for cached routes; this keeps the two surfaces honest.
+// staticHeaderRewriter applies route header rewrites around a non-cached
+// static handler; cache.Handler implements the same semantics when cached.
 type staticHeaderRewriter struct {
 	reqSet     map[string]string
 	reqRemove  map[string]bool // lower-cased names
@@ -741,10 +615,8 @@ type staticHeaderRewriter struct {
 	respRemove map[string]bool // canonical names
 }
 
-// wrapStaticRewrites wraps a non-cached static handler with the route's
-// header rewrite directives when any are configured; otherwise it
-// returns the handler unwrapped. The cache.Handler implements the same
-// semantics for cached routes.
+// wrapStaticRewrites applies the route's header rewrites when any are
+// configured, else returns next unwrapped.
 func wrapStaticRewrites(rc config.Route, next fasthttp.RequestHandler) fasthttp.RequestHandler {
 	if len(rc.Request.HeaderSet) == 0 && len(rc.Request.HeaderRemove) == 0 &&
 		len(rc.Response.HeaderSet) == 0 && len(rc.Response.HeaderRemove) == 0 {
@@ -759,9 +631,7 @@ func wrapStaticRewrites(rc config.Route, next fasthttp.RequestHandler) fasthttp.
 	return rew.wrap(next)
 }
 
-// canonicalizeRemoveList interns the response-side remove names so
-// fasthttp's ResponseHeader.Del does canonical comparisons with
-// pre-canonicalized keys.
+// canonicalizeRemoveList pre-canonicalizes names for fasthttp's canonical Del.
 func canonicalizeRemoveList(names []string) map[string]bool {
 	if len(names) == 0 {
 		return nil
@@ -773,8 +643,7 @@ func canonicalizeRemoveList(names []string) map[string]bool {
 	return m
 }
 
-// lowerRemoveList lower-cases the request-side remove names for
-// case-insensitive RequestHeader.Del matching.
+// lowerRemoveList lower-cases names for case-insensitive RequestHeader.Del.
 func lowerRemoveList(names []string) map[string]bool {
 	if len(names) == 0 {
 		return nil
@@ -804,10 +673,8 @@ func (r *staticHeaderRewriter) wrap(next fasthttp.RequestHandler) fasthttp.Reque
 	}
 }
 
-// buildKeyPolicy compiles the route's cache key config into a
-// pre-compiled KeyPolicy. Returns nil when no query/header/host policy
-// is active (no allocation). A verbatim encoding_policy constructs a
-// policy on its own: bucketing is the KeyPolicy zero value.
+// buildKeyPolicy compiles cache.key into a KeyPolicy; nil when no policy is
+// active (no allocation).
 func buildKeyPolicy(rk config.RouteKey) *cache.KeyPolicy {
 	if !hasKeyPolicy(rk) {
 		return nil
@@ -828,9 +695,8 @@ func buildKeyPolicy(rk config.RouteKey) *cache.KeyPolicy {
 	return p
 }
 
-// excludeHost resolves cache.key.include_host's tri-state: nil/true
-// keep host in the key (the default since the field was added); only an
-// explicit false produces a host-agnostic key.
+// excludeHost resolves include_host's tri-state: only explicit false drops
+// host from the key.
 func excludeHost(rk config.RouteKey) bool {
 	return rk.IncludeHost != nil && !*rk.IncludeHost
 }
@@ -860,9 +726,7 @@ func buildStringSet(params []string) map[string]bool {
 	return m
 }
 
-// buildExcludeHeaderSet converts a config []string of header names into
-// a lowercase map for case-insensitive O(1) lookup. Returns nil when
-// the list is empty.
+// buildExcludeHeaderSet lower-cases header names for O(1) lookup; nil when empty.
 func buildExcludeHeaderSet(headers []string) map[string]bool {
 	if len(headers) == 0 {
 		return nil
@@ -874,9 +738,7 @@ func buildExcludeHeaderSet(headers []string) map[string]bool {
 	return m
 }
 
-// applyRefreshConfig sets the refresh-before-expiry timing fields on
-// the handler config from the route's cache policy. Called only when
-// RefreshBeforeExpiry is true.
+// applyRefreshConfig sets refresh timing fields; no-op unless RefreshBeforeExpiry.
 func applyRefreshConfig(cfg *cache.HandlerConfig, rc config.RouteCache) {
 	if !rc.RefreshBeforeExpiry {
 		return
@@ -899,25 +761,18 @@ func applyRefreshConfig(cfg *cache.HandlerConfig, rc config.RouteCache) {
 	cfg.RefreshReactiveFirst = rc.RefreshReactiveFirst
 }
 
-// buildHedgeTimeout returns the hedge timeout from the pool config,
-// or 0 if hedging is not configured.
+// buildHedgeTimeout returns the pool's hedge timeout, or 0 when hedging is unset.
 func buildHedgeTimeout(pc config.UpstreamPool) time.Duration {
 	return pc.Connect.HedgeTimeout
 }
 
-// buildRouteHandlerForReload builds the handler + fast-path pair for
-// one route during a config reload swap (issue #951 phase 2). It is
-// the same wiring buildRouter does per route, factored so a swap can
-// rebuild only changed routes against the new pool registry. A nil
-// handler return means the route is skipped (static root failure,
-// unknown pool — both log-and-skip like boot).
+// buildRouteHandlerForReload builds one route's handler+fast-path pair for a
+// reload swap (issue #951); nil handler means log-and-skip like boot.
 func (e *engine) buildRouteHandlerForReload(rs *runState, rc config.Route, pools map[string]*origin.Pool) (fasthttp.RequestHandler, api.FastPathHandler, error) {
 	if rc.Static.Root != "" {
 		var handler fasthttp.RequestHandler
 		var fp *cache.FastPathHandler
-		// static root stays cold (path-traversal boundary); a changed
-		// static root therefore never reaches here with a differing
-		// root, but index/max_file_size ride along hot.
+		// Static root stays cold (path-traversal boundary); index/max_file_size ride hot.
 		e.buildStaticRouteInto(rc, rs, &handler, &fp)
 		if handler == nil {
 			return nil, nil, fmt.Errorf("static route %q init failed", rc.Name)
@@ -941,9 +796,8 @@ func (e *engine) buildRouteHandlerForReload(rs *runState, rc config.Route, pools
 	return cached.ServeRequest, cache.NewFastPathHandler(cached), nil
 }
 
-// poolRouteBaseConfig assembles the cache.HandlerConfig fields shared
-// by the enabled and disabled pool-route wirings: the proxy plumbing
-// of upstream, rewrites, limits, and attribution.
+// poolRouteBaseConfig assembles the proxy plumbing shared by enabled and
+// disabled pool routes.
 func (e *engine) poolRouteBaseConfig(rs *runState, rc config.Route, p *origin.Pool) cache.HandlerConfig {
 	return cache.HandlerConfig{
 		Upstream:                p.FastHandler(0),
@@ -968,9 +822,8 @@ func (e *engine) poolRouteBaseConfig(rs *runState, rc config.Route, p *origin.Po
 	}
 }
 
-// routeHandlerConfig assembles the cache.HandlerConfig for one pool
-// route — the shared body of the boot proxied-route block and the
-// reload rebuild (issue #951 phase 2).
+// routeHandlerConfig assembles a pool route's HandlerConfig for boot and
+// reload (issue #951).
 func (e *engine) routeHandlerConfig(rs *runState, rc config.Route, p *origin.Pool) cache.HandlerConfig {
 	cfg := e.poolRouteBaseConfig(rs, rc, p)
 	cfg.Negative = rc.Cache.NegativeTTL.Policy()
@@ -1006,20 +859,16 @@ func (e *engine) routeHandlerConfig(rs *runState, rc config.Route, p *origin.Poo
 	return cfg
 }
 
-// buildDisabledPoolRouteHandler is the cache-disabled pool-route
-// wiring as a single handler (reload rebuild path). It deliberately
-// stops at the base config: a disabled route keeps proxying, and its
-// unsafe-method invalidation runs without a key policy and without
-// invalidation fan-out — exactly the pre-extraction wiring.
+// buildDisabledPoolRouteHandler wires a cache-disabled pool route for reload:
+// base config only — no key policy, no fan-out.
 func (e *engine) buildDisabledPoolRouteHandler(rs *runState, rc config.Route, p *origin.Pool) fasthttp.RequestHandler {
 	cfg := e.poolRouteBaseConfig(rs, rc, p)
 	cfg.Disabled = true
 	return cache.NewHandler(cfg).ServeRequest
 }
 
-// buildStaticRouteInto wires a static route into the given handler/fp
-// slots (reload rebuild path; static root stays cold). A nil *handler
-// means the route failed to build.
+// buildStaticRouteInto wires a static route into the given slots; nil *handler
+// means the build failed.
 func (e *engine) buildStaticRouteInto(rc config.Route, rs *runState, handler *fasthttp.RequestHandler, fp **cache.FastPathHandler) {
 	h, ok := e.newStaticUpstream(rc)
 	if !ok {

@@ -30,11 +30,7 @@ func (e *engine) initSubsystems(ctx context.Context, seq *shutdown.Sequencer) (*
 	if err != nil {
 		return nil, func() {}, err
 	}
-	// Register warm-tier metrics only when a warm tier is configured.
-	// Without this gate, single-node / ephemeral deployments (WarmDir == "")
-	// would still expose bouine_warm_* collectors reporting a 0-byte
-	// "unlimited" budget, which misleads operators and alert rules into
-	// thinking a warm tier exists and is healthy.
+	// Warm metrics only when configured; else misleading bouine_warm_* collectors on warm-less nodes.
 	var warmMetrics *warm.Metrics
 	var walMetrics *wal.Metrics
 	if e.cfg.Storage.WarmDir != "" {
@@ -51,15 +47,12 @@ func (e *engine) initSubsystems(ctx context.Context, seq *shutdown.Sequencer) (*
 
 	dpMetrics.HotStoreMaxBytes.Set(float64(e.cfg.Storage.HotMaxBytes.Bytes()))
 	dpMetrics.WarmStoreMaxBytes.Set(float64(e.cfg.Storage.WarmMaxBytes.Bytes()))
-	// Record that metrics were initialized. If the process restarts,
-	// this counter will jump, explaining histogram count discontinuities.
+	// Marks init; a restart jump here explains histogram count discontinuities.
 	dpMetrics.MetricsResetTotal.Inc()
 
 	startupMetrics := observability.NewStartupMetrics(e.metrics.Registry)
 
-	// Fall back to OTEL_EXPORTER_OTLP_ENDPOINT env var when the YAML
-	// config doesn't set tracing.endpoint. The chassis chart injects
-	// this env var pointing at the node-local OTel collector agent.
+	// Fall back to the chassis-injected OTLP endpoint env var when YAML omits tracing.endpoint.
 	endpoint := e.cfg.Tracing.Endpoint
 	if endpoint == "" {
 		endpoint = os.Getenv("OTEL_EXPORTER_OTLP_ENDPOINT")
@@ -111,8 +104,7 @@ func (e *engine) initSubsystems(ctx context.Context, seq *shutdown.Sequencer) (*
 }
 
 func (e *engine) resolveAdminToken() string {
-	// Env var takes precedence so operators can inject a token via Vault
-	// without baking it into the config ConfigMap.
+	// Env var wins so tokens can be injected via Vault without baking into the ConfigMap.
 	if token := os.Getenv("BOUINE_ADMIN_TOKEN"); token != "" {
 		return token
 	}
@@ -220,7 +212,6 @@ func (e *engine) initCloudflare(dpMetrics *observability.DataPlaneMetrics, close
 			e.logger.Warn("cloudflare init failed — propagation disabled", "error", cfErr)
 		} else {
 			cfInvalidator = cfClient
-			// Wire token rotation metrics when multi-token mode is active.
 			if pool := cfClient.TokenPool(); pool != nil {
 				pool.OnRotate(func(idx int) {
 					dpMetrics.CFTokenRotated.Inc()
@@ -234,8 +225,7 @@ func (e *engine) initCloudflare(dpMetrics *observability.DataPlaneMetrics, close
 				"token_count", 1+len(cfAPITokens))
 		}
 	}
-	// Purge-by-URL calls draw from a per-account Cloudflare rate limit
-	// shared with admin purges; unbatched writes exhaust it fast.
+	// Purge-by-URL shares a per-account CF rate limit; unbatched writes exhaust it fast.
 	if e.cfg.Cloudflare.Propagate.Writes && e.cfg.Cloudflare.Batch.MaxBatchSize == 0 {
 		e.logger.Warn("cloudflare propagate.writes enabled without batching: every origin write sends one purge-by-URL call; enable cloudflare.batch under write-heavy traffic")
 	}
@@ -248,8 +238,7 @@ func (e *engine) buildClusterMeta(rs *runState) templates.ClusterMeta {
 		ProtocolVersion:  cluster.ClusterProtocolVersion,
 		PeerFetchTimeout: cluster.PeerFetchTimeout.String(),
 	}
-	// Derived from the effective values (including defaults) so the
-	// card cannot drift from what the runtime actually does.
+	// Effective values (incl. defaults) so the card cannot drift from runtime behavior.
 	joinTimeout := e.cfg.Cluster.JoinTimeout
 	if joinTimeout == 0 {
 		joinTimeout = defaultJoinTimeout
@@ -267,8 +256,7 @@ func (e *engine) buildClusterMeta(rs *runState) templates.ClusterMeta {
 	} else {
 		meta.Mode = "single-node"
 	}
-	// An unset hop_limit resolves to the peer fetcher's MaxHops default,
-	// so show the effective value rather than a misleading 0.
+	// Unset hop_limit means MaxHops; show the effective value, not a misleading 0.
 	meta.HopLimit = cluster.MaxHops
 	if e.cfg.Cluster.HopLimit > 0 {
 		meta.HopLimit = e.cfg.Cluster.HopLimit
@@ -276,8 +264,7 @@ func (e *engine) buildClusterMeta(rs *runState) templates.ClusterMeta {
 	return meta
 }
 
-// insightsPoolHealth returns a closure that snapshots all upstream pool
-// target health for the dashboard insights diagram.
+// insightsPoolHealth returns a closure snapshotting pool target health for the dashboard.
 func insightsPoolHealth(rs *runState) func() map[string][]origin.TargetStatus {
 	return func() map[string][]origin.TargetStatus {
 		if rs.pools == nil {
@@ -291,8 +278,7 @@ func insightsPoolHealth(rs *runState) func() map[string][]origin.TargetStatus {
 	}
 }
 
-// insightsHeaderAudit returns a closure that snapshots the origin header
-// audit ring for the dashboard insights engine.
+// insightsHeaderAudit returns a closure snapshotting the header audit ring for the dashboard.
 func insightsHeaderAudit(rs *runState) func() map[string]observability.HeaderAuditSummary {
 	return func() map[string]observability.HeaderAuditSummary {
 		if rs.rings.HeaderRing == nil {

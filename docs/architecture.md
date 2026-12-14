@@ -95,7 +95,16 @@ for the full migration plan and performance analysis.
 ### 2.2 Module layout
 
 ```
-/cmd/bouine                  Cobra entrypoint
+/cmd/bouine                  CLI: entrypoint and command packages
+  /cmd/bouine/cmd            command-tree assembly (Root) + CLI tree tests
+  /cmd/bouine/serve          the daemon: serve command + engine + builders
+  /cmd/bouine/status         per-command packages (status, explain, keys,
+                             purge, cluster, config, initcmd, remote,
+                             version), each exporting New()
+  /cmd/bouine/internal/cli   shared client machinery: flags, admin client,
+                             remotes file model, fan-out, exit codes, fatal
+  /cmd/bouine/internal/view  rendering primitives shared by status/explain
+  /cmd/bouine/internal/configdiff  config diff engine (client + daemon)
 /internal/server             L1 — HTTP/1, /2, TLS, route matching
 /internal/cache              L3 — RFC 9111 state machine, Vary, conditionals
 /internal/storage            L2 — RAM tier, mmap tier, eviction, WAL

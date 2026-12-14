@@ -1,6 +1,4 @@
-// Package serve implements the bouine daemon: the serve command plus
-// the engine that builds the data plane, storage, cluster, admin, and
-// dashboard subsystems, and drives their startup and shutdown.
+// Package serve implements the bouine daemon: the serve command and its engine.
 package serve
 
 import (
@@ -15,8 +13,7 @@ import (
 	"github.com/bouine-cache/bouine/internal/observability"
 )
 
-// New returns the serve command, which boots the bouine daemon from
-// a config file (or built-in defaults) and blocks until SIGINT/SIGTERM.
+// New returns the serve command: boots the daemon from config and blocks until SIGINT/SIGTERM.
 func New() *cobra.Command {
 	var (
 		configPath string
@@ -73,9 +70,7 @@ func loadConfig(path string) (*config.Config, error) {
 		return cfg, nil
 	}
 	d := config.Defaults()
-	// Resolve derived values for the no-config-file path too (Load does
-	// this via Parse). Without it, a container with GOMEMLIMIT set but
-	// no config file would run the hot store without an eviction budget.
+	// Defaults() skips Parse's derivation; GOMEMLIMIT-only containers would lack an eviction budget.
 	d.Storage.ResolveHotMaxBytes(os.Getenv("GOMEMLIMIT"))
 	d.Storage.ResolveWarmMaxEntries(os.Getenv("GOMEMLIMIT"))
 	return &d, nil

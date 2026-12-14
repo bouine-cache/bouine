@@ -12,13 +12,8 @@ import (
 	"github.com/bouine-cache/bouine/internal/observability"
 )
 
-// keysFindFn builds the GET /v1/keys/find provider (bouine keys find,
-// issue #816): compute the URL's primary key as the data plane does (the
-// matched route's key policy, else the default host-ful one), then report
-// this node's state via the side-effect-free probe: the deterministic key
-// makes "look up this URL" a single map probe, never an enumeration.
-// peer=true in cluster mode also queries the ring owner (both ends of
-// the miss).
+// keysFindFn builds GET /v1/keys/find (issue #816): compute the URL's key as the
+// data plane does, then a side-effect-free probe; peer=true also queries the owner.
 func (e *engine) keysFindFn(rs *runState) func(ctx context.Context, rawURL string, peer bool) (admin.KeysFindResult, error) {
 	return func(ctx context.Context, rawURL string, peer bool) (admin.KeysFindResult, error) {
 		label, handler, policy := routeForURL(rs, rawURL)
@@ -63,15 +58,8 @@ func (e *engine) keysFindFn(rs *runState) func(ctx context.Context, rawURL strin
 	}
 }
 
-// keysTopFn builds the GET /v1/keys/top and /v1/keys/recent provider
-// (bouine keys top/recent, issue #816): the URL ring's recorded traffic,
-// most requests first ("top") or latest activity first ("recent") — a
-// sampled request-traffic view, not a storage inventory, hence the
-// ring-named endpoint. The default (node=false, issue #971) merges every
-// peer's ring via one peer-metrics fan-out through the dashboard
-// aggregator, so a load-balanced admin Service is never silently partial
-// (Peers/Partial report who answered, who was stale). node=true serves
-// this node's ring only (the fallback when no dashboard is wired).
+// keysTopFn builds /v1/keys/top and /recent (issue #816): a sampled ring traffic
+// view; default merges peer rings via one fan-out (issue #971), node=true local.
 func (e *engine) keysTopFn(rs *runState, dash *dashboard.Handler) func(ctx context.Context, kind, class string, limit int, node bool) admin.KeysTopResult {
 	return func(ctx context.Context, kind, class string, limit int, node bool) admin.KeysTopResult {
 		result := admin.KeysTopResult{
@@ -86,9 +74,7 @@ func (e *engine) keysTopFn(rs *runState, dash *dashboard.Handler) func(ctx conte
 		switch {
 		case !node && dash != nil:
 			entries = keysTopClusterEntries(ctx, dash, kind, class, limit, &result)
-			// A fan-out that covered only this node (standalone) merges
-			// to the local ring itself, so the cluster labels are
-			// dropped — same convention as status's cache_cluster.
+			// Standalone fan-out: drop cluster labels, same convention as status cache_cluster.
 			if len(result.Peers) > 1 {
 				result.Cluster = true
 			} else {
@@ -105,12 +91,8 @@ func (e *engine) keysTopFn(rs *runState, dash *dashboard.Handler) func(ctx conte
 	}
 }
 
-// keysTopClusterEntries fans out to every peer's /v1/peer/metrics (one
-// aggregator round-trip, as the default `status` uses), merges the
-// per-peer URL stats, and sorts with the local listing's ordering; any
-// stale or missing peer marks the listing partial (issue #971 phase 3:
-// never silently substitute stale data). Caveat: per-peer sample rates
-// can differ (hot config), so cluster numbers are approximate.
+// keysTopClusterEntries merges per-peer URL stats from one fan-out; stale/missing
+// peers mark it partial (issue #971); differing per-peer sample rates make it approximate.
 func keysTopClusterEntries(ctx context.Context, dash *dashboard.Handler, kind, class string, limit int, result *admin.KeysTopResult) []observability.URLTopStat {
 	peers := dash.ClusterMetricsSnapshot(ctx)
 	summaries := make([]observability.MetricsSummary, 0, len(peers))

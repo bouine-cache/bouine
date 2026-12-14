@@ -232,13 +232,6 @@ func (c *Config) Validate() error {
 		ec.addf("listen.max_request_body", "must be >= 0, got %v", c.Listen.MaxRequestBody)
 	}
 
-	// experimental.h1_fast_path and experimental.h1_fast_peer_path are
-	// retired (ADR-0069): both features are always on. The keys are
-	// still parsed for compatibility and deliberately not validated —
-	// pre-promotion configs (including h1_fast_peer_path without
-	// h1_fast_path) must keep loading; the engine logs the retirement
-	// when either is set.
-
 	// GOGC must be -1 (off) or a positive percentage. Zero is invalid
 	// (would trigger GC on every allocation) and negative values other
 	// than -1 are meaningless.

@@ -30,15 +30,6 @@ func resolveListenerOptions(l config.Listen) (fastOpen, deferAccept, reusePort b
 func (e *engine) startListeners(g *supervised.Group, handler fasthttp.RequestHandler, rs *runState) {
 	tcpFastOpen, tcpDeferAccept, reusePort := resolveListenerOptions(e.cfg.Listen)
 
-	// Retired-flag notice (ADR-0069): the keys still parse but nothing
-	// reads them; say so once at startup instead of failing the config.
-	if e.cfg.Experimental.H1FastPath {
-		e.logger.Info("experimental.h1_fast_path is retired: the H1 fast path is always enabled; the flag is ignored")
-	}
-	if e.cfg.Experimental.H1FastPeerPath {
-		e.logger.Info("experimental.h1_fast_peer_path is retired: the fast-path peer branch is always enabled in strong mode; the flag is ignored")
-	}
-
 	var fastPathHandler api.FastPathHandler
 	// The H1 fast path is the default path (ADR-0069): built whenever
 	// a store exists, regardless of the retired experimental flags.
@@ -157,8 +148,7 @@ func (e *engine) buildFastPath(rs *runState) api.FastPathHandler {
 // through to the slow path. Same closures the slow-path handlers use
 // (applyClusterClosures), so both paths hit the same ring and fetcher.
 // Always attempted (ADR-0069): the slow path has always done owner-first
-// peer fetch in strong mode, and the retired experimental.h1_fast_peer_path
-// flag only made the fast path inconsistent with it.
+// peer fetch in strong mode; the fast path matches it.
 // Blocking is per-connection by design: TryHit runs on the connection's
 // h1parser goroutine, so a peer-fetch stall affects only that
 // connection. No strong-mode cluster (single node, weak mode) means

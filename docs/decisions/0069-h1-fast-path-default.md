@@ -70,6 +70,9 @@ Two blockers held promotion back, both now resolved:
    inert. The cross-field validation
    (`h1_fast_peer_path requires h1_fast_path`) is deleted along with
    the semantics it guarded.
+   *(Window closed 2026-12-14: both keys were removed from the config
+   tree — strict parsing now rejects them; the startup notice went
+   with them.)*
 4. `serveFastPath` gets the shutdown drain the promotion exposes as
    a requirement: the listener tracks each connection's idle /
    in-flight state through a new zero-allocation h1parser hook

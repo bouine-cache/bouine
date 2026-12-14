@@ -1334,44 +1334,16 @@ storage:
 	require.Equal(t, EvictionCachaner, cfg.Storage.WarmEvictionAlgorithm)
 }
 
-// TestValidate_RetiredH1FastPathFlags pins the retirement semantics of
-// experimental.h1_fast_path and experimental.h1_fast_peer_path
-// (ADR-0069): both features are always on, the keys still parse for
-// pre-promotion configs, and no cross-field combination is rejected —
-// including h1_fast_peer_path without h1_fast_path, which used to be a
-// load-time error.
-func TestValidate_RetiredH1FastPathFlags(t *testing.T) {
+// TestLoad_H1FastPathKeysRejected pins the closed retirement window
+// (ADR-0069): experimental.h1_fast_path and h1_fast_peer_path are
+// gone from the config tree, and strict parsing rejects any config
+// still carrying them instead of silently ignoring them.
+func TestLoad_H1FastPathKeysRejected(t *testing.T) {
 	t.Parallel()
-
-	// Default config leaves both flags off (they are inert either way).
-	require.False(t, Defaults().Experimental.H1FastPath)
-	require.False(t, Defaults().Experimental.H1FastPeerPath)
-
-	// The formerly-rejected combination (peer flag without fast-path
-	// flag) must now validate: both keys are ignored.
-	cfg := Defaults()
-	cfg.Listen.HTTP = ":8080"
-	cfg.Experimental.H1FastPeerPath = true
-	assert.NoError(t, cfg.Validate(),
-		"retired flags must not be validated: pre-promotion configs keep loading")
-
-	// YAML round-trip: both keys still parse from their documented
-	// paths, in any combination, and the values round-trip untouched.
-	tests := []struct {
-		yaml     string
-		fastPath bool
-		fastPeer bool
-	}{
-		{"experimental:\n  h1_fast_path: true\n", true, false},
-		{"experimental:\n  h1_fast_peer_path: true\n", false, true},
-		{"experimental:\n  h1_fast_path: true\n  h1_fast_peer_path: true\n", true, true},
-		{"experimental:\n  h1_fast_path: false\n  h1_fast_peer_path: true\n", false, true},
-	}
-	for _, tt := range tests {
-		parsed, err := Parse([]byte(tt.yaml))
-		require.NoError(t, err, "retired keys must keep parsing: %s", tt.yaml)
-		assert.Equal(t, tt.fastPath, parsed.Experimental.H1FastPath, "h1_fast_path round-trip: %s", tt.yaml)
-		assert.Equal(t, tt.fastPeer, parsed.Experimental.H1FastPeerPath, "h1_fast_peer_path round-trip: %s", tt.yaml)
+	for _, key := range []string{"h1_fast_path", "h1_fast_peer_path"} {
+		_, err := Parse([]byte("experimental:\n  " + key + ": true\n"))
+		require.Error(t, err, "removed key must fail strict parsing: %s", key)
+		assert.Contains(t, err.Error(), key)
 	}
 }
 

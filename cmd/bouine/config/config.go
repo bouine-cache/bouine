@@ -8,7 +8,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/bouine-cache/bouine/cmd/bouine/internal/cli"
-	cfg "github.com/bouine-cache/bouine/internal/config"
+	bouinecfg "github.com/bouine-cache/bouine/internal/config"
 	"github.com/bouine-cache/bouine/pkg/bouineapi"
 )
 
@@ -45,7 +45,7 @@ func newConfigValidateCmd() *cobra.Command {
 			"It reports errors but does not start the daemon.",
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			cfg, err := cfg.Load(args[0])
+			cfg, err := bouinecfg.Load(args[0])
 			if err != nil {
 				return fmt.Errorf("validation failed: %w", err)
 			}
@@ -64,8 +64,8 @@ func newConfigSchemaCmd() *cobra.Command {
 		Short: "Print the bouine Helm chart values JSON schema",
 		Long: "schema prints the JSON schema for the bouine Helm chart values. " +
 			"This includes both deployment fields (replicaCount, resources, " +
-			"ingress, etc.) and the bouine config sub-tree (cfg.listen, " +
-			"cfg.routes, etc.). Useful for editor autocomplete and CI validation.",
+			"ingress, etc.) and the bouine config sub-tree (config.listen, " +
+			"config.routes, etc.). Useful for editor autocomplete and CI validation.",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			_, err := cmd.OutOrStdout().Write(helmSchemaJSON)

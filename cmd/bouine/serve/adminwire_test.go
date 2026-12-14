@@ -2,27 +2,314 @@ package serve
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"testing"
 	"time"
 
+	"github.com/hashicorp/memberlist"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-
-	"github.com/hashicorp/memberlist"
+	"github.com/valyala/fasthttp"
 
 	"github.com/bouine-cache/bouine/internal/admin"
 	"github.com/bouine-cache/bouine/internal/cache"
 	"github.com/bouine-cache/bouine/internal/cluster"
 	"github.com/bouine-cache/bouine/internal/config"
+	"github.com/bouine-cache/bouine/internal/dashboard"
 	"github.com/bouine-cache/bouine/internal/observability"
+	"github.com/bouine-cache/bouine/internal/runtime/shutdown"
 	"github.com/bouine-cache/bouine/internal/storage"
 	"github.com/bouine-cache/bouine/internal/testutil/fasthttptest"
 	"github.com/bouine-cache/bouine/pkg/api"
 	"github.com/bouine-cache/bouine/pkg/header"
-
-	"github.com/valyala/fasthttp"
 )
+
+// TestStatusFn_DefaultAttachesCacheCluster pins the wiring (issue
+// #971): the default (node=false) report carries the cluster aggregate
+// beside the untouched local cache; node=true has no cache_cluster
+// section.
+func TestStatusFn_DefaultAttachesCacheCluster(t *testing.T) {
+	t.Parallel()
+	e, rs := keysFixture(t)
+	rs.seq = shutdown.NewSequencer(observability.NoopLogger{})
+	peerSummary := observability.MetricsSummary{
+		NodeName: "bouine-1",
+		Store:    &api.Stats{Hits: 22, Misses: 8, HotEntries: 4, HotBytes: 500},
+	}
+	dash, cleanup := keysDashFixture(t, rs, peerSummary)
+	t.Cleanup(cleanup)
+
+	report := e.statusFn(rs, dash)(context.Background(), false)
+	require.NotNil(t, report.CacheCluster)
+	assert.Equal(t, int64(22), report.CacheCluster.Hits, "peer store stats summed; local hits not mixed in")
+	assert.NotNil(t, report.Cache, "the local cache section is still present")
+	assert.NotZero(t, report.Cache.Hot.MaxBytes)
+
+	local := e.statusFn(rs, dash)(context.Background(), true)
+	assert.Nil(t, local.CacheCluster, "node=true has no cluster section")
+}
+
+// TestStatusFn_StandaloneSkipsCacheCluster pins that on a single node
+// (fan-out covering only itself) the default report does not duplicate
+// the local cache section with a self-only aggregate (issue #971).
+func TestStatusFn_StandaloneSkipsCacheCluster(t *testing.T) {
+	t.Parallel()
+	e, rs := keysFixture(t)
+	rs.seq = shutdown.NewSequencer(observability.NoopLogger{})
+	// No peers beyond self: the aggregator collects only the self
+	// summary.
+	dash := dashFixture(rs, func() []api.PeerInfo {
+		return []api.PeerInfo{{Name: "test-node", AdminAddr: "self:9000"}}
+	})
+
+	report := e.statusFn(rs, dash)(context.Background(), false)
+	assert.Nil(t, report.CacheCluster, "a self-only fan-out must not duplicate the local cache section")
+	assert.NotNil(t, report.Cache)
+}
+
+// keysFixture builds a minimal runState with a real store, one
+// upstream pool, and one host-agnostic route — the same shape the
+// policyForURL tests use — so the keys surface can be exercised
+// against the genuine route→policy→key→probe chain.
+func keysFixture(t *testing.T) (*engine, *runState) {
+	t.Helper()
+	no := false
+	e, rs := routedFixture(t, func(ctx *fasthttp.RequestCtx) {
+		ctx.Response.Header.Set(header.CacheControl, "max-age=60")
+		ctx.SetStatusCode(fasthttp.StatusOK)
+	},
+		routedPool("echo"),
+		routedHotMaxBytes(64<<20),
+		routedRings(observability.NewRings("test-node")),
+		routedRoutes(config.Route{
+			Name:  "pp",
+			Pool:  "echo",
+			Match: config.RouteMatch{PathPrefix: "/pages/"},
+			Cache: config.RouteCache{Key: config.RouteKey{IncludeHost: &no}},
+		}))
+	// Deterministic recency stamps: back-to-back records must never
+	// share a lastSeen nanosecond (the tie would fall through to the
+	// request-count sort and flip the recent listing).
+	ringNow := time.Unix(104, 0).UTC()
+	rs.rings.URL.SetNowFunc(func() time.Time {
+		ringNow = ringNow.Add(time.Second)
+		return ringNow
+	})
+	require.Len(t, rs.handlers, 1)
+	// Record ring traffic while the default rate (0) still records
+	// everything, then report a non-zero sample rate for the wire.
+	for range 3 {
+		rs.rings.URL.RecordURL("/api/users", "api", "MISS")
+	}
+	rs.rings.URL.RecordURL("/api/users", "api", "BYPASS")
+	rs.rings.URL.RecordURL("/static/img", "static", "STALE")
+	rs.rings.URL.SetSampleRate(100)
+	return e, rs
+}
+
+// TestKeysFindFn_ResolvesAndProbes pins the end-to-end find chain
+// (issue #816): the route is resolved by the same first-match-wins
+// walk the data plane uses, the key is built by the route's policy,
+// and the local block comes from the side-effect-free probe.
+func TestKeysFindFn_ResolvesAndProbes(t *testing.T) {
+	t.Parallel()
+	e, rs := keysFixture(t)
+
+	rawURL := "http://internal.example.com/pages/p?x=1"
+	key := cache.BuildKeyFromURL(rawURL, policyForURL(rs, rawURL))
+	storedAt := time.Now().Add(-30 * time.Second)
+	require.NoError(t, rs.store.Put(context.Background(), key, &api.Object{
+		Key:        key,
+		StatusCode: 200,
+		Header:     header.NewMap(2),
+		Body:       []byte("body"),
+		BodySize:   4,
+		StoredAt:   storedAt,
+		TTL:        time.Minute,
+		Pool:       "echo",
+	}))
+
+	res, err := e.keysFindFn(rs)(context.Background(), rawURL, false)
+	require.NoError(t, err)
+	assert.Equal(t, rawURL, res.URL)
+	assert.Equal(t, key.Hex(), res.KeyHex)
+	assert.Equal(t, "pp", res.Route, "the URL must resolve to the pp route")
+	assert.Equal(t, "internal.example.com", res.Host)
+	assert.Equal(t, "/pages/p", res.Path)
+	assert.Equal(t, "all", res.QueryPolicy)
+	assert.Nil(t, res.Owner, "standalone: no ring owner")
+
+	require.True(t, res.Local.Present)
+	assert.Equal(t, "hot", res.Local.Tier)
+	assert.Equal(t, int64(4), res.Local.SizeBytes)
+	assert.Equal(t, int64(60), res.Local.TTLSeconds)
+	assert.Equal(t, 200, res.Local.StatusCode)
+	assert.Equal(t, "echo", res.Local.Pool)
+	assert.Equal(t, 0, res.Variants)
+
+	// An absent URL under the same route reports why.
+	absent, err := e.keysFindFn(rs)(context.Background(), "http://internal.example.com/pages/other", false)
+	require.NoError(t, err)
+	assert.False(t, absent.Local.Present)
+	assert.Equal(t, "no_entry", absent.AbsentReason)
+
+	// Unparseable URLs are a client error, not a silent zero key.
+	_, err = e.keysFindFn(rs)(context.Background(), "ht tp://bad\x00", false)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "unparseable")
+}
+
+// TestKeysTopFn_ServesRing pins the top/recent provider against the
+// real URL ring: kind routing, breakdown, and the sample rate report.
+// With no dashboard handler wired, the default (node=false) falls
+// back to the local ring.
+func TestKeysTopFn_ServesRing(t *testing.T) {
+	t.Parallel()
+	e, rs := keysFixture(t)
+
+	fn := e.keysTopFn(rs, nil)
+	res := fn(context.Background(), "top", "", 10, false)
+	assert.Equal(t, "top", res.Kind)
+	assert.Equal(t, 100, res.SampleRate)
+	require.Len(t, res.Entries, 2)
+	assert.Equal(t, "/api/users", res.Entries[0].Prefix)
+	assert.Equal(t, int64(4), res.Entries[0].Requests)
+	assert.Equal(t, int64(3), res.Entries[0].Misses)
+	assert.Equal(t, int64(1), res.Entries[0].Bypass)
+	assert.Equal(t, "/static/img", res.Entries[1].Prefix)
+	assert.Equal(t, int64(1), res.Entries[1].Stale)
+
+	filtered := fn(context.Background(), "top", "bypass", 10, false)
+	require.Len(t, filtered.Entries, 1)
+	assert.Equal(t, "/api/users", filtered.Entries[0].Prefix)
+
+	recent := fn(context.Background(), "recent", "", 1, false)
+	assert.Equal(t, "recent", recent.Kind)
+	require.Len(t, recent.Entries, 1)
+	assert.Equal(t, "/static/img", recent.Entries[0].Prefix,
+		"the most recently recorded prefix leads the recent listing")
+	assert.NotEmpty(t, recent.Entries[0].LastSeen)
+}
+
+// keysDashFixture builds a dashboard.Handler whose aggregator fans out
+// to one fake peer serving /v1/peer/metrics (issue #971 cluster-mode
+// keys listing).
+func keysDashFixture(t *testing.T, rs *runState, peerSummary observability.MetricsSummary) (*dashboard.Handler, func()) {
+	t.Helper()
+	peerSrv := fasthttptest.NewServer(t, func(ctx *fasthttp.RequestCtx) {
+		require.Equal(t, "/v1/peer/metrics", string(ctx.Path()))
+		ctx.Response.Header.Set(header.ContentType, "application/json")
+		_ = json.NewEncoder(ctx).Encode(peerSummary)
+	})
+	peersFn := func() []api.PeerInfo {
+		return []api.PeerInfo{
+			{Name: "test-node", AdminAddr: "self:9000"},
+			{Name: "bouine-1", AdminAddr: peerSrv.Addr},
+		}
+	}
+	return dashFixture(rs, peersFn), peerSrv.Close
+}
+
+// TestKeysTopFn_ClusterMergesPeers pins the default cluster listing
+// (issue #971): the result equals the merge of the per-pod rings,
+// including the stale/bypass/lastSeen columns that URLStats() now
+// carries, and the peer coverage is reported.
+func TestKeysTopFn_ClusterMergesPeers(t *testing.T) {
+	t.Parallel()
+	e, rs := keysFixture(t)
+	peerSummary := observability.MetricsSummary{
+		NodeName: "bouine-1",
+		URLStats: []observability.URLStat{
+			{URL: "/api/users", Route: "api", Requests: 5, Misses: 5, Stale: 2, LastSeen: time.Unix(1000, 0)},
+			{URL: "/peer/only", Route: "x", Requests: 3, Bypass: 3, LastSeen: time.Unix(2000, 0)},
+		},
+		Store: &api.Stats{Hits: 7, Misses: 3, HotEntries: 2, HotBytes: 100},
+	}
+	dash, cleanup := keysDashFixture(t, rs, peerSummary)
+	t.Cleanup(cleanup)
+
+	fn := e.keysTopFn(rs, dash)
+	res := fn(context.Background(), "top", "", 10, false)
+	assert.True(t, res.Cluster)
+	assert.False(t, res.Partial)
+	assert.Equal(t, "test-node", res.Node)
+	require.Len(t, res.Peers, 2, "self plus the answering peer")
+
+	byPrefix := map[string]admin.KeysTopEntry{}
+	for _, en := range res.Entries {
+		byPrefix[en.Prefix] = en
+	}
+	merged, ok := byPrefix["/api/users"]
+	require.True(t, ok, "the shared prefix is merged across peers")
+	assert.Equal(t, int64(9), merged.Requests, "local 4 + peer 5")
+	assert.Equal(t, int64(8), merged.Misses)
+	assert.Equal(t, int64(2), merged.Stale, "the peer's stale column survives the merge")
+	assert.Equal(t, int64(1), merged.Bypass)
+	assert.NotEmpty(t, merged.LastSeen)
+	assert.Equal(t, int64(3), byPrefix["/peer/only"].Requests, "a peer-only prefix appears")
+
+	// Class filter applies after the merge.
+	staleOnly := fn(context.Background(), "top", "stale", 10, false)
+	for _, en := range staleOnly.Entries {
+		assert.Positive(t, en.Stale, "class=stale keeps only prefixes with stale traffic")
+	}
+
+	// node=true is the node-local listing, unchanged by the cluster
+	// path existing.
+	local := fn(context.Background(), "top", "", 10, true)
+	assert.False(t, local.Cluster)
+	assert.Empty(t, local.Peers)
+	assert.Equal(t, int64(4), local.Entries[0].Requests)
+}
+
+// TestKeysTopFn_ClusterPartialOnUnreachablePeer pins phase 3 of issue
+// #971: a peer that does not answer marks the listing partial and is
+// named in the coverage list — stale data is never silently
+// substituted.
+func TestKeysTopFn_ClusterPartialOnUnreachablePeer(t *testing.T) {
+	t.Parallel()
+	e, rs := keysFixture(t)
+	peersFn := func() []api.PeerInfo {
+		return []api.PeerInfo{
+			{Name: "test-node", AdminAddr: "self:9000"},
+			{Name: "bouine-1", AdminAddr: "127.0.0.1:1"}, // nothing listens
+		}
+	}
+	dash := dashFixture(rs, peersFn)
+
+	res := e.keysTopFn(rs, dash)(context.Background(), "top", "", 10, false)
+	assert.True(t, res.Cluster)
+	assert.True(t, res.Partial)
+	require.Len(t, res.Peers, 2)
+	var dead *admin.PeerCoverage
+	for i := range res.Peers {
+		if res.Peers[i].Name == "bouine-1" {
+			dead = &res.Peers[i]
+		}
+	}
+	require.NotNil(t, dead)
+	assert.True(t, dead.Stale)
+	assert.Equal(t, int64(4), res.Entries[0].Requests, "the local ring still serves")
+}
+
+// TestKeysTopFn_StandaloneDropsClusterLabels pins the standalone
+// convention (mirrors status's cache_cluster rule, issue #971): a
+// default fan-out that covered only this node merges to the local ring,
+// so the wire result is not labeled as a cluster merge.
+func TestKeysTopFn_StandaloneDropsClusterLabels(t *testing.T) {
+	t.Parallel()
+	e, rs := keysFixture(t)
+	dash := dashFixture(rs, func() []api.PeerInfo {
+		return []api.PeerInfo{{Name: "test-node", AdminAddr: "self:9000"}}
+	})
+
+	res := e.keysTopFn(rs, dash)(context.Background(), "top", "", 10, false)
+	assert.False(t, res.Cluster, "self-only merge is not a cluster listing on the wire")
+	assert.Empty(t, res.Peers)
+	assert.False(t, res.Partial)
+	require.Len(t, res.Entries, 2, "the local ring still serves")
+}
 
 // explainTestState builds the routeless runState the decision tests
 // run against: a real hot store with the TTL reaper disabled (an
@@ -544,4 +831,181 @@ func TestExplain_EmptyStoredAtDoesNotReadFresh(t *testing.T) {
 	assert.NotEqual(t, "hit", res.Verdict, "an empty StoredAt must not read as fresh")
 	assert.Equal(t, "miss", res.Verdict)
 	assert.Equal(t, "expired", res.Reason)
+}
+
+// buildExplainRouter assembles a routed runState with a configurable
+// origin, the same wiring builder_routematch_test's buildTestRouter
+// uses — but the origin here varies by request header so the tests
+// below can fill genuine Vary variants through the real data plane.
+func buildExplainRouter(t *testing.T, originHandler fasthttp.RequestHandler, routes ...config.Route) *runState {
+	t.Helper()
+	_, rs := routedFixture(t, originHandler, routedHotMaxBytes(1<<20), routedRoutes(routes...))
+	return rs
+}
+
+// waitForFill synchronizes with the routed fast path's asynchronous
+// fill: the MISS response returns before the store write lands, so a
+// test that explains immediately races the fill. Polling the probe is
+// the sanctioned synchronization (AGENTS.md §8 bans sleeps, not
+// condition polling with a deadline).
+func waitForFill(t *testing.T, rs *runState, rawURL string) {
+	t.Helper()
+	key := cache.BuildKeyFromURL(rawURL, policyForURL(rs, rawURL))
+	require.Eventually(t, func() bool {
+		st, ok := rs.store.Probe(key)
+		return ok && st.Present
+	}, 2*time.Second, 5*time.Millisecond, "the fill never landed in the store")
+}
+
+// serveWithAE serves one request through the data plane with an
+// Accept-Encoding header, the way a real client would.
+func serveWithAE(t *testing.T, rs *runState, host, path, ae string) {
+	t.Helper()
+	ctx := &fasthttp.RequestCtx{}
+	ctx.Request.Header.SetMethod("GET")
+	ctx.Request.SetRequestURI(path)
+	ctx.Request.Header.SetHost(host)
+	ctx.Request.Header.Set(header.AcceptEncoding, ae)
+	rs.router.ServeRequest(ctx)
+}
+
+// TestExplainRouted_VariantMatchHit is the end-to-end pin for the
+// acceptance criterion the routeless tests cannot reach: the nominal
+// browser request selects the br bucket, the br variant IS stored, and
+// explain reports a hit — with the route's name and pool, the fill
+// path's own cacheability verdict, and both variants enumerated with
+// their bucket labels through the handler's index.
+func TestExplainRouted_VariantMatchHit(t *testing.T) {
+	t.Parallel()
+	originHandler := func(ctx *fasthttp.RequestCtx) {
+		ctx.Response.Header.Set(header.CacheControl, "max-age=3600")
+		ctx.Response.Header.Set(header.Vary, header.AcceptEncoding)
+		ctx.SetStatusCode(fasthttp.StatusOK)
+		_, _ = ctx.Write([]byte("body-" + string(ctx.Request.Header.Peek(header.AcceptEncoding))))
+	}
+	rs := buildExplainRouter(t, originHandler, config.Route{
+		Name: "shop", Pool: "app", Match: config.RouteMatch{Host: "www.example.com"},
+	})
+
+	// Fill the br variant through the data plane — the bucket the
+	// pinned nominal request selects. (The two-dialect enumeration is
+	// pinned at the cache layer in TestVariantsOf; here one genuine
+	// fill is enough to pin the routed end-to-end chain.)
+	serveWithAE(t, rs, "www.example.com", "/v", "br")
+	waitForFill(t, rs, "http://www.example.com/v")
+
+	result := explainURL(context.Background(), "http://www.example.com/v", rs)
+	assert.Equal(t, "hit", result.Verdict)
+	assert.Equal(t, "HIT", result.CacheResult)
+	assert.Equal(t, "shop", result.Route.Name)
+	assert.Equal(t, "app", result.Route.Pool)
+	assert.Equal(t, "cacheable", result.Cacheable.Verdict)
+	assert.Equal(t, "max-age=3600", result.Cacheable.Directives)
+
+	assert.Equal(t, header.AcceptEncoding, result.Variant.Vary)
+	assert.Equal(t, "br", result.Variant.RequestBucket,
+		"the pinned nominal request selects the br bucket")
+	assert.True(t, result.Variant.Matched, "the br variant is stored")
+
+	require.Len(t, result.Variant.StoredVariants, 1)
+	sv := result.Variant.StoredVariants[0]
+	assert.Equal(t, "br", sv.Bucket, "the index enumerated the variant with its derived bucket label")
+	assert.True(t, sv.Fresh, "the fill is young")
+	assert.Equal(t, "hot", sv.Tier)
+	assert.NotEmpty(t, sv.Age, "the freshness row reads the variant's age")
+	assert.Equal(t, len(result.Variant.StoredVariants), result.Stored.VariantsPresent,
+		"the stored section reports the enumerated variant count")
+	assert.Equal(t, "fresh", result.TTL.Verdict)
+	assert.True(t, result.Stored.Present)
+	assert.Empty(t, result.Bans)
+}
+
+// TestExplainRouted_QueryPolicyDerivation pins the key derivation on
+// a route with a query policy: the raw query and the policy's
+// stripped names both appear, computed by the same predicate the key
+// builder uses.
+func TestExplainRouted_QueryPolicyDerivation(t *testing.T) {
+	t.Parallel()
+	originHandler := func(ctx *fasthttp.RequestCtx) {
+		ctx.Response.Header.Set(header.CacheControl, "max-age=60")
+		ctx.SetStatusCode(fasthttp.StatusOK)
+	}
+	rs := buildExplainRouter(t, originHandler, config.Route{
+		Name: "track", Pool: "app",
+		Cache: config.RouteCache{Key: config.RouteKey{
+			StripQueryParams: []string{"utm_source"},
+		}},
+	})
+
+	result := explainURL(context.Background(), "http://www.example.com/t?utm_source=x&v=2", rs)
+	assert.Equal(t, "track", result.Route.Name)
+	var stripped []string
+	for _, step := range result.Key.Derivation {
+		switch step.Step {
+		case "host":
+			assert.Equal(t, "www.example.com", step.Value)
+		case "path":
+			assert.Equal(t, "/t", step.Value)
+		case "query":
+			assert.Equal(t, "utm_source=x&v=2", step.Value)
+		case "query_policy":
+			stripped = step.Stripped
+		}
+	}
+	assert.Equal(t, []string{"utm_source"}, stripped,
+		"the derivation reports the policy's actual effect on this query")
+}
+
+// TestExplainRouted_NotCacheable pins the not-cacheable branch end to
+// end: a stored object whose headers fail the route's fill-time
+// verdict (config drift, the one way this happens) explains as
+// MISS · not cacheable, with the directives reported verbatim.
+func TestExplainRouted_NotCacheable(t *testing.T) {
+	t.Parallel()
+	originHandler := func(ctx *fasthttp.RequestCtx) {
+		ctx.Response.Header.Set(header.CacheControl, "max-age=60")
+		ctx.SetStatusCode(fasthttp.StatusOK)
+	}
+	rs := buildExplainRouter(t, originHandler, config.Route{
+		Name: "shop", Pool: "app", Match: config.RouteMatch{Host: "www.example.com"},
+	})
+
+	// Hand-store a response the route would no longer accept, the way
+	// a config change between fill and explain leaves the store.
+	// A policy-less route resolves to the default host-ful policy,
+	// exactly what the data plane computes for such routes.
+	key := cache.BuildKeyFromURL("http://www.example.com/private", policyForURL(rs, "http://www.example.com/private"))
+	m := header.NewMap(2)
+	m.Set(header.XBouineHost, "www.example.com")
+	m.Set(header.XBouinePath, "/private")
+	obj := &api.Object{
+		Key:          key,
+		Header:       m,
+		StatusCode:   200,
+		StoredAt:     time.Now(),
+		TTL:          time.Hour,
+		CacheControl: "private",
+	}
+	require.NoError(t, rs.store.Put(context.Background(), key, obj.CloneForStorage(nil)))
+
+	result := explainURL(context.Background(), "http://www.example.com/private", rs)
+	assert.Equal(t, "miss", result.Verdict)
+	assert.Equal(t, "not-cacheable", result.Reason)
+	assert.Equal(t, "not-cacheable", result.Cacheable.Verdict)
+	assert.Equal(t, "private", result.Cacheable.Directives)
+	assert.Equal(t, "fresh", result.TTL.Verdict,
+		"the entry itself is fresh — cacheability is the config-drift signal")
+}
+
+// TestExplainRouted_Bypass pins the bypass contract cachecheck
+// established: an unparseable URL produces no key, so there is no
+// chain to explain.
+func TestExplainRouted_Bypass(t *testing.T) {
+	t.Parallel()
+	rs := explainTestState(t)
+	for _, rawURL := range []string{"", "://unparseable"} {
+		result := explainURL(context.Background(), rawURL, rs)
+		assert.Equal(t, "bypass", result.Verdict, "url %q", rawURL)
+		assert.Equal(t, "BYPASS", result.CacheResult)
+	}
 }

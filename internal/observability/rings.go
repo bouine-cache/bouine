@@ -880,6 +880,16 @@ func (r *URLRing) SampleRate() int {
 	return int(r.sampleRate.Load())
 }
 
+// SetNowFunc injects a custom time function for the recorded lastSeen
+// stamps, so tests get deterministic recency ordering. nil restores
+// time.Now.
+func (r *URLRing) SetNowFunc(fn func() time.Time) {
+	if fn == nil {
+		fn = time.Now
+	}
+	r.now = fn
+}
+
 // RecordURL is called on the hot path. Zero allocs for known URLs.
 // When sampling is enabled (sampleRate > 0), only 1-in-N calls proceed
 // past the atomic counter check — the remaining calls return in ~5 ns.

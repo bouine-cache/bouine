@@ -102,10 +102,9 @@ type FastPathHandler struct {
 // config. The Handler must be fully initialized before calling this.
 // The cluster peer wiring (ownerFn/peerFetch) is deliberately NOT
 // inherited: the engine decides per deployment whether the fast path
-// may issue blocking peer RPCs (experimental.h1_fast_peer_path), and
-// applies it explicitly via WithPeerFetch. Inheriting silently would
-// put a blocking network call on every h1parser goroutine with no
-// flag opt-in (issue #696).
+// may issue blocking peer RPCs and applies it explicitly via
+// WithPeerFetch — inheriting silently would put a blocking network
+// call on every h1parser goroutine (issue #696).
 func NewFastPathHandler(h *Handler) *FastPathHandler {
 	return &FastPathHandler{
 		store:             h.store,

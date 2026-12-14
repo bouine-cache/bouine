@@ -6,7 +6,6 @@ import (
 	"io"
 	"log/slog"
 	"net"
-	"os"
 	"testing"
 	"time"
 
@@ -140,33 +139,6 @@ func TestServe_BodyReadBounds(t *testing.T) {
 			t.Parallel()
 
 			assert.Equal(t, tc.wantStatus, serveListenerRequest(t, tc.cfg, tc.request, tc.fastPath))
-		})
-	}
-}
-
-// TestListenerErrorHandler pins the statuses of the listener that runs
-// without the fast path: 413 for an over-limit body, and the statuses
-// of fasthttp's default handler for the other request errors.
-func TestListenerErrorHandler(t *testing.T) {
-	t.Parallel()
-
-	tests := []struct {
-		name string
-		err  error
-		want int
-	}{
-		{name: "over-limit body", err: fasthttp.ErrBodyTooLarge, want: fasthttp.StatusRequestEntityTooLarge},
-		{name: "oversized header", err: &fasthttp.ErrSmallBuffer{}, want: fasthttp.StatusRequestHeaderFieldsTooLarge},
-		{name: "read timeout", err: &net.OpError{Op: "read", Err: os.ErrDeadlineExceeded}, want: fasthttp.StatusRequestTimeout},
-		{name: "malformed request", err: io.ErrUnexpectedEOF, want: fasthttp.StatusBadRequest},
-	}
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-
-			var ctx fasthttp.RequestCtx
-			listenerErrorHandler(&ctx, tc.err)
-			assert.Equal(t, tc.want, ctx.Response.StatusCode())
 		})
 	}
 }

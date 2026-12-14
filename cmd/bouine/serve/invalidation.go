@@ -117,9 +117,6 @@ func (rs *runState) softPurgeKey(ctx context.Context, key api.Key) (bool, error)
 	return admin.SoftPurgeKey(&admin.DaemonState{Handlers: rs.handlers}, ctx, key)
 }
 
-// maxSurrogateRefreshKeys caps one surrogate refresh; count = min(matches, cap), a lower bound.
-const maxSurrogateRefreshKeys = 100 << 10
-
 func (rs *runState) softPurgeSurrogate(ctx context.Context, surrogateKey string) (int, error) {
 	return admin.SoftPurgeSurrogate(&admin.DaemonState{Handlers: rs.handlers, Store: rs.store}, ctx, surrogateKey)
 }

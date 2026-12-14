@@ -32,22 +32,6 @@ func waitForPort(t *testing.T, addr string) {
 	})
 }
 
-func fastGet(t *testing.T, url string) (*fasthttp.Response, error) {
-	t.Helper()
-	client := &fasthttp.Client{}
-	req := fasthttp.AcquireRequest()
-	resp := fasthttp.AcquireResponse()
-	req.SetRequestURI(url)
-	req.Header.SetMethod("GET")
-	if err := client.Do(req, resp); err != nil {
-		fasthttp.ReleaseRequest(req)
-		fasthttp.ReleaseResponse(resp)
-		return nil, err
-	}
-	fasthttp.ReleaseRequest(req)
-	return resp, nil
-}
-
 func fastGetTLS(t *testing.T, url string) (*fasthttp.Response, error) {
 	t.Helper()
 	client := &fasthttp.Client{
@@ -127,7 +111,7 @@ routes:
 	waitForPort(t, "127.0.0.1:18092")
 
 	// HTTP/1.1 proxy test.
-	resp, err := fastGet(t, "http://127.0.0.1:18090/hello")
+	resp, err := fasthttptest.Get(t, "http://127.0.0.1:18090/hello")
 	if err != nil {
 		cancel()
 		t.Fatalf("HTTP GET: %v", err)

@@ -1,4 +1,4 @@
-package cmd
+package serve
 
 import (
 	"context"
@@ -80,7 +80,7 @@ func TestFastPathPoolAttribution(t *testing.T) {
 
 	// Warm the cache over a real connection (a MISS fetches and stores
 	// inside the streaming-tee writer, which requires a live client).
-	resp, err := fastGet(t, "http://"+addr+"/api/x")
+	resp, err := fasthttptest.Get(t, "http://"+addr+"/api/x")
 	require.NoError(t, err)
 	require.Equal(t, 200, resp.StatusCode())
 	require.Equal(t, "MISS", string(resp.Header.Peek("X-Cache")))
@@ -89,7 +89,7 @@ func TestFastPathPoolAttribution(t *testing.T) {
 	// Second request over the wire: served by the H1 fast path (the
 	// listener's parser) — the production path whose metrics the issue
 	// is about.
-	resp, err = fastGet(t, "http://"+addr+"/api/x")
+	resp, err = fasthttptest.Get(t, "http://"+addr+"/api/x")
 	require.NoError(t, err)
 	require.Equal(t, 200, resp.StatusCode())
 	require.Equal(t, "HIT", string(resp.Header.Peek("X-Cache")), "second request must be a fast-path hit")

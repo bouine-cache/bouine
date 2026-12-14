@@ -13,6 +13,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/bouine-cache/bouine/cmd/bouine/internal/configdiff"
+	"github.com/bouine-cache/bouine/internal/admin"
 	"github.com/bouine-cache/bouine/pkg/bouineapi"
 )
 
@@ -217,7 +219,7 @@ func TestConfigDiffFilesJSON(t *testing.T) {
 	b := writeConfigFile(t, "url_ring_sample_rate: 100\n")
 	stdout, _, err := run(t, "config", "diff", a, b, "--format", "json")
 	require.NoError(t, err)
-	var rows []configDiffRow
+	var rows []configdiff.Row
 	require.NoError(t, json.Unmarshal([]byte(stdout), &rows))
 	require.Len(t, rows, 1)
 	assert.Equal(t, "url_ring_sample_rate", rows[0].Path)
@@ -301,4 +303,32 @@ func TestConfigReloadDisabledSurfacesServerMessage(t *testing.T) {
 	_, _, err := run(t, "config", "reload", "--server", strings.TrimPrefix(ts.URL, "http://"))
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "experimental.config_reload")
+}
+
+func TestRenderHotKnobs(t *testing.T) {
+	t.Parallel()
+	out := renderHotKnobs([]bouineapi.HotKnob{
+		{Key: "cluster.ban_ttl", Value: "24h0m0s", Source: "default"},
+		{Key: "url_ring_sample_rate", Value: "100", Source: "runtime"},
+	})
+	require.Contains(t, out, "KEY")
+	require.Contains(t, out, "VALUE")
+	require.Contains(t, out, "SOURCE")
+	assert.Contains(t, out, "cluster.ban_ttl")
+	assert.Contains(t, out, "url_ring_sample_rate")
+}
+
+func TestRenderHotSet(t *testing.T) {
+	t.Parallel()
+	applied := renderHotSet(&bouineapi.HotSetResult{
+		Key: "cluster.ban_ttl", OldValue: "24h0m0s", NewValue: "1h30m0s",
+		Applied: true, Warning: admin.HotSetWarning,
+	})
+	assert.Contains(t, applied, "cluster.ban_ttl: 24h0m0s -> 1h30m0s")
+	assert.Contains(t, applied, "warning: not persisted")
+
+	dry := renderHotSet(&bouineapi.HotSetResult{
+		Key: "cluster.ban_ttl", OldValue: "24h0m0s", NewValue: "1h30m0s", Applied: false,
+	})
+	assert.Contains(t, dry, "dry-run: would set cluster.ban_ttl: 24h0m0s -> 1h30m0s (not applied)")
 }

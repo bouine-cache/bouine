@@ -1,4 +1,4 @@
-package cmd
+package serve
 
 // builder.go contains the wiring helpers that construct bouine subsystems
 // from configuration: buildStore, buildCluster, buildHandler, buildPools,

@@ -1,4 +1,4 @@
-package cmd
+package serve
 
 import (
 	"context"
@@ -12,6 +12,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	"gopkg.in/yaml.v3"
 
+	"github.com/bouine-cache/bouine/cmd/bouine/internal/configdiff"
 	"github.com/bouine-cache/bouine/internal/admin"
 	"github.com/bouine-cache/bouine/internal/cache"
 	"github.com/bouine-cache/bouine/internal/cluster"
@@ -166,7 +167,7 @@ func (e *engine) applyReload(rs *runState, newCfg *config.Config) admin.ConfigRe
 	// always the boot config), while knob coverage is name-keyed
 	// against both the boot and last-applied configs.
 	covered := reloadCoveredPaths(newCfg, rs, oldSnapshotCfg(e, rs))
-	for _, row := range diffConfigs(e.cfg, newCfg) {
+	for _, row := range configdiff.Configs(e.cfg, newCfg) {
 		if coveredPath(row.Path, covered) {
 			continue
 		}
@@ -202,7 +203,7 @@ func coveredPath(path string, covered map[string]struct{}) bool {
 }
 
 // reloadCoveredPaths returns the config paths a reload actually
-// applies, in diffConfigs vocabulary: the global knob paths, the
+// applies, in configdiff.Configs vocabulary: the global knob paths, the
 // per-pool passive health fields of pools live in BOTH the old and new
 // configs, and the whole routes[]/upstream_pools[] surface when the
 // phase-2 swap covers it (issue #951). Proposal 6: name-keyed — the

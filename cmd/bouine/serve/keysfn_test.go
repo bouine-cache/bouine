@@ -14,7 +14,6 @@ import (
 	"github.com/bouine-cache/bouine/internal/config"
 	"github.com/bouine-cache/bouine/internal/dashboard"
 	"github.com/bouine-cache/bouine/internal/observability"
-	"github.com/bouine-cache/bouine/internal/origin"
 	"github.com/bouine-cache/bouine/internal/testutil/fasthttptest"
 	"github.com/bouine-cache/bouine/pkg/api"
 	"github.com/bouine-cache/bouine/pkg/header"
@@ -28,43 +27,20 @@ import (
 // against the genuine route→policy→key→probe chain.
 func keysFixture(t *testing.T) (*engine, *runState) {
 	t.Helper()
-	originSrv := fasthttptest.NewServer(t, func(ctx *fasthttp.RequestCtx) {
+	no := false
+	e, rs := routedFixture(t, func(ctx *fasthttp.RequestCtx) {
 		ctx.Response.Header.Set(header.CacheControl, "max-age=60")
 		ctx.SetStatusCode(fasthttp.StatusOK)
-	})
-	t.Cleanup(originSrv.Close)
-
-	no := false
-	e := &engine{
-		cfg: &config.Config{
-			Storage: config.Storage{HotMaxBytes: 64 << 20},
-			UpstreamPools: []config.UpstreamPool{
-				{Name: "echo", Targets: []string{originSrv.Addr}},
-			},
-			Routes: []config.Route{
-				{
-					Name:  "pp",
-					Pool:  "echo",
-					Match: config.RouteMatch{PathPrefix: "/pages/"},
-					Cache: config.RouteCache{Key: config.RouteKey{IncludeHost: &no}},
-				},
-			},
-		},
-		logger:  newTestLogger(),
-		metrics: observability.NewMetrics(),
-	}
-	store, err := e.buildStore(nil, nil, nil)
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = store.Close(context.Background()) })
-	m := origin.RegisterMetrics(e.metrics.Registry)
-	pools, err := e.buildPools(m)
-	require.NoError(t, err)
-	rs := &runState{
-		store:     store,
-		pools:     pools,
-		rings:     observability.NewRings("test-node"),
-		dpMetrics: observability.NewDataPlaneMetrics(e.metrics.Registry),
-	}
+	},
+		routedPool("echo"),
+		routedHotMaxBytes(64<<20),
+		routedRings(observability.NewRings("test-node")),
+		routedRoutes(config.Route{
+			Name:  "pp",
+			Pool:  "echo",
+			Match: config.RouteMatch{PathPrefix: "/pages/"},
+			Cache: config.RouteCache{Key: config.RouteKey{IncludeHost: &no}},
+		}))
 	// Deterministic recency stamps: back-to-back records must never
 	// share a lastSeen nanosecond (the tie would fall through to the
 	// request-count sort and flip the recent listing).
@@ -73,7 +49,6 @@ func keysFixture(t *testing.T) (*engine, *runState) {
 		ringNow = ringNow.Add(time.Second)
 		return ringNow
 	})
-	rs.router = e.buildRouter(rs)
 	require.Len(t, rs.handlers, 1)
 	// Record ring traffic while the default rate (0) still records
 	// everything, then report a non-zero sample rate for the wire.
@@ -186,15 +161,7 @@ func keysDashFixture(t *testing.T, rs *runState, peerSummary observability.Metri
 			{Name: "bouine-1", AdminAddr: peerSrv.Addr},
 		}
 	}
-	_, dash := dashboard.New(dashboard.Config{
-		Rings:    rs.rings,
-		PeersFn:  peersFn,
-		SelfAddr: "self:9000",
-		Logger:   observability.NoopLogger{},
-		StoreFn:  rs.store.Stats,
-		Version:  "test",
-	})
-	return dash, peerSrv.Close
+	return dashFixture(rs, peersFn), peerSrv.Close
 }
 
 // TestKeysTopFn_ClusterMergesPeers pins the default cluster listing
@@ -262,14 +229,7 @@ func TestKeysTopFn_ClusterPartialOnUnreachablePeer(t *testing.T) {
 			{Name: "bouine-1", AdminAddr: "127.0.0.1:1"}, // nothing listens
 		}
 	}
-	_, dash := dashboard.New(dashboard.Config{
-		Rings:    rs.rings,
-		PeersFn:  peersFn,
-		SelfAddr: "self:9000",
-		Logger:   observability.NoopLogger{},
-		StoreFn:  rs.store.Stats,
-		Version:  "test",
-	})
+	dash := dashFixture(rs, peersFn)
 
 	res := e.keysTopFn(rs, dash)(context.Background(), "top", "", 10, false)
 	assert.True(t, res.Cluster)
@@ -293,13 +253,8 @@ func TestKeysTopFn_ClusterPartialOnUnreachablePeer(t *testing.T) {
 func TestKeysTopFn_StandaloneDropsClusterLabels(t *testing.T) {
 	t.Parallel()
 	e, rs := keysFixture(t)
-	_, dash := dashboard.New(dashboard.Config{
-		Rings:    rs.rings,
-		PeersFn:  func() []api.PeerInfo { return []api.PeerInfo{{Name: "test-node", AdminAddr: "self:9000"}} },
-		SelfAddr: "self:9000",
-		Logger:   observability.NoopLogger{},
-		StoreFn:  rs.store.Stats,
-		Version:  "test",
+	dash := dashFixture(rs, func() []api.PeerInfo {
+		return []api.PeerInfo{{Name: "test-node", AdminAddr: "self:9000"}}
 	})
 
 	res := e.keysTopFn(rs, dash)(context.Background(), "top", "", 10, false)

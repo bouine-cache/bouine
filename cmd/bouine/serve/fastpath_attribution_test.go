@@ -40,25 +40,21 @@ func TestFastPathPoolAttribution(t *testing.T) {
 	})
 	defer originSrv.Close()
 
-	e := &engine{
-		cfg: &config.Config{
-			// :0 — the bound address is read back from the listener
-			// (rs.listeners), per the repo's no-fixed-port test rule.
-			Listen: config.Listen{HTTP: "127.0.0.1:0"},
-			// A zero budget would admit-then-evict every object (the
-			// sweeper reclaims to perShardMax=0); the loader's GOMEMLIMIT
-			// derivation never runs for hand-built configs.
-			Storage: config.Storage{HotMaxBytes: 64 << 20},
-			UpstreamPools: []config.UpstreamPool{
-				{Name: "reviews-pool", Targets: []string{originSrv.Addr}},
-			},
-			Routes: []config.Route{
-				{Name: "api", Pool: "reviews-pool", Cache: config.RouteCache{TTLDefault: 60 * time.Second}},
-			},
+	e := newEngineForTest(&config.Config{
+		// :0 — the bound address is read back from the listener
+		// (rs.listeners), per the repo's no-fixed-port test rule.
+		Listen: config.Listen{HTTP: "127.0.0.1:0"},
+		// A zero budget would admit-then-evict every object (the
+		// sweeper reclaims to perShardMax=0); the loader's GOMEMLIMIT
+		// derivation never runs for hand-built configs.
+		Storage: config.Storage{HotMaxBytes: 64 << 20},
+		UpstreamPools: []config.UpstreamPool{
+			{Name: "reviews-pool", Targets: []string{originSrv.Addr}},
 		},
-		logger:  newTestLogger(),
-		metrics: observability.NewMetrics(),
-	}
+		Routes: []config.Route{
+			{Name: "api", Pool: "reviews-pool", Cache: config.RouteCache{TTLDefault: 60 * time.Second}},
+		},
+	})
 	seq := shutdown.NewSequencer(newTestLogger())
 	rs, _, err := e.initSubsystems(context.Background(), seq)
 	require.NoError(t, err)
@@ -162,12 +158,7 @@ func TestFastPathPoolAttribution_Metrics(t *testing.T) {
 // not serve).
 func TestFastPathPoolAttribution_NoneEnabledRoute(t *testing.T) {
 	t.Parallel()
-	metrics := observability.NewMetrics()
-	e := &engine{
-		cfg:     &config.Config{},
-		logger:  newTestLogger(),
-		metrics: metrics,
-	}
+	e := newEngineForTest(&config.Config{})
 	seq := shutdown.NewSequencer(newTestLogger())
 	rs, _, err := e.initSubsystems(context.Background(), seq)
 	require.NoError(t, err)

@@ -35,17 +35,14 @@ func (l *captureLogger) Error(msg string, _ ...any) {
 func TestBuildRouter_LogsShadowedTrafficClassPatterns(t *testing.T) {
 	t.Parallel()
 	log := &captureLogger{}
-	e := &engine{
-		cfg: &config.Config{
-			Metrics: config.MetricsConfig{
-				TrafficClasses: []config.TrafficClass{
-					{Name: "csr", Hosts: []string{"*.example.com"}},
-					{Name: "ssr", Hosts: []string{"api.example.com"}},
-				},
+	e := newEngineForTest(&config.Config{
+		Metrics: config.MetricsConfig{
+			TrafficClasses: []config.TrafficClass{
+				{Name: "csr", Hosts: []string{"*.example.com"}},
+				{Name: "ssr", Hosts: []string{"api.example.com"}},
 			},
 		},
-		logger: log,
-	}
+	}, withEngineLogger(log))
 	rs := &runState{}
 	e.buildRouter(rs)
 
@@ -64,17 +61,14 @@ func TestBuildRouter_LogsShadowedTrafficClassPatterns(t *testing.T) {
 func TestBuildRouter_NoShadowFindingIsSilent(t *testing.T) {
 	t.Parallel()
 	log := &captureLogger{}
-	e := &engine{
-		cfg: &config.Config{
-			Metrics: config.MetricsConfig{
-				TrafficClasses: []config.TrafficClass{
-					{Name: "csr", Hosts: []string{"*.example.com"}},
-					{Name: "ssr", Hosts: []string{"*.svc.cluster.local"}},
-				},
+	e := newEngineForTest(&config.Config{
+		Metrics: config.MetricsConfig{
+			TrafficClasses: []config.TrafficClass{
+				{Name: "csr", Hosts: []string{"*.example.com"}},
+				{Name: "ssr", Hosts: []string{"*.svc.cluster.local"}},
 			},
 		},
-		logger: log,
-	}
+	}, withEngineLogger(log))
 	rs := &runState{}
 	e.buildRouter(rs)
 

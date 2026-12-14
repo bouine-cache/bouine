@@ -22,11 +22,9 @@ type invalidationOps struct {
 // wireGossipInvalidator registers the purge/ban/refresh callbacks that
 // apply gossip-received invalidations to rs. Called AFTER buildDataPlane
 // completes: the callbacks iterate rs.handlers, which buildRouter is
-// still appending during initSubsystems — registering earlier lets a
-// gossip frame arriving in that window (a peer retransmitting while
-// this node joins mid-boot) race the handler-table append. Before Join
-// a node receives no peer frames, so registering at this point drops
-// nothing.
+// still appending during initSubsystems, and registering earlier lets a
+// frame arriving in that window race the append. Before Join a node
+// receives no peer frames, so registering here drops nothing.
 func (rs *runState) wireGossipInvalidator() {
 	if rs.clusterNode == nil {
 		return
@@ -113,17 +111,13 @@ func (e *engine) adminRefreshSurrogateFn(rs *runState, ctx context.Context) func
 	}
 }
 
-// purgeKey purges a key and its Vary variants from the local store,
-// consulting EVERY cache handler. Keys are URL-scoped and the store is
-// shared across routes, but variant tracking is per-handler: a variant
-// locally filled under route k's handler is tracked there, while
-// peer-put registrations land on handlers[0] (the wired onStore
-// callback, ADR-0068). Stopping at the first handler that reports the
-// key owned — the old behaviour — let a variant tracked only by a
-// later handler survive the purge: stored, servable, unkillable
-// (RFC 9111 §4.4). Every handler's tracked variants are deleted from
-// the shared store; the primary delete is idempotent. Cluster
-// broadcast is the caller's responsibility.
+// purgeKey purges a key and its Vary variants from the shared store,
+// consulting EVERY cache handler: variant tracking is per-handler
+// (a variant filled under route k's handler is tracked there; peer-put
+// registrations land on handlers[0], ADR-0068), so stopping at the
+// first owner — the old behaviour — left variants stored, servable,
+// and unkillable (RFC 9111 §4.4). The primary delete is idempotent;
+// cluster broadcast is the caller's responsibility.
 func (rs *runState) purgeKey(ctx context.Context, key api.Key) error {
 	for _, h := range rs.handlers {
 		if _, err := h.Purge(ctx, key); err != nil {
@@ -135,24 +129,17 @@ func (rs *runState) purgeKey(ctx context.Context, key api.Key) error {
 
 // dataPlanePurgeBroadcast builds the cache handler hook that fans a
 // data-plane invalidation (POST/PUT/DELETE, RFC 9111 §4.4) out to
-// cluster peers. Wired in every cluster mode: in strong mode the
-// invalidating request lands on a non-owner with probability (N-1)/N
-// behind a front load balancer while only the owner stores the key, and
-// in eventual mode every node caches independently, so a local-only
-// purge fixes exactly one node either way.
+// cluster peers. Wired in every cluster mode: only the owner stores
+// the key in strong mode, and every node caches independently in
+// eventual mode, so a local-only purge fixes exactly one node either
+// way.
 //
-// The hook uses BroadcastPurgeAsync — enqueue-only, never a synchronous
-// flush: the hook fires inside a proxied client request, and the
-// batcher's idle path would block that request's response on per-peer
-// HTTP fan-out (up to broadcastTimeout per peer in strong mode), taxing
-// every invalidating request with the cluster's slowest peer. The
-// flush loop delivers within broadcastBatchFlushInterval (10 ms,
-// ADR-0044) — the same bound every coalesced event already accepts —
-// against an invalidation gap that was previously unbounded (stale
-// until TTL). The admin API keeps the synchronous variant: its
-// returned-purge-has-fanned-out contract does not apply to a proxied
-// response, which is the origin's answer, not ours. Nil when the engine
-// runs single-node.
+// The hook uses BroadcastPurgeAsync — enqueue-only: it fires inside a
+// proxied client request, where a synchronous flush would tax every
+// invalidating request with the cluster's slowest peer. The flush loop
+// delivers within broadcastBatchFlushInterval (10 ms, ADR-0044). The
+// admin API keeps the synchronous variant for its
+// purge-has-fanned-out contract. Nil when single-node.
 func (rs *runState) dataPlanePurgeBroadcast() func(key api.Key) {
 	if rs.broadcaster == nil {
 		return nil
@@ -163,12 +150,10 @@ func (rs *runState) dataPlanePurgeBroadcast() func(key api.Key) {
 	}
 }
 
-// softPurgeKey marks the cached object for key as stale across all
-// handlers, triggering background revalidation via stale-while-revalidate
-// instead of hard-deleting it. This is the correct "refresh" / "soft
-// purge" semantic: the object stays servable while a conditional fetch
-// refreshes it in the background. It reports whether any handler still
-// held the key (SoftPurge's owned flag).
+// softPurgeKey marks the cached object stale across all handlers —
+// the refresh/soft-purge semantic: the object stays servable while
+// stale-while-revalidate refetches it in the background. Reports
+// whether any handler still held the key.
 func (rs *runState) softPurgeKey(ctx context.Context, key api.Key) (bool, error) {
 	owned := false
 	for _, h := range rs.handlers {
@@ -363,13 +348,11 @@ func (e *engine) peerRefreshSurrogateApply(rs *runState, ctx context.Context) fa
 	})
 }
 
-// peerHotSetApply returns the POST /v1/peer/config/hot applier: a
-// runtime knob set fanned out by a peer's broadcaster. Applies through
-// the shared registry — same validation, normalization, and audit as
-// the admin surface, with the issuing node attributed in the log —
-// and never re-broadcasts, so the fan-out cannot loop. Unlike the
-// invalidation events there is no gossip delivery, hence no seq
-// dedup: a set is idempotent (last value wins).
+// peerHotSetApply returns the POST /v1/peer/config/hot applier for
+// knob sets fanned out by a peer's broadcaster: the shared registry's
+// validation, normalization, and audit, with the issuing node
+// attributed, never re-broadcast (no loop). Idempotent (last value
+// wins), hence no seq dedup.
 func (e *engine) peerHotSetApply(rs *runState) fasthttp.RequestHandler {
 	return cluster.NewPeerHotSetHandler(func(evt api.HotSetEvent) error {
 		_, err := e.hotApplyLocal(func() []hotKnob { return e.hotKnobList(rs) }, rs.hotSets,

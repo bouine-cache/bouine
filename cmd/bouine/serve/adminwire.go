@@ -32,26 +32,21 @@ func sanitizedConfig(cfg config.Config) config.Config {
 	return out
 }
 
-// policyForURL resolves the cache key policy the data plane would apply
-// to a URL: the first route matching the URL's host+path, via the same
-// first-match-wins router the data plane uses. Returns nil when no
-// route matches (the caller then builds the default host-ful key —
-// and an unmatched URL is by definition un-stored, so the mismatch is
-// harmless). Admin purge/refresh/cachecheck must compute keys this
-// way or routes whose key form differs from the default (include_host:
-// false, strip_query_params, ...) would invalidate and inspect keys
-// that were never stored.
+// policyForURL resolves the cache key policy the data plane applies to a
+// URL: the first route matching the URL's host+path via the
+// first-match-wins router; nil when no route matches (the caller then
+// builds the default host-ful key). Admin purge/refresh/cachecheck must
+// compute keys this way, or routes with non-default key forms (e.g.
+// include_host: false) would invalidate and inspect never-stored keys.
 func policyForURL(rs *runState, rawURL string) *cache.KeyPolicy {
 	_, _, policy := routeForURL(rs, rawURL)
 	return policy
 }
 
-// routeForURL resolves the route a URL's host+path matches, via the
-// same first-match-wins walk policyForURL uses, and returns the
-// matched label, its cache handler, and the handler's key policy.
-// label/handler/policy are zero when no route matches (the default
-// host-ful key policy then applies, and an unmatched URL is by
-// definition un-stored).
+// routeForURL resolves the route a URL's host+path matches (the router's
+// first-match-wins walk) and returns the matched label, its cache handler,
+// and the handler's key policy — all zero when no route matches (the
+// default host-ful policy applies; unmatched URLs are un-stored).
 func routeForURL(rs *runState, rawURL string) (label string, handler *cache.Handler, policy *cache.KeyPolicy) {
 	if rs == nil || rs.router == nil {
 		return "", nil, nil
@@ -107,13 +102,11 @@ func cacheCheck(ctx context.Context, rawURL string, rs *runState) admin.CacheChe
 	return result
 }
 
-// explainFn builds the admin explain closure (issue #814): the
-// decision-tree document for one URL, recomputed read-only. The
-// default (node=false) routes through explainOwnerTargeted (issue
-// #971), which forwards to the ring owner in strong cluster mode when
-// this node is not the owner; node=true serves the local document.
-// Split from swapAdminHandler to keep that builder under the line
-// budget.
+// explainFn builds the admin explain closure (issue #814): the decision-
+// tree document for one URL, recomputed read-only. The default
+// (node=false) routes through explainOwnerTargeted (issue #971), which
+// forwards to the ring owner in strong cluster mode; node=true serves
+// the local document. Split from swapAdminHandler for the line budget.
 func explainFn(rs *runState) func(ctx context.Context, rawURL string, node bool) admin.ExplainResult {
 	return func(ctx context.Context, rawURL string, node bool) admin.ExplainResult {
 		if node {
@@ -216,11 +209,10 @@ func (e *engine) adminAddr() string {
 }
 
 // buildPeerPutHandler creates the PeerPutHandler and wires its onStore
-// callback to the first cache handler (issue #509). StoreFromPeer is
-// needed regardless of refresh config: it registers Vary variants in
-// the owner's variant set (ADR-0068), without which a cluster-wide URL
-// purge would miss peer-put variants. The store is shared across all
-// routes, so any handler can do the registration.
+// callback to the first cache handler (issue #509). StoreFromPeer
+// registers Vary variants in the owner's variant set (ADR-0068) — without
+// it a cluster-wide URL purge would miss peer-put variants. The store is
+// shared across routes, so any handler can do the registration.
 func (e *engine) buildPeerPutHandler(rs *runState) *cluster.PeerPutHandler {
 	h := cluster.NewPeerPutHandler(rs.store, e.logger)
 	if len(rs.handlers) > 0 {
@@ -305,12 +297,11 @@ func (e *engine) buildDashboard(rs *runState, addr string, ops invalidationOps) 
 	return dash, dashHandler
 }
 
-// peerConfigReloadApply returns the POST /v1/peer/config/reload
-// applier (issue #951 phase 2): a (gen, resolvedHash) fan-out from a
-// peer. This node re-reads and resolves its own boot file and applies
-// only if gen > localGen AND its resolved hash matches; a mismatch
-// replies stale_config. Never re-broadcasts, so the fan-out cannot
-// loop (decision 9).
+// peerConfigReloadApply handles a peer's (gen, resolvedHash) reload event
+// on POST /v1/peer/config/reload (issue #951 phase 2): this node re-reads
+// its own boot file and applies only if gen > localGen AND the resolved
+// hash matches (mismatch → stale_config); never re-broadcasts, so the
+// fan-out cannot loop (decision 9).
 func (e *engine) peerConfigReloadApply(ctx context.Context, rs *runState, reloads *prometheus.CounterVec) fasthttp.RequestHandler {
 	return cluster.NewPeerConfigReloadHandler(func(evt api.ConfigReloadEvent) (api.ConfigReloadAck, error) {
 		//nolint:contextcheck // peer applier runs on the admin handler goroutine; reload is bounded by the swap, not the request ctx

@@ -13,14 +13,12 @@ import (
 	"github.com/bouine-cache/bouine/internal/origin"
 )
 
-// statusFn builds the GET /v1/status document (issue #813) for the
-// admin server. The default (node=false, issue #971) is the cluster
-// view: ONE peer-metrics fan-out through the dashboard aggregator
-// fills the per-peer request counters, the cluster insight
-// evaluation, and the aggregated cache section from the same snapshot,
-// so a load-balanced admin Service yields one deterministic report in
-// one round-trip. node=true serves node-local data only: no peer
-// fan-out, so a node's status never depends on peer reachability.
+// statusFn builds the GET /v1/status document (issue #813). The default
+// (node=false, issue #971) is the cluster view: ONE peer-metrics fan-out
+// through the dashboard aggregator fills the per-peer request counters,
+// the insight evaluation, and the aggregated cache section, so a
+// load-balanced admin Service yields one deterministic report. node=true
+// is node-local only — a node's status never depends on peer reachability.
 func (e *engine) statusFn(rs *runState, dash *dashboard.Handler) func(ctx context.Context, node bool) admin.StatusReport {
 	return func(ctx context.Context, node bool) admin.StatusReport {
 		cluster := !node && dash != nil
@@ -91,15 +89,12 @@ func (e *engine) statusCache(rs *runState) admin.StatusCache {
 	}
 }
 
-// statusCacheCluster builds the cluster-aggregated cache section
-// (issue #971): the sum of the cumulative store stats (entries/bytes
-// per tier, hits/misses/evictions since boot) across every peer's
-// summary, including last-known summaries of peers that did not answer
-// live (same semantics as the keys default cluster merge). The local Cache
-// section is untouched — it stays the node-local view — and the
-// ring-window counters are a different number, never mixed in here.
-// A peer that was unreachable or too old to report store stats marks
-// the section partial instead of being silently dropped.
+// statusCacheCluster builds the cluster-aggregated cache section (issue
+// #971): the sum of every peer's cumulative store stats (entries/bytes
+// per tier, hits/misses/evictions since boot), including last-known
+// summaries of non-answering peers. The local Cache section stays
+// node-local, and ring-window counters are never mixed in. A peer too
+// old or unreachable to report store stats marks the section partial.
 func (e *engine) statusCacheCluster(peers []dashboard.PeerResult) *admin.StatusCacheCluster {
 	if len(peers) == 0 {
 		return nil
@@ -169,12 +164,11 @@ func statusOrigins(pools map[string]*origin.Pool) []admin.StatusPool {
 	return out
 }
 
-// statusCluster builds the cluster section. Node-local mode
-// (node=true, or no fan-out) lists peer identity only; the cluster
-// default joins that identity with the one round-trip peer-metrics counters
-// (requests/hits/misses over the ring window, from each peer's
-// /v1/peer/metrics). peerResults is the shared fan-out result so the
-// cache aggregate (issue #971) does not pay a second round-trip.
+// statusCluster builds the cluster section. Node-local mode (node=true,
+// or no fan-out) lists peer identity only; the cluster default joins it
+// with the one round-trip ring-window peer-metrics counters. peerResults
+// is the shared fan-out result, so the cache aggregate (issue #971) pays
+// no second round-trip.
 func (e *engine) statusCluster(rs *runState, peerResults []dashboard.PeerResult, cluster bool) admin.StatusCluster {
 	out := admin.StatusCluster{}
 	identity := map[string]admin.StatusPeer{}

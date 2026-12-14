@@ -14,6 +14,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/bouine-cache/bouine/cmd/bouine/initcmd"
 	"github.com/bouine-cache/bouine/cmd/bouine/internal/cli"
 ) // unknownCommandErr reproduces the exact error Cobra returns for a
 // mistyped subcommand, suggestions included.
@@ -57,7 +58,7 @@ func TestFatalNonTTYKeepsExitCode(t *testing.T) {
 	}{
 		{"usage", fmt.Errorf(`unknown command "remotes" for "bouine"`), cli.ExitUsage},
 		{"partial", cli.ExitWith(cli.ExitPartial, errors.New("config written but verification failed")), cli.ExitPartial},
-		{"cancelled", cli.ExitWith(cli.ExitCancelled, errAbortInit), cli.ExitCancelled},
+		{"cancelled", cli.ExitWith(cli.ExitCancelled, initcmd.ErrAbortInit), cli.ExitCancelled},
 		{"generic", errors.New("dial tcp 127.0.0.1:9000: connection refused"), cli.ExitError},
 	}
 	for _, tc := range cases {

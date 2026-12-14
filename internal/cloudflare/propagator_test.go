@@ -1,4 +1,4 @@
-package serve
+package cloudflare
 
 import (
 	"context"
@@ -11,7 +11,6 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/bouine-cache/bouine/internal/admin"
-	bouinecf "github.com/bouine-cache/bouine/internal/cloudflare"
 	"github.com/bouine-cache/bouine/internal/config"
 	"github.com/bouine-cache/bouine/internal/observability"
 	"github.com/bouine-cache/bouine/pkg/api"
@@ -98,7 +97,7 @@ func TestCFPropagator_PropagateForPurge_Async(t *testing.T) {
 	t.Parallel()
 	inv := &fakeInvalidator{}
 	cfg := config.CloudflareConfig{Propagate: config.CloudflarePropagation{Purge: true}}
-	p := buildCFPropagator(inv, cfg, testMetrics(), slog.Default(), context.Background())
+	p := NewPropagator(inv, cfg, testMetrics(), slog.Default(), context.Background())
 
 	p.PropagateForPurge(context.Background(), "https://example.com/page")
 
@@ -117,7 +116,7 @@ func TestCFPropagator_PropagateForPurge_Sync(t *testing.T) {
 		Propagate: config.CloudflarePropagation{Purge: true},
 		Async:     boolPtr(false),
 	}
-	p := buildCFPropagator(inv, cfg, testMetrics(), slog.Default(), context.Background())
+	p := NewPropagator(inv, cfg, testMetrics(), slog.Default(), context.Background())
 
 	p.PropagateForPurge(context.Background(), "https://example.com/page")
 
@@ -130,7 +129,7 @@ func TestCFPropagator_PropagateForPurge_Disabled(t *testing.T) {
 	t.Parallel()
 	inv := &fakeInvalidator{}
 	cfg := config.CloudflareConfig{Propagate: config.CloudflarePropagation{Purge: false}}
-	p := buildCFPropagator(inv, cfg, testMetrics(), slog.Default(), context.Background())
+	p := NewPropagator(inv, cfg, testMetrics(), slog.Default(), context.Background())
 
 	p.PropagateForPurge(context.Background(), "https://example.com/page")
 	_ = p.Close(context.Background())
@@ -142,7 +141,7 @@ func TestCFPropagator_PropagateForPurge_Disabled(t *testing.T) {
 func TestCFPropagator_PropagateForPurge_NilInvalidator(t *testing.T) {
 	t.Parallel()
 	cfg := config.CloudflareConfig{Propagate: config.CloudflarePropagation{Purge: true}}
-	p := buildCFPropagator(nil, cfg, testMetrics(), slog.Default(), context.Background())
+	p := NewPropagator(nil, cfg, testMetrics(), slog.Default(), context.Background())
 
 	// Should be a no-op, not panic.
 	p.PropagateForPurge(context.Background(), "https://example.com/page")
@@ -153,7 +152,7 @@ func TestCFPropagator_PropagateForBan_SurrogateKey(t *testing.T) {
 	t.Parallel()
 	inv := &fakeInvalidator{}
 	cfg := config.CloudflareConfig{Propagate: config.CloudflarePropagation{Ban: true}}
-	p := buildCFPropagator(inv, cfg, testMetrics(), slog.Default(), context.Background())
+	p := NewPropagator(inv, cfg, testMetrics(), slog.Default(), context.Background())
 
 	p.PropagateForBan(context.Background(), api.BanExpr{SurrogateKey: "product-123"})
 	_ = p.Close(context.Background())
@@ -166,7 +165,7 @@ func TestCFPropagator_PropagateForBan_PathRegex(t *testing.T) {
 	t.Parallel()
 	inv := &fakeInvalidator{}
 	cfg := config.CloudflareConfig{Propagate: config.CloudflarePropagation{Ban: true}}
-	p := buildCFPropagator(inv, cfg, testMetrics(), slog.Default(), context.Background())
+	p := NewPropagator(inv, cfg, testMetrics(), slog.Default(), context.Background())
 
 	p.PropagateForBan(context.Background(), api.BanExpr{PathRegex: "^/api/v1/"})
 	_ = p.Close(context.Background())
@@ -179,7 +178,7 @@ func TestCFPropagator_PropagateForBan_CompoundOverPurge(t *testing.T) {
 	t.Parallel()
 	inv := &fakeInvalidator{}
 	cfg := config.CloudflareConfig{Propagate: config.CloudflarePropagation{Ban: true}}
-	p := buildCFPropagator(inv, cfg, testMetrics(), slog.Default(), context.Background())
+	p := NewPropagator(inv, cfg, testMetrics(), slog.Default(), context.Background())
 
 	p.PropagateForBan(context.Background(), api.BanExpr{
 		HostRegex: "example.com",
@@ -197,7 +196,7 @@ func TestCFPropagator_PropagateForBan_CompoundPartial_HostUnmappable(t *testing.
 	t.Parallel()
 	inv := &fakeInvalidator{}
 	cfg := config.CloudflareConfig{Propagate: config.CloudflarePropagation{Ban: true}}
-	p := buildCFPropagator(inv, cfg, testMetrics(), slog.Default(), context.Background())
+	p := NewPropagator(inv, cfg, testMetrics(), slog.Default(), context.Background())
 
 	p.PropagateForBan(context.Background(), api.BanExpr{
 		HostRegex: `.*\.example\.com`,
@@ -215,7 +214,7 @@ func TestCFPropagator_PropagateForBan_CompoundPartial_PathUnmappable(t *testing.
 	t.Parallel()
 	inv := &fakeInvalidator{}
 	cfg := config.CloudflareConfig{Propagate: config.CloudflarePropagation{Ban: true}}
-	p := buildCFPropagator(inv, cfg, testMetrics(), slog.Default(), context.Background())
+	p := NewPropagator(inv, cfg, testMetrics(), slog.Default(), context.Background())
 
 	p.PropagateForBan(context.Background(), api.BanExpr{
 		HostRegex: "example.com",
@@ -232,7 +231,7 @@ func TestCFPropagator_PropagateForBan_CompoundBothUnmappable(t *testing.T) {
 	t.Parallel()
 	inv := &fakeInvalidator{}
 	cfg := config.CloudflareConfig{Propagate: config.CloudflarePropagation{Ban: true}}
-	p := buildCFPropagator(inv, cfg, testMetrics(), slog.Default(), context.Background())
+	p := NewPropagator(inv, cfg, testMetrics(), slog.Default(), context.Background())
 
 	p.PropagateForBan(context.Background(), api.BanExpr{
 		HostRegex: `.*\.example\.com`,
@@ -249,7 +248,7 @@ func TestCFPropagator_PropagateForBan_TrailingDotStar(t *testing.T) {
 	t.Parallel()
 	inv := &fakeInvalidator{}
 	cfg := config.CloudflareConfig{Propagate: config.CloudflarePropagation{Ban: true}}
-	p := buildCFPropagator(inv, cfg, testMetrics(), slog.Default(), context.Background())
+	p := NewPropagator(inv, cfg, testMetrics(), slog.Default(), context.Background())
 
 	p.PropagateForBan(context.Background(), api.BanExpr{PathRegex: "^/api/v1/.*"})
 	_ = p.Close(context.Background())
@@ -262,7 +261,7 @@ func TestCFPropagator_PropagateForRefresh(t *testing.T) {
 	t.Parallel()
 	inv := &fakeInvalidator{}
 	cfg := config.CloudflareConfig{Propagate: config.CloudflarePropagation{Refresh: true}}
-	p := buildCFPropagator(inv, cfg, testMetrics(), slog.Default(), context.Background())
+	p := NewPropagator(inv, cfg, testMetrics(), slog.Default(), context.Background())
 
 	p.PropagateForRefresh(context.Background(), "https://example.com/page")
 	_ = p.Close(context.Background())
@@ -275,7 +274,7 @@ func TestCFPropagator_PropagateForWrite(t *testing.T) {
 	t.Parallel()
 	inv := &fakeInvalidator{}
 	cfg := config.CloudflareConfig{Propagate: config.CloudflarePropagation{Writes: true}}
-	p := buildCFPropagator(inv, cfg, testMetrics(), slog.Default(), context.Background())
+	p := NewPropagator(inv, cfg, testMetrics(), slog.Default(), context.Background())
 
 	p.PropagateForWrite("https://example.com/page")
 	_ = p.Close(context.Background())
@@ -288,7 +287,7 @@ func TestCFPropagator_PropagateForWrite_DisabledByFlag(t *testing.T) {
 	t.Parallel()
 	inv := &fakeInvalidator{}
 	cfg := config.CloudflareConfig{Propagate: config.CloudflarePropagation{Purge: true}}
-	p := buildCFPropagator(inv, cfg, testMetrics(), slog.Default(), context.Background())
+	p := NewPropagator(inv, cfg, testMetrics(), slog.Default(), context.Background())
 
 	p.PropagateForWrite("https://example.com/page")
 	_ = p.Close(context.Background())
@@ -305,7 +304,7 @@ func TestCFPropagator_PropagateForWrite_AlwaysAsyncDespiteSyncMode(t *testing.T)
 		Propagate: config.CloudflarePropagation{Writes: true},
 		Async:     boolPtr(false),
 	}
-	p := buildCFPropagator(inv, cfg, testMetrics(), slog.Default(), context.Background())
+	p := NewPropagator(inv, cfg, testMetrics(), slog.Default(), context.Background())
 
 	// The fake blocks inside the CF call until released. If
 	// PropagateForWrite handed off to a goroutine, control returns
@@ -338,7 +337,7 @@ func TestCFPropagator_PropagateForWrite_Batched(t *testing.T) {
 			MaxWait:      50 * time.Millisecond,
 		},
 	}
-	p := buildCFPropagator(inv, cfg, testMetrics(), slog.Default(), context.Background())
+	p := NewPropagator(inv, cfg, testMetrics(), slog.Default(), context.Background())
 
 	p.PropagateForWrite("https://example.com/a")
 	p.PropagateForWrite("https://example.com/b")
@@ -357,7 +356,7 @@ func TestCFPropagator_PropagateForWrite_URLSchemeOverride(t *testing.T) {
 	cfg := config.CloudflareConfig{
 		Propagate: config.CloudflarePropagation{Writes: true, URLScheme: "https"},
 	}
-	p := buildCFPropagator(inv, cfg, testMetrics(), slog.Default(), context.Background())
+	p := NewPropagator(inv, cfg, testMetrics(), slog.Default(), context.Background())
 
 	p.PropagateForWrite("http://example.com/page?ver=2")
 	_ = p.Close(context.Background())
@@ -379,7 +378,7 @@ func TestCFPropagator_Status(t *testing.T) {
 	t.Parallel()
 	inv := &fakeInvalidator{}
 	cfg := config.CloudflareConfig{Propagate: config.CloudflarePropagation{Purge: true}}
-	p := buildCFPropagator(inv, cfg, testMetrics(), slog.Default(), context.Background())
+	p := NewPropagator(inv, cfg, testMetrics(), slog.Default(), context.Background())
 
 	// Before any propagation: no last error or success.
 	status := p.Status()
@@ -399,7 +398,7 @@ func TestCFPropagator_Status_ErrorRecorded(t *testing.T) {
 	t.Parallel()
 	inv := &fakeInvalidator{err: errors.New("CF API down")}
 	cfg := config.CloudflareConfig{Propagate: config.CloudflarePropagation{Purge: true}}
-	p := buildCFPropagator(inv, cfg, testMetrics(), slog.Default(), context.Background())
+	p := NewPropagator(inv, cfg, testMetrics(), slog.Default(), context.Background())
 
 	p.PropagateForPurge(context.Background(), "https://example.com/page")
 	_ = p.Close(context.Background())
@@ -413,7 +412,7 @@ func TestCFPropagator_Close_WaitsForInFlight(t *testing.T) {
 	t.Parallel()
 	inv := &fakeInvalidator{delay: 100 * time.Millisecond}
 	cfg := config.CloudflareConfig{Propagate: config.CloudflarePropagation{Purge: true}}
-	p := buildCFPropagator(inv, cfg, testMetrics(), slog.Default(), context.Background())
+	p := NewPropagator(inv, cfg, testMetrics(), slog.Default(), context.Background())
 
 	p.PropagateForPurge(context.Background(), "https://example.com/page")
 
@@ -434,7 +433,7 @@ func TestCFPropagator_Close_ContextCancellation(t *testing.T) {
 	t.Parallel()
 	inv := &fakeInvalidator{delay: 5 * time.Second}
 	cfg := config.CloudflareConfig{Propagate: config.CloudflarePropagation{Purge: true}}
-	p := buildCFPropagator(inv, cfg, testMetrics(), slog.Default(), context.Background())
+	p := NewPropagator(inv, cfg, testMetrics(), slog.Default(), context.Background())
 
 	p.PropagateForPurge(context.Background(), "https://example.com/page")
 
@@ -451,7 +450,7 @@ func TestCFPropagator_AsyncContextCancellation(t *testing.T) {
 	inv := &fakeInvalidator{delay: 5 * time.Second}
 	cfg := config.CloudflareConfig{Propagate: config.CloudflarePropagation{Purge: true}}
 	closeCtx, closeCancel := context.WithCancel(context.Background())
-	p := buildCFPropagator(inv, cfg, testMetrics(), slog.Default(), closeCtx)
+	p := NewPropagator(inv, cfg, testMetrics(), slog.Default(), closeCtx)
 
 	p.PropagateForPurge(context.Background(), "https://example.com/page")
 
@@ -482,7 +481,7 @@ func TestCFPropagator_LastSuccessAtomic(t *testing.T) {
 	t.Parallel()
 	inv := &fakeInvalidator{}
 	cfg := config.CloudflareConfig{Propagate: config.CloudflarePropagation{Purge: true}}
-	p := buildCFPropagator(inv, cfg, testMetrics(), slog.Default(), context.Background())
+	p := NewPropagator(inv, cfg, testMetrics(), slog.Default(), context.Background())
 
 	var wg sync.WaitGroup
 	for range 10 {
@@ -510,7 +509,7 @@ func TestCFPropagator_BatchedPurge_Dedup(t *testing.T) {
 			MaxWait:      50 * time.Millisecond,
 		},
 	}
-	p := buildCFPropagator(inv, cfg, testMetrics(), slog.Default(), context.Background())
+	p := NewPropagator(inv, cfg, testMetrics(), slog.Default(), context.Background())
 
 	// Add 3 identical URLs — should dedup to 1.
 	p.PropagateForPurge(context.Background(), "https://example.com/a")
@@ -534,7 +533,7 @@ func TestCFPropagator_BatchedPurge_Coalesced(t *testing.T) {
 			MaxWait:      50 * time.Millisecond,
 		},
 	}
-	p := buildCFPropagator(inv, cfg, testMetrics(), slog.Default(), context.Background())
+	p := NewPropagator(inv, cfg, testMetrics(), slog.Default(), context.Background())
 
 	// Add 5 unique URLs — should coalesce into 1 batch flush.
 	for i := range 5 {
@@ -557,7 +556,7 @@ func TestCFPropagator_BatchedBan_KindIsolation(t *testing.T) {
 			MaxWait:      50 * time.Millisecond,
 		},
 	}
-	p := buildCFPropagator(inv, cfg, testMetrics(), slog.Default(), context.Background())
+	p := NewPropagator(inv, cfg, testMetrics(), slog.Default(), context.Background())
 
 	// Add a surrogate key ban and a path ban — should go to different buckets.
 	p.PropagateForBan(context.Background(), api.BanExpr{SurrogateKey: "product-123"})
@@ -580,7 +579,7 @@ func TestCFPropagator_BatchedRefresh(t *testing.T) {
 			MaxWait:      50 * time.Millisecond,
 		},
 	}
-	p := buildCFPropagator(inv, cfg, testMetrics(), slog.Default(), context.Background())
+	p := NewPropagator(inv, cfg, testMetrics(), slog.Default(), context.Background())
 
 	p.PropagateForRefresh(context.Background(), "https://example.com/a")
 	p.PropagateForRefresh(context.Background(), "https://example.com/b")
@@ -601,7 +600,7 @@ func TestCFPropagator_BatchedCompoundBan_OverPurge(t *testing.T) {
 			MaxWait:      50 * time.Millisecond,
 		},
 	}
-	p := buildCFPropagator(inv, cfg, testMetrics(), slog.Default(), context.Background())
+	p := NewPropagator(inv, cfg, testMetrics(), slog.Default(), context.Background())
 
 	p.PropagateForBan(context.Background(), api.BanExpr{
 		HostRegex: "example.com",
@@ -625,7 +624,7 @@ func TestCFPropagator_BatchedCompoundBan_PartialOverPurge(t *testing.T) {
 			MaxWait:      50 * time.Millisecond,
 		},
 	}
-	p := buildCFPropagator(inv, cfg, testMetrics(), slog.Default(), context.Background())
+	p := NewPropagator(inv, cfg, testMetrics(), slog.Default(), context.Background())
 
 	p.PropagateForBan(context.Background(), api.BanExpr{
 		HostRegex: `.*\.example\.com`,
@@ -648,7 +647,7 @@ func TestCFPropagator_BatchedDisabled_Passthrough(t *testing.T) {
 			MaxBatchSize: 0, // passthrough
 		},
 	}
-	p := buildCFPropagator(inv, cfg, testMetrics(), slog.Default(), context.Background())
+	p := NewPropagator(inv, cfg, testMetrics(), slog.Default(), context.Background())
 
 	p.PropagateForPurge(context.Background(), "https://example.com/a")
 	p.PropagateForPurge(context.Background(), "https://example.com/b")
@@ -670,7 +669,7 @@ func TestCFPropagator_BatchedFlushOnFull(t *testing.T) {
 			MaxWait:      10 * time.Second, // long wait; should flush on size
 		},
 	}
-	p := buildCFPropagator(inv, cfg, testMetrics(), slog.Default(), context.Background())
+	p := NewPropagator(inv, cfg, testMetrics(), slog.Default(), context.Background())
 
 	p.PropagateForPurge(context.Background(), "https://example.com/a")
 	p.PropagateForPurge(context.Background(), "https://example.com/b")
@@ -694,7 +693,7 @@ func TestCFPropagator_BatchedClose_FlushesPending(t *testing.T) {
 			MaxWait:      10 * time.Second, // long wait; only Close should flush
 		},
 	}
-	p := buildCFPropagator(inv, cfg, testMetrics(), slog.Default(), context.Background())
+	p := NewPropagator(inv, cfg, testMetrics(), slog.Default(), context.Background())
 
 	p.PropagateForPurge(context.Background(), "https://example.com/a")
 	p.PropagateForPurge(context.Background(), "https://example.com/b")
@@ -715,7 +714,7 @@ func TestCFPropagator_BatchedSkippedNotAddedToBatch(t *testing.T) {
 			MaxWait:      50 * time.Millisecond,
 		},
 	}
-	p := buildCFPropagator(inv, cfg, testMetrics(), slog.Default(), context.Background())
+	p := NewPropagator(inv, cfg, testMetrics(), slog.Default(), context.Background())
 
 	// Empty URL should be skipped, not added to batch.
 	p.PropagateForPurge(context.Background(), "")
@@ -739,7 +738,7 @@ func TestCFPropagator_CircuitBreaker_PassthroughRejects(t *testing.T) {
 			OpenTimeout:      10 * time.Second,
 		},
 	}
-	p := buildCFPropagator(inv, cfg, testMetrics(), slog.Default(), context.Background())
+	p := NewPropagator(inv, cfg, testMetrics(), slog.Default(), context.Background())
 
 	// Two failures should open the circuit.
 	p.PropagateForPurge(context.Background(), "https://example.com/a")
@@ -773,7 +772,7 @@ func TestCFPropagator_CircuitBreaker_BatchedRejects(t *testing.T) {
 			OpenTimeout:      10 * time.Second,
 		},
 	}
-	p := buildCFPropagator(inv, cfg, testMetrics(), slog.Default(), context.Background())
+	p := NewPropagator(inv, cfg, testMetrics(), slog.Default(), context.Background())
 
 	// First batch: 1 URL triggers 1 flush failure.
 	p.PropagateForPurge(context.Background(), "https://example.com/a")
@@ -790,10 +789,10 @@ func TestCFPropagator_CircuitBreaker_BatchedRejects(t *testing.T) {
 	inv2 := &fakeInvalidator{}
 	p.inv = inv2
 	// Recreate batcher with fresh invalidator.
-	p.batcher = bouinecf.NewBatcher(context.Background(), bouinecf.BatchConfig{
+	p.batcher = NewBatcher(context.Background(), BatchConfig{
 		MaxBatchSize: 10,
 		MaxWait:      50 * time.Millisecond,
-	}, p.buildFlushFns(), bouinecf.BatchMetrics{})
+	}, p.buildFlushFns(), BatchMetrics{})
 	p.PropagateForPurge(context.Background(), "https://example.com/c")
 	time.Sleep(100 * time.Millisecond)
 	p.batcher.Close()
@@ -811,7 +810,7 @@ func TestCFPropagator_CircuitBreaker_Disabled(t *testing.T) {
 			Enabled: false,
 		},
 	}
-	p := buildCFPropagator(inv, cfg, testMetrics(), slog.Default(), context.Background())
+	p := NewPropagator(inv, cfg, testMetrics(), slog.Default(), context.Background())
 
 	// Even after many failures, calls should not be rejected.
 	for range 10 {
@@ -843,7 +842,7 @@ func TestCFPropagator_DLQ_PassthroughEnqueuesOnFailure(t *testing.T) {
 			MaxDelay:     200 * time.Millisecond,
 		},
 	}
-	p := buildCFPropagator(inv, cfg, testMetrics(), slog.Default(), context.Background())
+	p := NewPropagator(inv, cfg, testMetrics(), slog.Default(), context.Background())
 
 	p.PropagateForPurge(context.Background(), "https://example.com/a")
 	_ = p.Close(context.Background())
@@ -867,7 +866,7 @@ func TestCFPropagator_DLQ_CompoundBanPerKind(t *testing.T) {
 			MaxDelay:     200 * time.Millisecond,
 		},
 	}
-	p := buildCFPropagator(inv, cfg, testMetrics(), slog.Default(), context.Background())
+	p := NewPropagator(inv, cfg, testMetrics(), slog.Default(), context.Background())
 
 	p.PropagateForBan(context.Background(), api.BanExpr{
 		HostRegex: "example.com",
@@ -897,7 +896,7 @@ func TestCFPropagator_DLQ_BatchedEnqueuesOnFailure(t *testing.T) {
 			MaxDelay:     200 * time.Millisecond,
 		},
 	}
-	p := buildCFPropagator(inv, cfg, testMetrics(), slog.Default(), context.Background())
+	p := NewPropagator(inv, cfg, testMetrics(), slog.Default(), context.Background())
 
 	p.PropagateForPurge(context.Background(), "https://example.com/a")
 
@@ -919,7 +918,7 @@ func TestCFPropagator_DLQ_Disabled(t *testing.T) {
 			Enabled: false,
 		},
 	}
-	p := buildCFPropagator(inv, cfg, testMetrics(), slog.Default(), context.Background())
+	p := NewPropagator(inv, cfg, testMetrics(), slog.Default(), context.Background())
 
 	p.PropagateForPurge(context.Background(), "https://example.com/a")
 	_ = p.Close(context.Background())
@@ -933,7 +932,7 @@ func TestCFPropagator_PropagateExternal_URLs(t *testing.T) {
 	t.Parallel()
 	inv := &fakeInvalidator{}
 	cfg := config.CloudflareConfig{Propagate: config.CloudflarePropagation{Purge: true}}
-	p := buildCFPropagator(inv, cfg, testMetrics(), slog.Default(), context.Background())
+	p := NewPropagator(inv, cfg, testMetrics(), slog.Default(), context.Background())
 
 	err := p.PropagateExternal(context.Background(), admin.CFPropagateRequest{
 		Kind:  "urls",
@@ -950,7 +949,7 @@ func TestCFPropagator_PropagateExternal_Tags(t *testing.T) {
 	t.Parallel()
 	inv := &fakeInvalidator{}
 	cfg := config.CloudflareConfig{Propagate: config.CloudflarePropagation{Ban: true}}
-	p := buildCFPropagator(inv, cfg, testMetrics(), slog.Default(), context.Background())
+	p := NewPropagator(inv, cfg, testMetrics(), slog.Default(), context.Background())
 
 	err := p.PropagateExternal(context.Background(), admin.CFPropagateRequest{
 		Kind:  "tags",
@@ -973,7 +972,7 @@ func TestCFPropagator_PropagateExternal_Batched(t *testing.T) {
 			MaxWait:      50 * time.Millisecond,
 		},
 	}
-	p := buildCFPropagator(inv, cfg, testMetrics(), slog.Default(), context.Background())
+	p := NewPropagator(inv, cfg, testMetrics(), slog.Default(), context.Background())
 
 	err := p.PropagateExternal(context.Background(), admin.CFPropagateRequest{
 		Kind:  "urls",
@@ -990,7 +989,7 @@ func TestCFPropagator_PropagateExternal_InvalidKind(t *testing.T) {
 	t.Parallel()
 	inv := &fakeInvalidator{}
 	cfg := config.CloudflareConfig{Propagate: config.CloudflarePropagation{Purge: true}}
-	p := buildCFPropagator(inv, cfg, testMetrics(), slog.Default(), context.Background())
+	p := NewPropagator(inv, cfg, testMetrics(), slog.Default(), context.Background())
 
 	err := p.PropagateExternal(context.Background(), admin.CFPropagateRequest{
 		Kind:  "invalid",
@@ -1003,7 +1002,7 @@ func TestCFPropagator_PropagateExternal_InvalidKind(t *testing.T) {
 func TestCFPropagator_PropagateExternal_Disabled(t *testing.T) {
 	t.Parallel()
 	cfg := config.CloudflareConfig{}
-	p := buildCFPropagator(nil, cfg, testMetrics(), slog.Default(), context.Background())
+	p := NewPropagator(nil, cfg, testMetrics(), slog.Default(), context.Background())
 
 	err := p.PropagateExternal(context.Background(), admin.CFPropagateRequest{
 		Kind:  "urls",

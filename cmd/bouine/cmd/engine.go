@@ -45,8 +45,13 @@ import (
 
 type engine struct {
 	// hotCfg is the config the hot-knob registry reports file values
-	// from; see the field doc below. Pointer-bearing fields lead the
-	// struct so the GC scan prefix stays minimal (fieldalignment).
+	// from: the boot config at startup, swapped to each successfully
+	// reloaded config (issue #817) so drift reporting answers against
+	// the last-loaded file. The boot truth in cfg never changes —
+	// cold fields always describe what is actually running. Phase 2
+	// (#951) folds the last-applied config into runState.snapshot.cfg,
+	// which new code must read instead. Pointer-bearing fields lead
+	// the struct so the GC scan prefix stays minimal (fieldalignment).
 	hotCfg atomic.Pointer[config.Config]
 
 	startTime  time.Time
@@ -54,20 +59,7 @@ type engine struct {
 	cfg        *config.Config
 	metrics    *observability.Metrics
 	configPath string
-
-	// hotCfg is the config the hot-knob registry reports file values
-	// from: the boot config at startup, swapped to each successfully
-	// reloaded config (issue #817) so drift reporting answers against
-	// the last-loaded file. The boot truth in cfg never changes —
-	// cold fields always describe what is actually running.
-	//
 }
-
-// hotCfg doc moved above the struct: it is the config the hot-knob
-// registry reports file values from (boot config at startup, swapped
-// to each successfully reloaded config, issue #817). Phase 2 (#951)
-// folds the last-applied config into runState.snapshot.cfg, which new
-// code must read instead.
 
 func newEngine(cfg *config.Config, configPath string, logger *slog.Logger) *engine {
 	e := &engine{

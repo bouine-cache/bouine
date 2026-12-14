@@ -83,15 +83,13 @@ func (e *engine) initSubsystems(ctx context.Context, seq *shutdown.Sequencer) (*
 	cfCtx, cfCancel := context.WithCancel(context.Background()) //nolint:gosec // G118: cfCancel is stored in runState and called during shutdown
 	cfProp := e.initCloudflare(dpMetrics, cfCtx)                //nolint:contextcheck // detached lifecycle for CF async goroutines
 
-	headerRing := observability.NewOriginHeaderRing()
-	rings.HeaderRing = headerRing
+	rings.HeaderRing = observability.NewOriginHeaderRing()
 
 	rs := &runState{
 		store:          store,
 		pools:          pools,
 		dpMetrics:      dpMetrics,
 		rings:          rings,
-		headerRing:     headerRing,
 		snapshotPath:   snapshotPath,
 		token:          token,
 		clusterNode:    clusterNode,
@@ -297,9 +295,9 @@ func insightsPoolHealth(rs *runState) func() map[string][]origin.TargetStatus {
 // audit ring for the dashboard insights engine.
 func insightsHeaderAudit(rs *runState) func() map[string]observability.HeaderAuditSummary {
 	return func() map[string]observability.HeaderAuditSummary {
-		if rs.headerRing == nil {
+		if rs.rings.HeaderRing == nil {
 			return nil
 		}
-		return rs.headerRing.HeaderAudit()
+		return rs.rings.HeaderRing.HeaderAudit()
 	}
 }

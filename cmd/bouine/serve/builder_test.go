@@ -577,7 +577,7 @@ func TestInsightsPoolHealth_Nil(t *testing.T) {
 
 func TestInsightsHeaderAudit_Nil(t *testing.T) {
 	t.Parallel()
-	rs := &runState{headerRing: nil}
+	rs := &runState{rings: &observability.Rings{}}
 	fn := insightsHeaderAudit(rs)
 	assert.Nil(t, fn())
 }
@@ -1850,7 +1850,7 @@ func TestStartBackgroundTasks(t *testing.T) {
 
 func TestInsightsHeaderAudit_WithRing(t *testing.T) {
 	t.Parallel()
-	rs := &runState{headerRing: observability.NewOriginHeaderRing()}
+	rs := &runState{rings: &observability.Rings{HeaderRing: observability.NewOriginHeaderRing()}}
 	fn := insightsHeaderAudit(rs)
 	result := fn()
 	require.NotNil(t, result)

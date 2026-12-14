@@ -206,7 +206,6 @@ func (e *engine) swapAdminHandler(ctx context.Context, rs *runState, minimalAdmi
 		DashboardHandler:   dashMux,
 		FaviconHandler:     webdash.FaviconHandler(),
 	})
-	_ = rs.peerFetcher // suppress unused warning when cluster is disabled
 	minimalAdmin.SwapHandler(srv.Handler())
 }
 
@@ -323,8 +322,7 @@ func (e *engine) peerConfigReloadApply(ctx context.Context, rs *runState, reload
 		if resolvedConfigSHA256(newCfg) != evt.ConfigSHA256 {
 			return api.ConfigReloadAck{Status: "stale_config", Gen: local.gen}, cluster.ErrStaleConfig
 		}
-		res, gen, _ := e.applyConfigReload(ctx, rs, newCfg, reloads)
-		_ = res
+		_, gen, _ := e.applyConfigReload(ctx, rs, newCfg, reloads)
 		return api.ConfigReloadAck{Status: "applied", Gen: gen}, nil
 	})
 }

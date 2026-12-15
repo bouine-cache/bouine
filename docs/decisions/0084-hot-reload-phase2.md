@@ -1,4 +1,4 @@
-# ADR-0075: Hot reload phase 2 — route table + pool target swap with cluster fan-out
+# ADR-0084: Hot reload phase 2 — route table + pool target swap with cluster fan-out
 
 - **Status**: Accepted
 - **Date**: 2026-11-23

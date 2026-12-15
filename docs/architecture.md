@@ -770,7 +770,7 @@ a generation counter plus the SHA-256 of the resolved config, a
 key-form gate that refuses cache-key changes unless every live peer
 acks (`applied_all` vs `applied_local_only`), rejoin catch-up via
 `NotifyJoin`, and a `config_gen` status field with a generation-skew
-alert (ADR-0075). `get` shows each knob's live value and source (`file`,
+alert (ADR-0084). `get` shows each knob's live value and source (`file`,
 `default`, or `runtime`); `set` applies a validated point mutation
 and prints the not-persisted warning — runtime overrides are
 deliberately ephemeral (pods are cattle), so `diff` shows what is

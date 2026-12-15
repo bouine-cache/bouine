@@ -1,4 +1,4 @@
-# ADR-0068: Remove the H1 epoll reactor
+# ADR-0082: Remove the H1 epoll reactor
 
 - **Status**: Accepted
 - **Date**: 2026-10-26

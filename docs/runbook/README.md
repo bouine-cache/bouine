@@ -30,7 +30,7 @@ covers the operational procedure only.
 | [`62-config-reload.md`](62-config-reload.md) | Config reload (experimental): apply a whole file's hot-appliable changes to a running daemon. |
 | [`63-keys-introspection.md`](63-keys-introspection.md) | Cache-key introspection: keys find/top/recent without storage enumeration (#816). |
 | [`64-connection-limit.md`](64-connection-limit.md) | Data-plane connection cap: `bouine_conn_rejections_total`, sizing, refusal path. |
-| [`65-edge-compression.md`](65-edge-compression.md) | Edge compression: fill-path only, large bodies (ADR-0045). |
+| [`65-edge-compression.md`](65-edge-compression.md) | Edge compression: fill-path only, large bodies (ADR-0075). |
 | [`66-request-body-limit.md`](66-request-body-limit.md) | Request body cap and body read deadline: `listen.max_request_body`, 413s, `listen.read_timeout`. |
 
 ## Naming convention

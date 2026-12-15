@@ -233,7 +233,7 @@ internal/observability, internal/config.
 - **Hashing**: xxhash64 for keys. Never use `crypto/sha*` on the hit path.
 - **Goroutines**: the data plane uses one accept goroutine per
   listener and one goroutine per connection (the blocking h1parser
-  path; the epoll reactor was removed by ADR-0068). Background
+  path; the epoll reactor was removed by ADR-0082). Background
   work uses bounded worker pools sized at boot.
 - **Atomics over mutexes** where contention is observed. Document why with
   a benchmark in the PR.

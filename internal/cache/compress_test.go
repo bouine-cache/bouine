@@ -4,10 +4,12 @@ import (
 	"bufio"
 	"bytes"
 	"compress/gzip"
+	"context"
 	"io"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/klauspost/compress/zstd"
 	brotli "github.com/molecule-man/go-brrr"
@@ -569,4 +571,143 @@ func TestStampAEDependentVary(t *testing.T) {
 	dst3.SetCanonical(header.S2b(header.Vary), header.S2b("user-agent, accept-ENCODING"))
 	stampAEDependentVary(&m3, dst3)
 	assert.Equal(t, "user-agent, accept-ENCODING", m3.Get(header.Vary))
+}
+
+// TestFillCompression_BackgroundRevalidateStoresCompressed pins the D3
+// fix: a 200 revalidation on a compression route must store compressed
+// bytes under the same AE-bucketed variant key. Before the fix, the
+// background paths neither compressed nor checked: the revalidation
+// replaced a compressed variant with identity bytes while the outbound
+// AE kept claiming the bucket. Also pins the D7 half: the refreshed
+// object keeps the stamped Vary: Accept-Encoding, and the stamp must
+// not read as Vary drift (same-route refreshes must not purge the
+// resolver).
+func TestFillCompression_BackgroundRevalidateStoresCompressed(t *testing.T) {
+	t.Parallel()
+	body := string(compressibleBody(64 * 1024))
+	upstream := func(ctx *fasthttp.RequestCtx) {
+		ctx.Response.Header.Set(header.ContentType, "text/html; charset=utf-8")
+		ctx.Response.Header.Set(header.CacheControl, "max-age=60")
+		ctx.Response.Header.Set(header.ETag, `"v2"`)
+		ctx.SetStatusCode(200)
+		_, _ = ctx.WriteString(body)
+	}
+	h := compressionTestHandler(t, upstream, CompressionSpec{
+		Enabled:      true,
+		ContentTypes: []string{"text/html"},
+	})
+
+	// Prime the gzip variant with a foreground fill (compressed + stamped).
+	ctx := testCtxWithHeader("GET", "http://example.com/page", header.AcceptEncoding, "gzip")
+	h.ServeRequest(ctx)
+	require.Equal(t, "gzip", respHeader(ctx, header.ContentEncoding))
+
+	primaryKey := BuildKey(requestInfoFromURL("GET", "http://example.com/page"), nil)
+	variants := h.VariantsOf(primaryKey)
+	require.Len(t, variants, 1, "the gzip fill must have registered exactly its variant")
+	stored, _, err := h.store.Get(context.Background(), variants[0])
+	require.NoError(t, err)
+	require.NotNil(t, stored)
+
+	// Revalidate in the background: the origin answers with a full
+	// identity 200 (the D3 shape — the bytes replace the variant).
+	h.doBackgroundRevalidate(context.Background(), requestInfoFromCtx(ctx), variants[0], stored)
+
+	after, _, err := h.store.Get(context.Background(), variants[0])
+	require.NoError(t, err)
+	require.NotNil(t, after)
+	require.Equal(t, "gzip", after.Header.Get(header.ContentEncoding),
+		"the revalidated variant must keep compressed bytes under the AE-bucketed key")
+	require.Equal(t, body, string(decompressGzip(t, after.Body)))
+	require.Contains(t, strings.ToLower(after.VaryValue), "accept-encoding",
+		"the refreshed object keeps the stamped AE Vary (D7)")
+
+	resolver, _, err := h.store.Get(context.Background(), primaryKey)
+	require.NoError(t, err)
+	require.NotNil(t, resolver,
+		"the AE stamp must not read as Vary drift: a same-route revalidation must not purge the resolver")
+}
+
+// TestFillCompression_BackgroundRefreshStoresCompressed is the
+// doBackgroundRefresh twin of the revalidation pin above: the refreshed
+// 200 must store compressed bytes with the stamped AE Vary.
+func TestFillCompression_BackgroundRefreshStoresCompressed(t *testing.T) {
+	t.Parallel()
+	body := string(compressibleBody(64 * 1024))
+	upstream := func(ctx *fasthttp.RequestCtx) {
+		ctx.Response.Header.Set(header.ContentType, "text/html; charset=utf-8")
+		ctx.Response.Header.Set(header.CacheControl, "max-age=60")
+		ctx.SetStatusCode(200)
+		_, _ = ctx.WriteString(body)
+	}
+	store := storage.NewHotStore(storage.HotConfig{MaxBytes: 1 << 22, NumShards: 2})
+	h := NewHandler(HandlerConfig{
+		Upstream:            upstream,
+		FastClient:          &testFastClient{handler: upstream},
+		Store:               store,
+		Compression:         CompressionSpec{Enabled: true, ContentTypes: []string{"text/html"}},
+		RefreshBeforeExpiry: true,
+		RefreshMargin:       6 * time.Second,
+		RefreshTimeout:      5 * time.Second,
+		RefreshConcurrency:  4,
+		RefreshMinHits:      1,
+		RouteName:           "test",
+	})
+	defer h.Close(context.Background())
+
+	ctx := testCtxWithHeader("GET", "http://example.com/page", header.AcceptEncoding, "gzip")
+	h.ServeRequest(ctx)
+	require.Equal(t, "gzip", respHeader(ctx, header.ContentEncoding))
+
+	primaryKey := BuildKey(requestInfoFromURL("GET", "http://example.com/page"), nil)
+	variants := h.VariantsOf(primaryKey)
+	require.Len(t, variants, 1)
+	stored, _, err := h.store.Get(context.Background(), variants[0])
+	require.NoError(t, err)
+	require.NotNil(t, stored)
+
+	ri := requestInfoFromCtx(ctx)
+	h.refreshRegistry.Register(variants[0], ri, "", 0, nil)
+	h.doBackgroundRefresh(context.Background(), variants[0], stored, 0)
+
+	after, _, err := h.store.Get(context.Background(), variants[0])
+	require.NoError(t, err)
+	require.NotNil(t, after)
+	require.Equal(t, "gzip", after.Header.Get(header.ContentEncoding),
+		"the refreshed variant must keep compressed bytes under the AE-bucketed key")
+	require.Equal(t, body, string(decompressGzip(t, after.Body)))
+	require.Contains(t, strings.ToLower(after.VaryValue), "accept-encoding")
+}
+
+// TestFillCompression_ShedRefillStoresCompressed is the doShedRefill
+// twin: a refilled 200 must store compressed bytes under the bucketed
+// variant key the shed was re-warming.
+func TestFillCompression_ShedRefillStoresCompressed(t *testing.T) {
+	t.Parallel()
+	body := string(compressibleBody(64 * 1024))
+	upstream := func(ctx *fasthttp.RequestCtx) {
+		ctx.Response.Header.Set(header.ContentType, "text/html; charset=utf-8")
+		ctx.Response.Header.Set(header.CacheControl, "max-age=60")
+		ctx.SetStatusCode(200)
+		_, _ = ctx.WriteString(body)
+	}
+	h := compressionTestHandler(t, upstream, CompressionSpec{
+		Enabled:      true,
+		ContentTypes: []string{"text/html"},
+	})
+
+	ri := requestInfoFromURL("GET", "http://example.com/page")
+	ri.Header = headerMap(header.AcceptEncoding, "gzip")
+	primaryKey := BuildKey(ri, nil)
+	storeKey := VariantKey(primaryKey, "accept-encoding", ri.Header, nil)
+
+	h.doShedRefill(context.Background(), ri, storeKey)
+
+	after, _, err := h.store.Get(context.Background(), storeKey)
+	require.NoError(t, err)
+	require.NotNil(t, after)
+	require.Equal(t, "gzip", after.Header.Get(header.ContentEncoding),
+		"the refilled variant must store compressed bytes under the AE-bucketed key")
+	require.Equal(t, body, string(decompressGzip(t, after.Body)))
+	require.Contains(t, strings.ToLower(after.VaryValue), "accept-encoding")
 }

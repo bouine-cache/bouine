@@ -3,7 +3,9 @@
 This directory holds short, action-oriented documents that operators
 read at 3 AM. Each runbook addresses a specific failure mode or
 operator task. Per `AGENTS.md §10`, runbooks are updated alongside the
-code change that introduces a new failure mode.
+code change that introduces a new failure mode. User-facing
+explanations of the same features live on bouine.org; each runbook
+covers the operational procedure only.
 
 ## Index
 
@@ -23,14 +25,13 @@ code change that introduces a new failure mode.
 | [`57-ua-bypass.md`](57-ua-bypass.md) | User-Agent cache bypass: verified-bot / crawler freshness rules in layered deployments (ADR-0055). |
 | [`58-downstream-freshness-sync.md`](58-downstream-freshness-sync.md) | Capping downstream CDN (Cloudflare) freshness via synthesized CDN-Cache-Control (ADR-0063). |
 | [`59-cookie-values-keying.md`](59-cookie-values-keying.md) | Cookie-VALUE cache keying (`cache.key.cookie_values`), Cloudflare `cookie.include` parity, cardinality and privacy (ADR-0072). |
+| [`60-encoding-bucketing.md`](60-encoding-bucketing.md) | Accept-Encoding bucketing for variant keys (ADR-0061). |
 | [`61-pgo-profile-refresh.md`](61-pgo-profile-refresh.md) | PGO profile refresh and custom-profile builds. |
 | [`62-config-reload.md`](62-config-reload.md) | Config reload (experimental): apply a whole file's hot-appliable changes to a running daemon. |
 | [`63-keys-introspection.md`](63-keys-introspection.md) | Cache-key introspection: keys find/top/recent without storage enumeration (#816). |
 | [`64-connection-limit.md`](64-connection-limit.md) | Data-plane connection cap: `bouine_conn_rejections_total`, sizing, refusal path. |
+| [`65-edge-compression.md`](65-edge-compression.md) | Edge compression: fill-path only, large bodies (ADR-0045). |
 | [`66-request-body-limit.md`](66-request-body-limit.md) | Request body cap and body read deadline: `listen.max_request_body`, 413s, `listen.read_timeout`. |
-| [`gc-tuning-fasthttp.md`](gc-tuning-fasthttp.md) | GC tuning under fasthttp. |
-| [`native-histogram.md`](native-histogram.md) | Native-histogram latency metrics. |
-| [`static-files.md`](static-files.md) | Static file serving. |
 
 ## Naming convention
 

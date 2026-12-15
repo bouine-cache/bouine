@@ -549,9 +549,10 @@ drifted):
 
 When more than one agent is working concurrently:
 
-1. **Claim before you code.** Open or update an entry in
-   `docs/agents/work-queue.md` with: agent ID, target package(s),
-   intended phase task, ETA. One agent per package at a time.
+1. **Claim before you code.** Open or update an entry in the work
+   queue in `docs/agents/coordination.md` with: agent ID, target
+   package(s), intended phase task, ETA. One agent per package at a
+   time.
 2. **Stay in your lane.** Cross-package changes require posting a
    coordination note in `docs/agents/coordination.md` and waiting for
    acknowledgement (or 24 h, whichever comes first).

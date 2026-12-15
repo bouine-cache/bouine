@@ -25,27 +25,19 @@ func NewClient(fc *fasthttp.Client) *Client {
 	return &Client{Client: fc}
 }
 
-// defaultDoTimeout is used when the context has no deadline. It
-// matches the cache handler's defaultFetchTimeout (60s). Callers
-// that need a different timeout should pass a context with a
-// deadline.
+// defaultDoTimeout is used when the context has no deadline; it matches the
+// cache handler's defaultFetchTimeout (60s). Callers needing a different
+// timeout should pass a context with a deadline.
 const defaultDoTimeout = 60 * time.Second
 
-// Do performs an HTTP request with context-aware cancellation.
-// req and resp are fasthttp pooled objects — the caller is responsible
-// for acquiring and releasing them.
-//
-// If ctx has a deadline, Do uses fasthttp.Client.DoDeadline to avoid
-// goroutine overhead. If ctx has no deadline, Do uses DoTimeout with
-// a 60s default — this avoids spawning a goroutine that would race
-// with the caller's pool release of req/resp.
-//
-// If ctx is already done, Do returns ctx.Err() immediately without
-// sending the request.
-//
-// Callers that need cancellation without a deadline should pass a
-// context with an appropriate deadline. AGENTS.md §11 requires
-// cancellation within 10ms, which implies a deadline exists.
+// Do performs an HTTP request with context-aware cancellation; req and resp
+// are fasthttp pooled objects — the caller acquires and releases them.
+// A deadline in ctx selects DoDeadline (no goroutine overhead); a deadline-
+// less ctx uses DoTimeout with the 60s default, avoiding a goroutine that
+// would race the caller's pool release of req/resp. An already-done ctx
+// returns ctx.Err() without sending. Cancellation without a deadline should
+// carry a deadline: AGENTS.md §11 requires cancellation within 10ms, which
+// implies one exists.
 func (c *Client) Do(ctx context.Context, req *fasthttp.Request, resp *fasthttp.Response) error {
 	if err := ctx.Err(); err != nil {
 		return err
@@ -58,32 +50,25 @@ func (c *Client) Do(ctx context.Context, req *fasthttp.Request, resp *fasthttp.R
 	return c.DoTimeout(req, resp, defaultDoTimeout)
 }
 
-// DoTimeout performs an HTTP request with a fixed timeout. This is a
-// convenience wrapper around fasthttp.Client.DoTimeout for callers
-// that need a per-call timeout independent of context.
+// DoTimeout performs an HTTP request with a fixed timeout — a convenience
+// wrapper for callers needing a per-call timeout independent of context.
 func (c *Client) DoTimeout(req *fasthttp.Request, resp *fasthttp.Response, timeout time.Duration) error {
 	return c.Client.DoTimeout(req, resp, timeout)
 }
 
-// PipelineDo performs an HTTP request via a PipelineClient with
-// context-aware cancellation. It mirrors Client.Do but for
-// fasthttp.PipelineClient, which pipelines requests over a limited
-// set of connections per host.
+// PipelineDo performs an HTTP request via a PipelineClient with context-
+// aware cancellation — Client.Do's mirror for fasthttp.PipelineClient (a
+// deadline selects DoDeadline; no deadline uses the 60s DoTimeout default;
+// a done ctx returns ctx.Err() immediately).
 //
-// If ctx has a deadline, PipelineDo uses DoDeadline. If ctx has no
-// deadline, PipelineDo uses DoTimeout with a 60s default. If ctx is
-// already done, PipelineDo returns ctx.Err() immediately.
-//
-// Unlike fasthttp.Client, PipelineClient does not retry requests that
-// fail on a pooled connection the server has just closed: the first
-// call after an idle gap surfaces io.EOF (server closed before the
-// response), EPIPE (write into a closed socket), or
-// "pipeline connection has been stopped" (the worker tore down the
-// connection while the request was queued). Callers must therefore
-// keep their idle timeout below the peer's admin-server idle timeout
-// so the client closes idle connections first (see
-// config.Cluster.PeerMaxIdleConnDuration); retries belong at the
-// caller for idempotent RPCs if that ordering cannot be guaranteed.
+// Unlike fasthttp.Client, PipelineClient does not retry requests that fail
+// on a pooled connection the server just closed: the first call after an
+// idle gap surfaces io.EOF, EPIPE, or "pipeline connection has been
+// stopped" (worker teardown while queued). Callers must keep their idle
+// timeout below the peer's admin-server idle timeout so the client closes
+// idle connections first (config.Cluster.PeerMaxIdleConnDuration); retries
+// belong at the caller for idempotent RPCs if that ordering cannot be
+// guaranteed.
 func PipelineDo(ctx context.Context, c *fasthttp.PipelineClient, req *fasthttp.Request, resp *fasthttp.Response) error {
 	if err := ctx.Err(); err != nil {
 		return err
@@ -96,9 +81,8 @@ func PipelineDo(ctx context.Context, c *fasthttp.PipelineClient, req *fasthttp.R
 }
 
 // Server wraps fasthttp.Server for inbound HTTP (data plane, admin,
-// cluster). It is a thin wrapper that exists to provide a consistent
-// type across the codebase and to add logging integration in future
-// phases.
+// cluster) — a thin wrapper providing a consistent type across the codebase
+// and logging integration in future phases.
 //
 // Unstable.
 type Server struct {

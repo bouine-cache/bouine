@@ -21,12 +21,11 @@ type ActiveHealthChecker struct {
 	pool   *Pool
 	client *fasthttp.Client
 	cfg    ActiveHealthConfig
-	// successWindow gates probe failures on recent probe successes
-	// (#914): 2x the interval, because successWithin is a strict <, so a
-	// window of exactly one interval would stop excusing at the next
-	// probe boundary. One full cycle of grace: with a minority of sick
-	// pods behind a Service VIP, successes keep landing inside the
-	// window and failures never reach the ejection streak.
+	// successWindow gates probe failures on recent probe successes (#914):
+	// 2x the interval because successWithin is a strict <, so a window of
+	// exactly one interval would stop excusing at the next probe boundary.
+	// With a minority of sick pods behind a Service VIP, successes keep
+	// landing inside the window and failures never reach the ejection streak.
 	successWindow time.Duration
 }
 
@@ -82,8 +81,8 @@ func NewActiveHealthChecker(pool *Pool, cfg ActiveHealthConfig, logger observabi
 	}
 }
 
-// Run starts probing in a loop until ctx is cancelled. It is designed
-// to be launched inside a supervised.Group.
+// Run starts probing in a loop until ctx is cancelled; designed to be
+// launched inside a supervised.Group.
 func (hc *ActiveHealthChecker) Run(ctx context.Context) error {
 	jitter := time.Duration(rand.Int63n(int64(hc.cfg.Interval / 2))) //nolint:gosec // not crypto
 	select {
@@ -129,9 +128,9 @@ func (hc *ActiveHealthChecker) probeOne(_ context.Context, t *Target) { //nolint
 	defer fasthttp.ReleaseRequest(req)
 	req.Header.SetMethod(hc.cfg.Method)
 	req.SetRequestURI(url)
-	// Probes are a full interval apart and origins often close idle
-	// keep-alives sooner (issue #912), so a pooled conn just earns a RST
-	// on the next probe — dial fresh and close after each one.
+	// Probes are a full interval apart and origins often close idle keep-alives
+	// sooner (issue #912), so a pooled conn just earns a RST — dial fresh and
+	// close after each one.
 	req.Header.SetConnectionClose()
 
 	resp := fasthttp.AcquireResponse()

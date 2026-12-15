@@ -8,10 +8,9 @@ import (
 	"github.com/bouine-cache/bouine/internal/config"
 )
 
-// Metrics holds Prometheus counters for cluster-level events.
-// Nil pointers are safe to use — Inc/Add/Gauge.Set are no-ops when
-// the underlying collector is nil. This lets single-node mode skip
-// registration entirely.
+// Metrics holds Prometheus counters for cluster-level events. Nil pointers
+// are safe — Inc/Add/Set are no-ops when the collector is nil — so
+// single-node mode can skip registration entirely.
 //
 // Stable.
 type Metrics struct {
@@ -24,69 +23,59 @@ type Metrics struct {
 	// InvalidationsHTTP tracks invalidation events sent via HTTP
 	// fan-out (strong mode only).
 	InvalidationsHTTP *prometheus.CounterVec
-	// BroadcastFailures counts HTTP fan-out failures by type (purge, ban),
-	// labelled by reason (dial, timeout, 5xx). Non-zero indicates peers
-	// may have missed an invalidation; gossip provides redundant delivery.
+	// BroadcastFailures counts HTTP fan-out failures by type, labelled by
+	// reason (dial, timeout, 5xx). Non-zero means peers may have missed an
+	// invalidation; gossip provides redundant delivery.
 	BroadcastFailures *prometheus.CounterVec
-	// GossipDrops counts memberlist "handler queue full" warnings —
-	// messages dropped because the receiving node's handoff queue
-	// overflowed. Non-zero indicates the HandoffQueueDepth may need
-	// tuning or invalidation bursts need throttling. See issue #201.
+	// GossipDrops counts memberlist "handler queue full" warnings — messages
+	// dropped when the receiving node's handoff queue overflowed. Non-zero
+	// means HandoffQueueDepth may need tuning or bursts throttling (issue #201).
 	GossipDrops prometheus.Counter
-	// RingEmpty counts the number of times Owner was called while the
-	// consistent-hash ring had zero vnodes. Non-zero indicates a
+	// RingEmpty counts Owner calls with a zero-vnode ring. Non-zero is a
 	// correctness regression: the node is failing open to single-node
-	// ownership. See issue #305.
+	// ownership (issue #305).
 	RingEmpty prometheus.Counter
-	// BroadcastOverflows counts batcher queue overflows. Non-zero
-	// means invalidation events bypass batching and fall back to
-	// unbatched delivery (delivery preserved, batching win lost).
-	// See ADR-0044.
+	// BroadcastOverflows counts batcher queue overflows: events bypass
+	// batching for unbatched delivery (delivery preserved, batching win lost).
+	// ADR-0044.
 	BroadcastOverflows prometheus.Counter
-	// GossipOversizedDrops counts gossip frames dropped because they
-	// cannot fit memberlist's UDP gossip window even in an empty
-	// round. Non-zero indicates a bug or a pathological single event:
-	// batches are split at enqueue time, so this guard should stay at
-	// zero. See issue #754.
+	// GossipOversizedDrops counts gossip frames dropped because they cannot
+	// fit memberlist's UDP window even in an empty round. Batches are split
+	// at enqueue time, so non-zero indicates a bug or a pathological single
+	// event (issue #754).
 	GossipOversizedDrops prometheus.Counter
-	// PeerFetchVariantMismatch counts peer-fetch RPCs rejected by the
-	// RFC 9111 §4.1 variant-assertion gate, labelled by side:
-	// "server" (the owner answered a requested variant with another
-	// variant's body or the primary-key Vary resolver) or "consumer"
-	// (the fetched object's stored variant does not select the local
-	// request). A sustained non-zero rate indicates a mixed-version
-	// fleet or a peer serving wrong-variant content. See issue #633.
+	// PeerFetchVariantMismatch counts peer-fetch RPCs rejected by the RFC 9111
+	// §4.1 variant-assertion gate, by side: "server" (the owner answered a
+	// requested variant with another variant's body or the primary-key Vary
+	// resolver) or "consumer" (the fetched object's stored variant does not
+	// select the local request). Sustained non-zero indicates a mixed-version
+	// fleet or a peer serving wrong-variant content (issue #633).
 	PeerFetchVariantMismatch *prometheus.CounterVec
-	// PeerFetchResolverAnswers counts the ADR-0068 resolver-metadata
-	// answer class, labelled by side: "server" (the owner answered a
-	// blank-assertion ask with the metadata-only Vary resolver so the
-	// requester can derive the Vary list it could not compute locally)
-	// or "consumer" (the requester completed the two-step variant
-	// resolution and served the variant the resolver routed it to).
-	// Zero means Vary cold misses on non-owners go to origin instead of
-	// converging through the owner — e.g. a mixed-version fleet.
+	// PeerFetchResolverAnswers counts the ADR-0068 resolver-metadata answer
+	// class, by side: "server" (the owner answered a blank-assertion ask with
+	// the metadata-only Vary resolver so the requester can derive the Vary
+	// list) or "consumer" (the requester completed the two-step resolution
+	// and served the routed variant). Zero consumer-side means Vary cold
+	// misses on non-owners go to origin instead of converging through the
+	// owner — e.g. a mixed-version fleet.
 	PeerFetchResolverAnswers *prometheus.CounterVec
-	// PeerFetchDerivedFallback counts ADR-0071 config-derived Vary
-	// derivations that proved wrong: the bare ask's metadata carried a
-	// Vary list beyond the policy-derived one, so the route fell back
-	// to the ADR-0068 two-step at one extra peer RPC per Vary cold
-	// miss. Sustained non-zero means a route's origin declares Vary
-	// fields outside its cache.key include list; the warn log carries
-	// the route and both lists.
+	// PeerFetchDerivedFallback counts ADR-0071 config-derived Vary derivations
+	// that proved wrong: the bare ask's metadata carried a Vary list beyond
+	// the policy-derived one, so the route fell back to the ADR-0068 two-step
+	// at one extra peer RPC per Vary cold miss. Sustained non-zero means a
+	// route's origin declares Vary fields outside its cache.key include list.
 	PeerFetchDerivedFallback prometheus.Counter
 
-	// broadcastFailuresTotal is a lock-free total of all broadcast
-	// failures, used by the dashboard insights engine without needing
-	// to read Prometheus dto.Metric from the cluster package.
+	// broadcastFailuresTotal is a lock-free total of all broadcast failures,
+	// used by the dashboard insights engine without reading Prometheus dto.
 	broadcastFailuresTotal atomic.Int64
-	// peerFetchVariantMismatchTotal is a lock-free total across both
-	// sides, exposed via PeerFetchVariantMismatchCount for the
-	// insights engine.
+	// peerFetchVariantMismatchTotal is a lock-free total across both sides,
+	// exposed via PeerFetchVariantMismatchCount for the insights engine.
 	peerFetchVariantMismatchTotal atomic.Int64
 }
 
-// RegisterMetrics creates and registers the cluster metrics on
-// the given registry. Pass nil to disable metrics (single-node mode).
+// RegisterMetrics creates and registers the cluster metrics on the given
+// registry; nil disables metrics (single-node mode).
 func RegisterMetrics(reg prometheus.Registerer) *Metrics {
 	if reg == nil {
 		return &Metrics{}
@@ -164,8 +153,8 @@ func RegisterMetrics(reg prometheus.Registerer) *Metrics {
 	return m
 }
 
-// SetMode sets the cluster_mode_info gauge to 1 for the given mode
-// and resets any other mode to 0.
+// SetMode sets the cluster_mode_info gauge to 1 for the given mode and
+// resets the other mode to 0.
 func (m *Metrics) SetMode(mode string) {
 	if m == nil || m.ModeInfo == nil {
 		return
@@ -179,8 +168,8 @@ func (m *Metrics) SetMode(mode string) {
 	}
 }
 
-// IncGossipInvalidation increments the gossip invalidation counter for
-// the given type ("purge" or "ban").
+// IncGossipInvalidation increments the gossip invalidation counter for the
+// given type ("purge" or "ban").
 func (m *Metrics) IncGossipInvalidation(typ string) {
 	if m == nil || m.InvalidationsGossip == nil {
 		return
@@ -188,8 +177,8 @@ func (m *Metrics) IncGossipInvalidation(typ string) {
 	m.InvalidationsGossip.WithLabelValues(typ).Inc()
 }
 
-// IncHTTPInvalidation increments the HTTP fan-out invalidation counter
-// for the given type ("purge" or "ban").
+// IncHTTPInvalidation increments the HTTP fan-out invalidation counter for
+// the given type ("purge" or "ban").
 func (m *Metrics) IncHTTPInvalidation(typ string) {
 	if m == nil || m.InvalidationsHTTP == nil {
 		return
@@ -197,9 +186,8 @@ func (m *Metrics) IncHTTPInvalidation(typ string) {
 	m.InvalidationsHTTP.WithLabelValues(typ).Inc()
 }
 
-// IncBroadcastFailure increments the broadcast-failure counter for
-// the given invalidation type ("purge" or "ban") and reason ("dial",
-// "timeout", "5xx", "marshal").
+// IncBroadcastFailure increments the broadcast-failure counter for the given
+// type and reason ("dial", "timeout", "5xx", "marshal").
 func (m *Metrics) IncBroadcastFailure(typ, reason string) {
 	if m == nil || m.BroadcastFailures == nil {
 		return
@@ -208,8 +196,8 @@ func (m *Metrics) IncBroadcastFailure(typ, reason string) {
 	m.broadcastFailuresTotal.Add(1)
 }
 
-// IncGossipDrop increments the gossip-drops counter. Called when
-// memberlist logs a "handler queue full" warning.
+// IncGossipDrop increments the gossip-drops counter (memberlist "handler
+// queue full" warning).
 func (m *Metrics) IncGossipDrop() {
 	if m == nil || m.GossipDrops == nil {
 		return
@@ -233,9 +221,9 @@ func (m *Metrics) IncGossipOversizedDrop() {
 	m.GossipOversizedDrops.Inc()
 }
 
-// IncPeerFetchVariantMismatch increments the variant-mismatch counter
-// for the given side ("server" or "consumer"). Nil-safe: single-node
-// mode never registers the vec.
+// IncPeerFetchVariantMismatch increments the variant-mismatch counter for
+// the given side ("server" or "consumer"); nil-safe (single-node mode never
+// registers the vec).
 func (m *Metrics) IncPeerFetchVariantMismatch(side string) {
 	if m == nil || m.PeerFetchVariantMismatch == nil {
 		return
@@ -244,8 +232,8 @@ func (m *Metrics) IncPeerFetchVariantMismatch(side string) {
 	m.peerFetchVariantMismatchTotal.Add(1)
 }
 
-// PeerFetchVariantMismatchCount returns the total number of variant
-// mismatches across both sides. Used by the dashboard insights engine.
+// PeerFetchVariantMismatchCount returns the total variant mismatches across
+// both sides; used by the dashboard insights engine.
 func (m *Metrics) PeerFetchVariantMismatchCount() int64 {
 	if m == nil {
 		return 0
@@ -253,9 +241,8 @@ func (m *Metrics) PeerFetchVariantMismatchCount() int64 {
 	return m.peerFetchVariantMismatchTotal.Load()
 }
 
-// IncPeerFetchResolverAnswer increments the resolver-answer counter for
-// the given side ("server" or "consumer"). Nil-safe: single-node mode
-// never registers the vec.
+// IncPeerFetchResolverAnswer increments the resolver-answer counter for the
+// given side; nil-safe (single-node mode never registers the vec).
 func (m *Metrics) IncPeerFetchResolverAnswer(side string) {
 	if m == nil || m.PeerFetchResolverAnswers == nil {
 		return
@@ -263,10 +250,9 @@ func (m *Metrics) IncPeerFetchResolverAnswer(side string) {
 	m.PeerFetchResolverAnswers.WithLabelValues(side).Inc()
 }
 
-// IncPeerFetchDerivedFallback increments the derived-fallback counter:
-// a config-derived Vary derivation (ADR-0071) proved wrong and the
-// route fell back to the ADR-0068 two-step. Nil-safe: single-node mode
-// never registers the counter.
+// IncPeerFetchDerivedFallback increments the derived-fallback counter: a
+// config-derived Vary derivation (ADR-0071) proved wrong and the route fell
+// back to the ADR-0068 two-step. Nil-safe.
 func (m *Metrics) IncPeerFetchDerivedFallback() {
 	if m == nil || m.PeerFetchDerivedFallback == nil {
 		return
@@ -274,8 +260,8 @@ func (m *Metrics) IncPeerFetchDerivedFallback() {
 	m.PeerFetchDerivedFallback.Inc()
 }
 
-// IncRingEmpty increments the ring-empty counter. Called when Owner
-// is called with a zero-member ring.
+// IncRingEmpty increments the ring-empty counter (Owner called with a
+// zero-member ring).
 func (m *Metrics) IncRingEmpty() {
 	if m == nil || m.RingEmpty == nil {
 		return
@@ -283,8 +269,8 @@ func (m *Metrics) IncRingEmpty() {
 	m.RingEmpty.Inc()
 }
 
-// BroadcastFailuresCount returns the total number of broadcast failures
-// across all types and reasons. Used by the dashboard insights engine.
+// BroadcastFailuresCount returns the total broadcast failures across all
+// types and reasons; used by the dashboard insights engine.
 func (m *Metrics) BroadcastFailuresCount() int64 {
 	if m == nil {
 		return 0

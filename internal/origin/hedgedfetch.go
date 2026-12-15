@@ -7,26 +7,16 @@ import (
 	"github.com/valyala/fasthttp"
 )
 
-// Hedged fetch mechanics for PoolFastClient: the primary attempt fires
-// immediately and, if it has not completed after the hedge delay, a
-// duplicate fires against the same pool. The first response wins; the
-// losing attempt is aborted via its context and reaped.
-//
-// Both attempts run through the pool's normal fetch path, so target
-// selection, URI rewriting, metrics, and passive health accounting apply
-// to each attempt exactly as they do to a single fetch. A hedge doubles
-// origin traffic on slow requests — the operator opts in via
-// connect.hedge_timeout.
-//
-// Idempotent methods only (GET/HEAD/OPTIONS): the second attempt is a
-// re-execution, which must be safe for the method. SSE-intent requests
-// fetch singly regardless of the knob: the stream client's idle
-// deadlines make the body open-ended, and a hedge would double an
-// unbounded stream for no tail-latency benefit.
+// Hedged fetch mechanics for PoolFastClient: the primary fires immediately
+// and, if incomplete after the hedge delay, a duplicate fires against the
+// same pool; the first response wins, the loser is aborted and reaped. Both
+// attempts run the pool's normal fetch path (selection, rewrite, metrics,
+// passive health) — a hedge doubles origin traffic on slow requests
+// (connect.hedge_timeout). Idempotent methods only; SSE-intent requests
+// fetch singly (the stream client's idle deadlines make the body open-ended).
 
-// isIdempotent returns true for HTTP methods that are safe to hedge:
-// the second attempt is a re-execution of the request, which must not
-// have visible side effects.
+// isIdempotent returns true for methods safe to hedge: the second attempt is
+// a re-execution of the request, which must not have visible side effects.
 func isIdempotent(method string) bool {
 	return method == fasthttp.MethodGet ||
 		method == fasthttp.MethodHead ||
@@ -34,8 +24,7 @@ func isIdempotent(method string) bool {
 }
 
 // hedgingAllowed reports whether a request may be hedged: idempotent
-// method and not an SSE-intent fetch (which would double an open-ended
-// stream).
+// method and not an SSE-intent fetch (which would double an open-ended stream).
 func hedgingAllowed(req *fasthttp.Request, streamClient *fasthttp.Client) bool {
 	if !isIdempotent(string(req.Header.Method())) {
 		return false
@@ -46,31 +35,18 @@ func hedgingAllowed(req *fasthttp.Request, streamClient *fasthttp.Client) bool {
 	return true
 }
 
-// doHedged runs fire twice, hedge seconds apart, and returns the first
-// successful-or-final outcome. Semantics:
-//
-//   - Primary completes within delay → its result wins immediately
-//     (even an error: the hedge has not fired yet, so there is nothing
-//     to race against).
-//   - Primary still in flight after delay → the duplicate fires; the
-//     first completion wins. If the winner is an error, the reaper
-//     waits for the other attempt: an error from a request that raced
-//     against a still-successful duplicate must not fail the caller.
-//     The context cancellation (cancel) only aborts the LOSING
-//     attempt's transport after both outcomes are in.
-//   - ctx is cancelled (client gone, handler shutdown) → the in-flight
-//     attempts observe it through fn's transport and the select falls
-//     through to whichever result arrives; the loser is reaped by the
-//     buffered channel either way.
-//
-// fire must be safe to call twice for the same logical request, and
-// must not read caller-owned objects from the attempt goroutine:
-// doHedgedResponse returns on the first attempt's result while the
-// losing goroutine may still be inside fire, so the caller may have
-// regained — and released — its request by then (PoolFastClient's
-// attempt works from a caller-goroutine snapshot; see doHedgedFetch).
-// The channel is buffered with capacity 2 so the losing goroutine
-// always delivers its result and exits — no goroutine leak, no
+// doHedged runs fire twice, hedge seconds apart, returning the first
+// outcome. Primary completes within delay → its result wins immediately
+// (even an error: the hedge has not fired). Still in flight after delay →
+// the duplicate fires, the first completion wins, and an error winner
+// waits for the other attempt (an error that raced a still-successful
+// duplicate must not fail the caller); cancel aborts only the LOSING
+// attempt after both outcomes are in. ctx cancellation → the attempts
+// observe it through fn's transport; the loser is reaped either way.
+// fire must be safe to call twice and must not read caller-owned objects
+// from the attempt goroutine — the loser may still be inside fire when the
+// caller regains and releases its request. The channel is buffered with
+// capacity 2 so the loser always delivers and exits: no goroutine leak, no
 // use-after-release of pooled fasthttp objects.
 func doHedged(
 	ctx context.Context,
@@ -83,15 +59,14 @@ func doHedged(
 	return err
 }
 
-// doHedgedResponse is doHedged carrying a per-attempt payload (the
-// pooled winning response) alongside the error. The winner is returned
-// to the caller; the loser's unconsumed response stays buffered on the
-// channel and is garbage-collected with the channel when doHedgedResponse
-// returns — fasthttp responses are pool-backed but Go-collected, so an
-// unreaped loser costs pool slack, not a leak. The cancel aborts the
-// losing attempt's transport where the fetch is
-// ctx-aware; the absolute-deadline path aborts at the kernel deadline,
-// so the loser's goroutine may linger until then — bounded, not leaked.
+// doHedgedResponse is doHedged carrying a per-attempt payload (the pooled
+// winning response). The winner is returned to the caller; the loser's
+// unconsumed response stays buffered and is garbage-collected with the
+// channel — fasthttp responses are pool-backed but Go-collected, so an
+// unreaped loser costs pool slack, not a leak. cancel aborts the losing
+// attempt's transport where the fetch is ctx-aware; the absolute-deadline
+// path aborts at the kernel deadline, so the loser's goroutine may linger
+// until then — bounded, not leaked.
 //
 //nolint:contextcheck // the DoDeadline path passes nil ctx by contract; hedging there is bounded by the per-attempt kernel deadline
 func doHedgedResponse[T any](
@@ -99,8 +74,8 @@ func doHedgedResponse[T any](
 	delay time.Duration,
 	fire func(attemptCtx context.Context) (T, error),
 ) (T, error) {
-	// The DoDeadline path has no context; hedging there is bounded by
-	// the per-attempt kernel deadline instead of a cancelable parent.
+	// The DoDeadline path has no context; hedging there is bounded by the
+	// per-attempt kernel deadline instead of a cancelable parent.
 	if ctx == nil {
 		ctx = context.TODO()
 	}
@@ -124,28 +99,24 @@ func doHedgedResponse[T any](
 	first := <-resCh
 	cancel()
 	if first.err == nil {
-		// The first attempt won. The loser's goroutine is aborted by
-		// the cancel where the transport observes ctx (the ctx-aware Do
-		// path). The DoDeadline path aborts at the kernel deadline only,
-		// so the loser may linger until its own deadline — its result
-		// is buffered and the goroutine exits without further work;
-		// nothing is leaked, it is merely released late. Never wait for
-		// the loser here: a winner must return immediately (that is
-		// the entire point of hedging).
+		// The first attempt won. The loser's goroutine is aborted by the
+		// cancel where the transport observes ctx; the DoDeadline path aborts
+		// at the kernel deadline only, so the loser may linger until its own
+		// deadline — released late, not leaked. Never wait for the loser: a
+		// winner must return immediately (that is the entire point of hedging).
 		return first.val, nil
 	}
 	second := <-resCh
 	if second.err == nil {
-		// The hedge won with a response; the first attempt's failure
-		// carried no response (released on its error path).
+		// The hedge won; the first attempt's failure carried no response
+		// (released on its error path).
 		return second.val, nil
 	}
 	return first.val, first.err
 }
 
-// attemptResult is one attempt's outcome. val may be non-nil with a
-// nil err (success) or nil with a non-nil err (failure). The value owns
-// pooled resources until the caller reaps or consumes it.
+// attemptResult is one attempt's outcome; val owns pooled resources until
+// the caller reaps or consumes it.
 type attemptResult[T any] struct {
 	val T
 	err error

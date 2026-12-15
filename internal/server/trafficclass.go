@@ -7,9 +7,8 @@ import (
 	"github.com/bouine-cache/bouine/pkg/api"
 )
 
-// trafficClassPatterns are one class's host patterns, pre-compiled at
-// boot: exact hosts in a map keyed on the lowercased pattern, suffix
-// and prefix globs in ordered lists, all lowercased once.
+// trafficClassPatterns are one class's host patterns, pre-compiled at boot
+// (lowercased once): exact hosts in a map, suffix and prefix globs in lists.
 type trafficClassPatterns struct {
 	name   string
 	exact  map[string]struct{}
@@ -18,34 +17,31 @@ type trafficClassPatterns struct {
 }
 
 // TrafficClassSpec is one configured traffic class as seen by the
-// classifier. The engine maps the config type onto this plain pair so
-// the server layer keeps its dependency diet.
+// classifier; the engine maps the config type onto this plain pair so the
+// server layer keeps its dependency diet.
 type TrafficClassSpec struct {
 	Name  string
 	Hosts []string
 }
 
-// TrafficClassifier maps a request Host to a configured traffic-class
-// name. Declaration order is precedence; a nil classifier returns
-// "unclassified" for everything. Returned names are stable
-// config-owned strings: callers may retain them beyond the request
-// lifetime, and request input can only select among them, never mint a
-// new value. Matching is case-insensitive with the port stripped,
-// identical to matchRoute; the request Host is never lowercased
-// (strings.ToLower allocates on any case change, and the hit path
-// must not).
+// TrafficClassifier maps a request Host to a configured class name; a nil
+// classifier returns "unclassified" for everything. Names are stable
+// config-owned strings: callers may retain them beyond the request, and
+// request input can only select among them, never mint a new value. Matching
+// is case-insensitive with the port stripped, identical to matchRoute — but
+// the request Host is never lowercased: strings.ToLower allocates on any
+// case change, and the hit path must not.
 type TrafficClassifier struct {
 	classes []trafficClassPatterns
 
 	// shadows holds the boot-time shadow-detection findings (see
-	// detectShadowedPatterns): configured patterns that can never match
-	// because an earlier class already claims every host they match.
+	// detectShadowedPatterns): patterns an earlier class fully claims.
 	shadows []string
 }
 
-// NewTrafficClassifier compiles the configured traffic classes; the
-// slice must have passed config.Validate. Returns nil for an empty
-// configuration — Classify on nil returns "unclassified".
+// NewTrafficClassifier compiles validated classes (config.Validate must
+// have passed); nil for an empty configuration — Classify on nil returns
+// "unclassified".
 func NewTrafficClassifier(classes []TrafficClassSpec) *TrafficClassifier {
 	if len(classes) == 0 {
 		return nil
@@ -71,10 +67,9 @@ func NewTrafficClassifier(classes []TrafficClassSpec) *TrafficClassifier {
 	return c
 }
 
-// Classify returns the traffic-class name for host (which may carry a
-// port). Zero allocations: one uppercase scan gates the case-folded
-// comparisons, so the common all-lowercase Host skips the fold path
-// entirely.
+// Classify returns the class name for host (which may carry a port); zero
+// allocations — one uppercase scan gates the case-folded comparisons, so the
+// common all-lowercase Host skips the fold path entirely.
 func (c *TrafficClassifier) Classify(host string) string {
 	if c == nil {
 		return api.TrafficClassUnclassified
@@ -107,9 +102,9 @@ func (c *TrafficClassifier) Classify(host string) string {
 			if len(host) < len(pfx) || !api.EqualFold(host[:len(pfx)], pfx) {
 				continue
 			}
-			// "www.example.*" (prefix ends in ".") requires at least one
-			// label after the dot; the bare "www.example*" form lets the
-			// star match the empty string, so the bare prefix matches too.
+			// "www.example.*" (prefix ends in ".") requires at least one label
+			// after the dot; the bare "www.example*" form lets the star match the
+			// empty string, so the bare prefix matches too.
 			if len(host) > len(pfx) || pfx[len(pfx)-1] != '.' {
 				return pc.name
 			}
@@ -118,10 +113,9 @@ func (c *TrafficClassifier) Classify(host string) string {
 	return api.TrafficClassUnclassified
 }
 
-// ClassNames returns the configured class names in declaration order,
-// or nil for a nil classifier. The engine passes the same names to
-// PreResolveTrafficClasses so classifier outputs and the metrics slot
-// table cannot diverge.
+// ClassNames returns the configured names in declaration order; the engine
+// passes the same names to PreResolveTrafficClasses so classifier outputs
+// and the metrics slot table cannot diverge.
 func (c *TrafficClassifier) ClassNames() []string {
 	if c == nil {
 		return nil
@@ -133,10 +127,9 @@ func (c *TrafficClassifier) ClassNames() []string {
 	return names
 }
 
-// ShadowedPatterns returns the boot-time shadow-detection findings:
-// one message per configured host pattern that an earlier class fully
-// shadows, so it can never select its class (declaration order is
-// precedence). Detection runs once at compile time; the returned
+// ShadowedPatterns returns the boot-time shadow findings: one message per
+// pattern an earlier class fully shadows, so it can never select its class
+// (declaration order is precedence). Detected once at compile time; the
 // slice is nil or non-empty, never empty-non-nil.
 func (c *TrafficClassifier) ShadowedPatterns() []string {
 	if c == nil {
@@ -145,9 +138,9 @@ func (c *TrafficClassifier) ShadowedPatterns() []string {
 	return c.shadows
 }
 
-// trafficPattern is one compiled host pattern for shadow analysis:
-// the same lowercased forms the classifier matches on, plus the raw
-// pattern for operator-facing messages.
+// trafficPattern is one compiled host pattern for shadow analysis: the
+// same lowercased forms Classify matches on, plus the raw pattern for
+// operator-facing messages.
 type trafficPattern struct {
 	match string
 	kind  patternKind
@@ -161,10 +154,9 @@ const (
 	patternPrefix
 )
 
-// compileTrafficPattern lowercases and reduces a validated host
-// pattern to the exact / suffix / prefix forms Classify matches.
-// Shared by NewTrafficClassifier and the shadow detector, so matching
-// and detection can never disagree about what a pattern means.
+// compileTrafficPattern lowercases and reduces a validated host pattern
+// to the exact/suffix/prefix forms Classify matches; shared with the shadow
+// detector, so matching and detection can never disagree.
 func compileTrafficPattern(p string) trafficPattern {
 	lh := strings.ToLower(p)
 	switch {
@@ -177,14 +169,14 @@ func compileTrafficPattern(p string) trafficPattern {
 	}
 }
 
-// patternShadows reports whether earlier pattern a fully shadows later
-// pattern b: every host b matches, a matches too, so under
-// first-match precedence b can never select its class. Single-pattern
-// cross-kind pairs (suffix vs prefix) only ever overlap partially — a
-// lone pattern cannot pin both ends of a host — so they never shadow.
+// patternShadows reports whether earlier pattern a fully shadows later b:
+// every host b matches, a matches too, so b can never select its class.
+// Single-pattern cross-kind pairs (suffix vs prefix) only ever overlap
+// partially — a lone pattern cannot pin both ends of a host — so they
+// never shadow.
 func patternShadows(a, b trafficPattern) bool {
-	// An exact pattern matches exactly one host, so it is shadowed iff
-	// the earlier pattern matches that host.
+	// An exact pattern matches one host; shadowed iff the earlier pattern
+	// matches that host.
 	if b.kind == patternExact {
 		switch a.kind {
 		case patternExact:
@@ -200,21 +192,21 @@ func patternShadows(a, b trafficPattern) bool {
 		}
 	}
 	if b.kind == patternSuffix {
-		// A suffix matches arbitrarily long hosts with arbitrary
-		// beginnings; only a suffix it extends (or equals) shadows it.
+		// A suffix matches arbitrarily long hosts with arbitrary beginnings;
+		// only a suffix it extends (or equals) shadows it.
 		return a.kind == patternSuffix &&
 			(b.match == a.match ||
 				(len(b.match) > len(a.match) && strings.HasSuffix(b.match, a.match)))
 	}
-	// b is a prefix: every host matching it starts with b.match and is
-	// at least as long, so any prefix a that b.match extends shadow it
-	// — the length conditions of a's own match are implied by b's.
+	// b is a prefix: every host matching it starts with b.match and is at
+	// least as long, so any prefix a that b.match extends shadows it — a's
+	// own length conditions are implied by b's.
 	return a.kind == patternPrefix && strings.HasPrefix(b.match, a.match)
 }
 
-// detectShadowedPatterns walks the classes in declaration order and
-// reports each later-class pattern fully shadowed by an earlier class.
-// Same-class patterns are skipped: they resolve to the same label.
+// detectShadowedPatterns walks the classes in declaration order and reports
+// each later-class pattern fully shadowed by an earlier class; same-class
+// patterns are skipped (they resolve to the same label).
 func detectShadowedPatterns(classes []TrafficClassSpec) []string {
 	type compiledClass struct {
 		name     string
@@ -255,9 +247,9 @@ func detectShadowedPatterns(classes []TrafficClassSpec) []string {
 	return msgs
 }
 
-// hasUppercase reports whether s contains an ASCII uppercase byte.
-// Hosts are ASCII (RFC 9110 §5.1); non-ASCII bytes cannot fold-match
-// the validated lowercase patterns.
+// hasUppercase reports whether s contains an ASCII uppercase byte; hosts
+// are ASCII (RFC 9110 §5.1) and non-ASCII bytes cannot fold-match the
+// validated lowercase patterns.
 func hasUppercase(s string) bool {
 	for i := 0; i < len(s); i++ {
 		if s[i] >= 'A' && s[i] <= 'Z' {

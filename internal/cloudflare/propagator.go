@@ -17,12 +17,12 @@ import (
 // errCircuitOpen is returned when the circuit breaker rejects a call.
 var errCircuitOpen = errors.New("cloudflare: circuit breaker open")
 
-// Propagator bridges bouine invalidation operations (purge/ban/refresh)
-// to the Cloudflare Cache API. When async (the default), CF calls fire in
-// background goroutines so admin API responses return immediately.
-// When batching is enabled (cfg.Batch.MaxBatchSize > 0), individual
-// purge requests are coalesced and deduplicated before reaching the CF API,
-// significantly reducing API call volume under burst traffic.
+// Propagator bridges bouine invalidation operations (purge/ban/refresh) to
+// the Cloudflare Cache API. Async (the default): CF calls fire in background
+// goroutines so admin API responses return immediately. With batching
+// (cfg.Batch.MaxBatchSize > 0), individual purge requests are coalesced and
+// deduplicated before reaching the CF API, sharply reducing API call volume
+// under bursts.
 type Propagator struct {
 	inv         Invalidator
 	logger      observability.Logger
@@ -30,16 +30,15 @@ type Propagator struct {
 	metrics     *observability.DataPlaneMetrics
 	lastErr     atomic.Pointer[string]
 	lastSuccess atomic.Pointer[time.Time]
-	// batcher is non-nil when batching is enabled. In batched mode,
-	// propagate methods add items to the batcher instead of calling the
-	// invalidator directly. The batcher's flush goroutines handle the
-	// actual CF API calls.
+	// batcher is non-nil when batching is enabled: propagate methods add to
+	// the batcher instead of calling the invalidator directly; its flush
+	// goroutines make the actual CF API calls.
 	batcher *Batcher
-	// circuit is non-nil when the circuit breaker is enabled. It wraps
-	// all CF API calls, failing fast when the circuit is open.
+	// circuit is non-nil when the circuit breaker is enabled: it wraps all
+	// CF API calls, failing fast when the circuit is open.
 	circuit *CircuitBreaker
-	// retryQueue is non-nil when the DLQ is enabled. Failed purge items
-	// are enqueued and retried with exponential backoff.
+	// retryQueue is non-nil when the DLQ is enabled: failed purge items are
+	// enqueued and retried with exponential backoff.
 	retryQueue *RetryQueue
 	cfg        config.CloudflareConfig
 	wg         sync.WaitGroup
@@ -93,13 +92,9 @@ func NewPropagator(
 				MaxDelay:     cfg.Retry.MaxDelay,
 			},
 			func(ctx context.Context, kind BatchKind, value string) error {
-				// In batched mode, add to the batcher. The batcher's flush
-				// will call the CF API. If it fails again, the flush callback
-				// will re-enqueue. We return nil here because the batcher
-				// is async — we can't know the result synchronously.
-				// The item is removed from the DLQ on success (nil return).
-				// If the batcher flush fails, it will re-enqueue the item
-				// via the flush callback's error handling.
+				// Batched mode: add to the batcher (async — the result cannot
+				// be known synchronously). The item leaves the DLQ on this nil
+				// return; if the batcher flush fails, its callback re-enqueues.
 				if p.batcher != nil {
 					p.batcher.Add(ctx, kind, value)
 					return nil
@@ -182,13 +177,11 @@ func (p *Propagator) buildFlushFns() map[BatchKind]FlushFn {
 }
 
 // recordFlush wraps a batched CF API call with circuit breaker gating,
-// metrics/last-success/error tracking, and DLQ enqueue on failure.
-// Delegates to runAndRecord for the actual metrics recording so the logic
-// is shared between batched and passthrough modes. Returns the error so
-// the batcher can report it via OnFlushErr.
-// Note: lastLagMs in batched mode measures only the CF API call duration,
-// not the total time from the original request to CF completion, because
-// the batcher does not track per-item enqueue time.
+// metrics/last-success/error tracking, and DLQ enqueue on failure; delegates
+// to runAndRecord so the logic is shared with passthrough mode. Returns the
+// error so the batcher can report it via OnFlushErr. Note: lastLagMs in
+// batched mode measures only the CF API call duration — the batcher does not
+// track per-item enqueue time.
 func (p *Propagator) recordFlush(ctx context.Context, op string, kind BatchKind, items []string, fn func(context.Context) error) error {
 	if p.circuit != nil && !p.circuit.Allow() {
 		p.enqueueFailedItems(kind, items)
@@ -400,13 +393,13 @@ func (p *Propagator) PropagateForPurge(ctx context.Context, url string) {
 	})
 }
 
-// PropagateForBan forwards a ban expression to Cloudflare when propagation is
-// enabled. Surrogate keys map to PurgeByTags; literal path/host regexes map
-// to PurgeByPrefixes/PurgeByHostnames. Compound bans (host AND path) are
-// over-purged: both host and path are purged independently (OR semantics) to
-// ensure the CF cache is invalidated. When only one side of a compound ban
-// is mappable, the mappable side still propagates and the unmappable side is
-// counted as skipped.
+// PropagateForBan forwards a ban expression to Cloudflare. Surrogate keys
+// map to PurgeByTags; literal path/host regexes map to
+// PurgeByPrefixes/PurgeByHostnames. Compound bans (host AND path) are
+// over-purged: both sides purged independently (OR semantics) to ensure the
+// CF cache is invalidated. When only one side of a compound ban is mappable,
+// the mappable side still propagates and the unmappable side is counted as
+// skipped.
 //
 //nolint:gocyclo // 18: ban propagation is inherently branchy
 func (p *Propagator) PropagateForBan(ctx context.Context, expr api.BanExpr) {
@@ -418,9 +411,9 @@ func (p *Propagator) PropagateForBan(ctx context.Context, expr api.BanExpr) {
 	case expr.SurrogateKey != "":
 		result = MapSurrogateKey(expr.SurrogateKey)
 	case expr.PathRegex != "" && expr.HostRegex != "":
-		// CF has no compound predicate (host AND path). Over-purge by
-		// issuing both PurgeByPrefixes AND PurgeByHostnames (OR
-		// semantics). This is safer for consistency than skipping.
+		// CF has no compound predicate (host AND path). Over-purge by issuing
+		// both PurgeByPrefixes AND PurgeByHostnames (OR semantics) — safer for
+		// consistency than skipping.
 		pathResult := MapPathRegex(expr.PathRegex)
 		hostResult := MapHostRegex(expr.HostRegex)
 		result = MergeResults(pathResult, hostResult)
@@ -524,14 +517,13 @@ func (p *Propagator) PropagateForRefreshSurrogate(ctx context.Context, surrogate
 	})
 }
 
-// overrideScheme rewrites the scheme of an absolute URL when the
-// operator pinned one via cloudflare.propagate.url_scheme. Cloudflare's
-// default cache key uses the scheme of its own connection to the
-// origin; when a TLS-terminating proxy sits between Cloudflare and
-// bouine, the scheme bouine sees no longer matches it and every purge
-// would silently address a cache entry that does not exist. The
-// rewrite is prefix surgery on the scheme delimiter, no re-parsing or
-// re-encoding: path and query are preserved byte-for-byte.
+// overrideScheme rewrites the scheme of an absolute URL when the operator
+// pinned one via cloudflare.propagate.url_scheme. CF's default cache key
+// uses the scheme of its own connection to the origin; when a TLS-terminating
+// proxy sits between Cloudflare and bouine, the scheme bouine sees no longer
+// matches it and every purge would silently address a cache entry that does
+// not exist. The rewrite is prefix surgery on the scheme delimiter — no
+// re-parsing or re-encoding; path and query preserved byte-for-byte.
 func overrideScheme(rawURL, scheme string) string {
 	if scheme != "http" && scheme != "https" {
 		// "" and "auto" keep the scheme as bouine received it.
@@ -546,9 +538,9 @@ func overrideScheme(rawURL, scheme string) string {
 // PropagateForWrite forwards a data-plane invalidation (POST/PUT/DELETE,
 // RFC 9111 §4.4) to Cloudflare. Gated by propagate.writes, separate from
 // propagate.purge: data-plane writes fire on every authenticated origin
-// write and are opt-in. Always asynchronous: the triggering client
-// response is already streaming and must never block on a CF API call,
-// even when async: false (which only governs admin API responses).
+// write and are opt-in. Always asynchronous: the triggering client response
+// is already streaming and must never block on a CF API call, even when
+// async: false (which only governs admin API responses).
 func (p *Propagator) PropagateForWrite(url string) {
 	if p.inv == nil || !p.cfg.Propagate.Writes {
 		return
@@ -600,11 +592,10 @@ func (p *Propagator) Close(ctx context.Context) error {
 	}
 }
 
-// dispatch executes fn either in a background goroutine (async=true, the
-// default) or inline (async=false). Either way it records metrics.
-// Only used in passthrough (non-batched) mode. The circuit breaker (if
-// enabled) gates the call. On failure, items are enqueued to the DLQ (if
-// enabled). The items parameter is used only for DLQ enqueue on failure.
+// dispatch executes fn in a background goroutine (async=true, the default)
+// or inline, recording metrics either way. Passthrough mode only; the
+// circuit breaker (if enabled) gates the call and the DLQ (if enabled)
+// receives the items on failure — items is used only for that enqueue.
 func (p *Propagator) dispatch(ctx context.Context, op string, kind BatchKind, items []string, fn func(context.Context) error) {
 	requestStart := time.Now()
 	wrapped := p.wrapCircuitDLQ(kind, items, fn)

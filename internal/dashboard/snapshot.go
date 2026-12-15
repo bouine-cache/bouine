@@ -7,12 +7,11 @@ import (
 	"github.com/bouine-cache/bouine/internal/observability"
 )
 
-// ClusterSnapshot performs one peer-metrics fan-out (the same
-// aggregator path as the dashboard pages) and returns both the merged
-// summary and the per-peer results, including unreachable peers marked
-// stale. It is the data source for the default `bouine status` cluster
-// view (issue #813, #971): one round-trip across every peer's
-// /v1/peer/metrics.
+// ClusterSnapshot performs one peer-metrics fan-out (the same aggregator
+// path as the dashboard pages) and returns the merged summary and per-peer
+// results, including unreachable peers marked stale — the data source for
+// the default `bouine status` cluster view (issue #813, #971): one
+// round-trip across every peer's /v1/peer/metrics.
 func (h *Handler) ClusterSnapshot(ctx context.Context) (observability.MetricsSummary, []PeerResult) {
 	return h.agg.Collect(ctx)
 }
@@ -24,10 +23,10 @@ func (h *Handler) ClusterMetricsSnapshot(ctx context.Context) []PeerResult {
 	return peers
 }
 
-// LocalInsightSnapshot evaluates the insight rules against
-// node-local data only (rings plus last-known peer health), with no
-// peer fan-out, so a node's status never depends on peer
-// reachability. Used by GET /v1/status in node-local mode (node=1).
+// LocalInsightSnapshot evaluates the insight rules against node-local data
+// only (rings plus last-known peer health), no peer fan-out, so a node's
+// status never depends on peer reachability. Used by GET /v1/status in
+// node-local mode (node=1).
 func (h *Handler) LocalInsightSnapshot(ctx context.Context) []insights.Insight {
 	ins, _ := h.evaluateInsights(ctx, h.cfg.Rings.Summary(), h.localPeerResults())
 	return ins
@@ -41,10 +40,9 @@ func (h *Handler) ClusterInsights(ctx context.Context, merged observability.Metr
 	return ins
 }
 
-// evaluateInsights collects insight inputs and runs the engine,
-// tracking the previous store snapshot between calls so
-// delta-based rules (e.g. eviction rate) see the same state
-// progression the dashboard page does.
+// evaluateInsights collects insight inputs and runs the engine, tracking
+// the previous store snapshot between calls so delta-based rules (e.g.
+// eviction rate) see the same state progression the dashboard page does.
 func (h *Handler) evaluateInsights(ctx context.Context, merged observability.MetricsSummary, peers []PeerResult) ([]insights.Insight, insights.InsightData) {
 	data := h.collectInsightData(merged, peers)
 	h.prevStoreStatsMu.Lock()

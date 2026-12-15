@@ -18,27 +18,26 @@ import (
 	"github.com/bouine-cache/bouine/pkg/api"
 )
 
-// defaultHandoffQueueDepth is the memberlist per-peer message buffer
-// depth. memberlist@v0.6.0's upstream default is 1024 (config.go:335);
-// bouine uses 4096 to absorb production bursts of cache invalidations
-// (issue #201).
+// defaultHandoffQueueDepth is the memberlist per-peer message buffer depth.
+// memberlist@v0.6.0's default is 1024 (config.go:335); bouine uses 4096 to
+// absorb production bursts of cache invalidations (issue #201).
 const defaultHandoffQueueDepth = 4096
 
-// MaxHandoffQueueDepth is the upper bound for HandoffQueueDepth. Each
-// slot costs a pointer + message header in memberlist's per-peer linked
-// list; 1<<20 × 50 peers ≈ 50 M entries worst case. config.maxHandoffQueueDepth
+// MaxHandoffQueueDepth is the upper bound for HandoffQueueDepth. Each slot
+// costs a pointer + message header in memberlist's per-peer list;
+// 1<<20 × 50 peers ≈ 50 M entries worst case. config.maxHandoffQueueDepth
 // mirrors this value for YAML validation.
 const MaxHandoffQueueDepth = 1 << 20 // 1,048,576
 
 // DefaultPushPullInterval is the memberlist push/pull sync interval used
-// when the config leaves it unset. It replaces memberlist's 30s default
-// so invalidations propagate promptly. Also surfaced on the dashboard.
+// when the config leaves it unset (replaces memberlist's 30s default so
+// invalidations propagate promptly). Also surfaced on the dashboard.
 const DefaultPushPullInterval = 5 * time.Second
 
 // DefaultReconcileInterval is how often the background reconcile pass
-// self-heals the ring from memberlist's live member view. It backs up
-// the NotifyJoin/NotifyLeave event delegates and the push/pull prune,
-// which can both miss a peer that restarted without a delivered event.
+// self-heals the ring from memberlist's live member view — it backs up the
+// NotifyJoin/NotifyLeave delegates and the push/pull prune, which can both
+// miss a peer that restarted without a delivered event.
 const DefaultReconcileInterval = 30 * time.Second
 
 // Config controls the cluster membership layer.
@@ -58,10 +57,9 @@ type Config struct {
 	// AdvertiseAddr is the address announced to peers (optional;
 	// useful behind NAT or in K8s where the pod IP differs).
 	AdvertiseAddr string
-	// Mode determines how cache keys are distributed across the cluster.
-	// ClusterModeStrong uses a consistent hash ring with peer fetch on
-	// miss. ClusterModeEventual caches locally with no peer fetch;
-	// invalidation by gossip. Defaults to ClusterModeStrong for
+	// Mode determines how cache keys are distributed: strong uses a
+	// consistent hash ring with peer fetch on miss; eventual caches locally
+	// with no peer fetch, invalidation by gossip. Defaults to strong for
 	// backward compatibility.
 	Mode config.ClusterMode
 	// Join is the list of seed addresses for bootstrapping.
@@ -69,33 +67,28 @@ type Config struct {
 	// VirtualNodes is the number of virtual nodes per real node on
 	// the consistent hash ring. Default 256.
 	VirtualNodes int
-	// PushPullInterval is the interval between memberlist push/pull sync
-	// rounds. Lower values accelerate gossip convergence at the cost of
-	// higher network traffic. Default 5s; production deployments may use
-	// higher values. Set to 0 to use memberlist's default (30s).
+	// PushPullInterval is the interval between push/pull sync rounds; lower
+	// accelerates convergence at the cost of network traffic. Default 5s;
+	// zero uses memberlist's default (30s).
 	PushPullInterval time.Duration
-	// GossipApplyTimeout bounds how long a received gossip event may
-	// spend applying to the local store before being abandoned. The
-	// bound protects memberlist's dispatch goroutine from stalling on a
-	// slow store and causing false failure detection. Default 100ms.
+	// GossipApplyTimeout bounds how long a received gossip event may spend
+	// applying to the local store — it protects memberlist's dispatch
+	// goroutine from stalling on a slow store and causing false failure
+	// detection. Default 100ms.
 	GossipApplyTimeout time.Duration
-	// HandoffQueueDepth sets memberlist's per-peer message handoff
-	// queue depth. When the receiving node's handler is busy, messages
-	// are buffered up to this depth before being dropped. The default
-	// (0 = use defaultHandoffQueueDepth = 4096) is 4× the memberlist
-	// upstream default of 1024 to absorb production bursts of cache
-	// invalidations. See issue #201.
+	// HandoffQueueDepth sets memberlist's per-peer handoff queue depth: when
+	// the receiving handler is busy, messages buffer up to this depth before
+	// being dropped. Zero applies defaultHandoffQueueDepth (4096, 4× the
+	// upstream 1024, issue #201).
 	HandoffQueueDepth int
-	// ReconcileInterval is how often the background reconcile pass
-	// prunes dead ring entries and refreshes stale peer addresses from
-	// memberlist metadata. Default 30s. Negative disables the loop
-	// (the push/pull merge prune still runs).
+	// ReconcileInterval is how often the background reconcile pass prunes
+	// dead ring entries and refreshes stale peer addresses. Default 30s;
+	// negative disables the loop (the push/pull merge prune still runs).
 	ReconcileInterval time.Duration
 }
 
-// Invalidator holds callbacks for applying purge, ban, and refresh
-// events received via gossip. Set via SetInvalidator after cluster
-// creation.
+// Invalidator holds callbacks for applying purge, ban, and refresh events
+// received via gossip; set via SetInvalidator after cluster creation.
 type Invalidator struct {
 	PurgeFn   func(ctx context.Context, evt api.PurgeEvent) error
 	BanFn     func(ctx context.Context, evt api.BanEvent) error
@@ -117,66 +110,59 @@ type Member struct {
 // Stable.
 type Cluster struct {
 	local api.PeerInfo
-	// inv is stored atomically: memberlist's packet-handler goroutine
-	// (started inside memberlist.Create, before SetInvalidator can be
-	// called) reads the callbacks on every gossip frame — the same
-	// reason the slogAdapter and metrics fields hold atomics. A plain
-	// field raced with SetInvalidator under -race in the integration
-	// suite.
+	// inv is stored atomically: memberlist's packet-handler goroutine (started
+	// inside memberlist.Create, before SetInvalidator can be called) reads
+	// the callbacks on every gossip frame — a plain field raced with
+	// SetInvalidator under -race in the integration suite (same reason the
+	// slogAdapter and metrics fields hold atomics).
 	inv atomic.Pointer[Invalidator]
-	// ml is stored atomically for the same reason as inv: memberlist's
-	// stream listener answers a peer's push/pull through the delegate
-	// (MergeRemoteState reads the handle), and the listener is up
-	// before memberlist.Create returns to New and the handle can be
-	// stored. The handle is nil until then, and MergeRemoteState skips
-	// an exchange that arrives in that window.
+	// ml is stored atomically for the same reason as inv: memberlist's stream
+	// listener answers a peer's push/pull through the delegate before
+	// memberlist.Create returns and the handle can be stored. Nil until
+	// then; MergeRemoteState skips an exchange arriving in that window.
 	ml     atomic.Pointer[memberlist.Memberlist]
 	logger observability.Logger
 	ring   *ring
 	peers  map[string]*Member // keyed by NodeName
-	// metrics is stored atomically: memberlist goroutines (gossip
-	// dispatch, reconcile loop) read it and memberlist.Create starts
-	// them before SetMetrics can be called — the same reason the
-	// slogAdapter in this package holds an atomic.Pointer.
+	// metrics is stored atomically: memberlist goroutines (gossip dispatch,
+	// reconcile loop) read it and memberlist.Create starts them before
+	// SetMetrics can be called — same reason the slogAdapter holds an
+	// atomic.Pointer.
 	metrics atomic.Pointer[Metrics]
 	adapter *slogAdapter
-	// done is closed by Leave to stop the reconcile loop;
-	// closeOnce makes repeated Leave calls safe. The reconcile
-	// liveness fields are grouped at the tail so the small values
-	// pack after the mutexes instead of padding before pointers.
+	// done is closed by Leave to stop the reconcile loop; closeOnce makes
+	// repeated Leave calls safe. Liveness fields grouped at the tail so
+	// small values pack after the mutexes instead of padding before pointers.
 	done chan struct{}
-	// seqs dedups received invalidation events by (Issuer, Seq) per
-	// ADR-0044: strong mode double-delivers (HTTP + gossip) and both
-	// paths share this tracker so each event applies exactly once.
+	// seqs dedups received invalidation events by (Issuer, Seq) per ADR-0044:
+	// strong mode double-delivers (HTTP + gossip) and both paths share this
+	// tracker so each event applies exactly once.
 	seqs *seqTracker
 	// onPeerRetired, when set, receives peer addresses that stopped
 	// being current (peer left, or restarted at a new address). Set
 	// via SetOnPeerRetired before Join.
 	onPeerRetired atomic.Pointer[func(addr string)]
-	// onPeerUnretired, when set, receives an address the moment the
-	// ring learns it is current again (a peer added or re-added at
-	// that address). The PeerFetcher uses it to lift a previous
-	// retirement so fetches dial the address again. Set via
+	// onPeerUnretired, when set, receives an address the moment the ring
+	// learns it is current again (a peer added or re-added at that address);
+	// the PeerFetcher uses it to lift a previous retirement. Both callbacks
+	// are stored atomically: memberlist's event goroutines (started inside
+	// memberlist.Create, before the engine can call SetOnPeerRetired) invoke
+	// them from addPeer/removePeer — plain fields raced with
+	// SetOnPeerRetired under -race in the integration suite. Set via
 	// SetOnPeerRetired before Join.
-	// Both callbacks are stored atomically: memberlist's event
-	// goroutines (started inside memberlist.Create, before the engine
-	// can call SetOnPeerRetired) invoke them from addPeer/removePeer —
-	// the same reason inv and metrics hold atomics. Plain fields raced
-	// with SetOnPeerRetired under -race in the integration suite
-	// (addPeer read the zero value while the engine wrote it).
 	onPeerUnretired atomic.Pointer[func(addr string)]
-	// onPeerJoined, when set, receives the full PeerInfo of a newly
-	// joined peer after addPeer (issue #951 decision 13: the rejoin
-	// catch-up pushes the current (gen, resolvedHash) to the joiner).
-	// Stored atomically for the same reason as onPeerUnretired.
+	// onPeerJoined, when set, receives the PeerInfo of a newly joined peer
+	// after addPeer (issue #951 decision 13: the rejoin catch-up pushes the
+	// current (gen, resolvedHash) to the joiner). Stored atomically for the
+	// same reason as onPeerUnretired.
 	onPeerJoined atomic.Pointer[func(api.PeerInfo)]
 	// gossipQueue holds pending broadcast messages to be delivered via
 	// memberlist's compound-message gossip protocol.
 	gossipQueue []gossipBroadcast
 	// applyCh hands surrogate-refresh gossip events from memberlist's
-	// packet-handler goroutine to the applyLoop worker, so a full-store
-	// tag resolution never runs on the gossip receive path. Bounded;
-	// overflow drops (see New).
+	// packet-handler goroutine to the applyLoop worker, so a full-store tag
+	// resolution never runs on the gossip receive path. Bounded; overflow
+	// drops (see New).
 	applyCh chan api.RefreshSurrogateEvent
 	applyWg *sync.WaitGroup
 	cfg     Config
@@ -189,8 +175,7 @@ type Cluster struct {
 }
 
 // gossipSurrogateApplyQueue bounds the pending surrogate-refresh gossip
-// applies. Each pending event costs one small struct; 64 slots absorb
-// a refresh storm while bounding memory.
+// applies; 64 slots absorb a refresh storm while bounding memory.
 const gossipSurrogateApplyQueue = 64
 
 // New creates a Cluster and starts the gossip listener. Call Join
@@ -232,19 +217,18 @@ func New(cfg Config) (*Cluster, error) {
 	mlCfg := memberlist.DefaultLANConfig()
 	mlCfg.Name = cfg.NodeName
 	mlCfg.HandoffQueueDepth = cfg.HandoffQueueDepth
-	// Bridge memberlist's stdlib log output into slog so gossip diagnostics are structured.
-	// The adapter holds an atomic.Pointer[Metrics] so SetMetrics can be called
-	// concurrently with memberlist's logging goroutine (which starts inside
-	// memberlist.Create, before the caller can call SetMetrics).
+	// Bridge memberlist's stdlib log output into slog. The adapter holds an
+	// atomic.Pointer[Metrics] so SetMetrics can be called concurrently with
+	// memberlist's logging goroutine (started inside memberlist.Create,
+	// before the caller can call SetMetrics).
 	adapter := newSlogAdapter(c.logger)
 	mlCfg.LogOutput = adapter
 	c.adapter = adapter
 	mlCfg.Delegate = c
 	mlCfg.Events = c
-	// Use the configured PushPullInterval if set (integration tests use
-	// 2 s for fast convergence). If zero, fall back to a faster default
-	// of 5 s instead of memberlist's 30 s so invalidations propagate
-	// promptly in production deployments as well.
+	// Use the configured PushPullInterval if set (integration tests use 2 s
+	// for fast convergence); zero falls back to 5 s instead of memberlist's
+	// 30 s so invalidations propagate promptly.
 	if cfg.PushPullInterval > 0 {
 		mlCfg.PushPullInterval = cfg.PushPullInterval
 	} else {
@@ -279,9 +263,9 @@ func New(cfg Config) (*Cluster, error) {
 		// default advertise address (interface IP : 7946) for every node;
 		// two clusters whose nodes share names but bind different ports
 		// then reconcile each other's membership over that address
-		// (observed in the integration suite: the strong and eventual
-		// stacks merged into one memberlist cluster and a booting node
-		// received a foreign stack's purge frame mid-build).
+		// (observed in the integration suite: two stacks merged into one
+		// memberlist cluster and a booting node received a foreign purge
+		// frame mid-build).
 		mlCfg.AdvertiseAddr, mlCfg.AdvertisePort = mlCfg.BindAddr, mlCfg.BindPort
 	}
 
@@ -295,8 +279,8 @@ func New(cfg Config) (*Cluster, error) {
 	return c, nil
 }
 
-// startReconcileLoop starts the background reconcile loop unless
-// interval is negative (disabled). Zero applies the default interval.
+// startReconcileLoop starts the background reconcile loop unless interval
+// is negative (disabled); zero applies the default interval.
 func (c *Cluster) startReconcileLoop(interval time.Duration) {
 	if interval < 0 {
 		return
@@ -333,11 +317,10 @@ func (c *Cluster) Members() []api.PeerInfo {
 	return out
 }
 
-// Owner returns the PeerInfo of the node that owns the given cache
-// key according to the consistent-hash ring. Returns the local node
-// info if the cluster has only one member. Returns a zero PeerInfo
-// when the ring is empty (all peers removed); the caller must treat
-// this as "unknown owner" and fall back to origin.
+// Owner returns the PeerInfo of the ring owner of key; the local node when
+// the cluster has one member. A zero PeerInfo when the ring is empty (all
+// peers removed) — the caller must treat that as "unknown owner" and fall
+// back to origin.
 func (c *Cluster) Owner(key api.Key) api.PeerInfo {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
@@ -383,12 +366,11 @@ func (c *Cluster) Leave(ctx context.Context) error {
 
 // ---- memberlist.Delegate interface ----
 
-// NodeMeta serialises PeerInfo as the node's user metadata.
-// Oversized payloads are dropped whole: a truncated frame fails
-// decoding on every receiver, and a decode failure means the peer
-// cannot be added to the ring at all, so sending nothing is no worse
-// than sending garbage. The drop is logged so the misconfiguration is
-// visible at the node that causes it.
+// NodeMeta serialises PeerInfo as the node's user metadata. Oversized
+// payloads are dropped whole: a truncated frame fails decoding on every
+// receiver and a decode failure means the peer cannot be added to the ring
+// at all, so sending nothing is no worse than sending garbage. The drop is
+// logged so the misconfiguration is visible at the node that causes it.
 func (c *Cluster) NodeMeta(limit int) []byte {
 	b, err := EncodePeerInfoMeta(c.local)
 	if err != nil {
@@ -406,8 +388,8 @@ func (c *Cluster) NodeMeta(limit int) []byte {
 }
 
 // NotifyMsg handles incoming gossip user messages (purge/ban events),
-// dispatched by the msgType byte. Malformed or unrecognised payloads
-// are logged and skipped.
+// dispatched by the msgType byte; malformed or unrecognised payloads are
+// logged and skipped.
 func (c *Cluster) NotifyMsg(msg []byte) {
 	if IsBinaryFrame(msg) {
 		c.handleBinaryGossip(msg)
@@ -416,18 +398,18 @@ func (c *Cluster) NotifyMsg(msg []byte) {
 	c.logger.Debug("cluster: unrecognized gossip message", "len", len(msg))
 }
 
-// SeenFromPeer reports whether an invalidation event from issuer with
-// the given Seq has already been applied, and records it otherwise.
-// The HTTP peer endpoints use it to dedup the gossip fallback copy of
-// each event (ADR-0044). It returns false for events that carry no
-// issuer, so legacy senders are never dropped.
+// SeenFromPeer reports whether an invalidation event from issuer with the
+// given Seq has already been applied, and records it otherwise. The HTTP
+// peer endpoints use it to dedup the gossip fallback copy of each event
+// (ADR-0044). False for events without an issuer, so legacy senders are
+// never dropped.
 func (c *Cluster) SeenFromPeer(issuer string, seq uint64) bool {
 	return c.seqs.seen(issuer, seq)
 }
 
-// seenFromPeer is the nil-safe internal form used by the gossip
-// receive path. Clusters constructed outside New (tests) have a nil
-// seqs tracker; they never dedup.
+// seenFromPeer is the nil-safe internal form used by the gossip receive
+// path; clusters constructed outside New (tests) have a nil tracker and
+// never dedup.
 func (c *Cluster) seenFromPeer(issuer string, seq uint64) bool {
 	if c.seqs == nil {
 		return false
@@ -435,11 +417,10 @@ func (c *Cluster) seenFromPeer(issuer string, seq uint64) bool {
 	return c.seqs.seen(issuer, seq)
 }
 
-// peekFromPeer reports whether (issuer, seq) was already recorded
-// without recording it. Used by the surrogate-refresh gossip path,
-// which may drop an event on a full apply queue: recording on receive
-// would dedup that drop forever, silencing the eventual-mode
-// redelivery.
+// peekFromPeer reports whether (issuer, seq) was already recorded without
+// recording it. Used by the surrogate-refresh gossip path, which may drop
+// an event on a full apply queue: recording on receive would dedup that
+// drop forever, silencing the eventual-mode redelivery.
 func (c *Cluster) peekFromPeer(issuer string, seq uint64) bool {
 	if c.seqs == nil {
 		return false
@@ -494,9 +475,8 @@ func (c *Cluster) handleGossipPurge(msg []byte) {
 	)
 }
 
-// handleGossipPurgeBatch applies a batched purge gossip frame,
-// deduping events already delivered via the HTTP fan-out path
-// (ADR-0044).
+// handleGossipPurgeBatch applies a batched purge gossip frame, deduping
+// events already delivered via the HTTP fan-out path (ADR-0044).
 func (c *Cluster) handleGossipPurgeBatch(msg []byte) {
 	inv := c.inv.Load()
 	if inv == nil || inv.PurgeFn == nil {
@@ -582,9 +562,9 @@ func (c *Cluster) handleGossipRefresh(msg []byte) {
 	)
 }
 
-// handleGossipRefreshSurrogate applies a single surrogate-key refresh
-// gossip frame. Same dedup and timeout contract as handleGossipRefresh;
-// the receiver resolves the tag against its own store.
+// handleGossipRefreshSurrogate applies a single surrogate-key refresh gossip
+// frame — same dedup and timeout contract as handleGossipRefresh; the
+// receiver resolves the tag against its own store.
 func (c *Cluster) handleGossipRefreshSurrogate(msg []byte) {
 	if c.inv.Load() == nil || c.inv.Load().RefreshSurrogateFn == nil {
 		return
@@ -600,18 +580,17 @@ func (c *Cluster) handleGossipRefreshSurrogate(msg []byte) {
 		return
 	}
 	// Peek only: the seq is recorded in the apply loop once the event is
-	// actually taken off the queue. Recording here would dedup a dropped
-	// (queue-full) event forever, so an eventual-mode redelivery on the
+	// actually taken off the queue — recording here would dedup a dropped
+	// (queue-full) event forever, and an eventual-mode redelivery on the
 	// next push/pull would be silently swallowed.
 	if c.peekFromPeer(evt.Issuer, evt.Seq) {
 		return
 	}
-	// Hand the event to the apply worker: resolving the tag scans the
-	// whole store and must not run on memberlist's packet-handler
-	// goroutine, or one refresh stalls all gossip reception. Overflow
-	// drops the event without recording its seq — strong mode also
-	// delivers over HTTP, and eventual mode re-delivers on the next
-	// push/pull.
+	// Hand the event to the apply worker: resolving the tag scans the whole
+	// store and must not run on memberlist's packet-handler goroutine (one
+	// refresh would stall all gossip reception). Overflow drops without
+	// recording the seq — strong mode also delivers over HTTP, and eventual
+	// mode re-delivers on the next push/pull.
 	select {
 	case c.applyCh <- evt:
 	default:
@@ -621,24 +600,21 @@ func (c *Cluster) handleGossipRefreshSurrogate(msg []byte) {
 }
 
 // startApplyLoop runs gossip-driven surrogate-refresh applies off
-// memberlist's packet-handler goroutine: resolving a tag scans the
-// whole store and must never block gossip reception (a scan in the
-// packet handler would stall all gossip for the node). The queue is
-// bounded; overflow drops the event — the issuer's HTTP fan-out in
-// strong mode is the primary delivery, gossip is redundant there, and
-// in eventual mode the next push/pull re-delivers.
+// memberlist's packet-handler goroutine: resolving a tag scans the whole
+// store and must never block gossip reception. The queue is bounded;
+// overflow drops the event — the issuer's HTTP fan-out in strong mode is
+// the primary delivery, and eventual mode re-delivers on the next push/pull.
 func (c *Cluster) startApplyLoop() {
 	c.applyWg.Add(1)
 	go c.applyLoop(c.applyCh, c.applyWg)
 }
 
-// applyLoop drains surrogate-refresh gossip events off the packet
-// handler and applies them with the GossipApplyTimeout budget. The seq
-// is recorded here, when the event is actually taken off the queue, so
-// a queue-full drop in the packet handler leaves the seq unseen and a
-// redelivery can still be applied. Exits when the cluster is done;
-// pending events are abandoned (their IDs were never recorded, so a
-// redelivery after restart is applied again, which is safe: a refresh
+// applyLoop drains surrogate-refresh gossip events off the packet handler
+// and applies them with the GossipApplyTimeout budget. The seq is recorded
+// here, when the event is actually taken off the queue, so a queue-full
+// drop leaves the seq unseen and a redelivery can still be applied. Exits
+// when the cluster is done; pending events are abandoned (their IDs were
+// never recorded, so a redelivery after restart applies again — a refresh
 // is idempotent).
 func (c *Cluster) applyLoop(ch chan api.RefreshSurrogateEvent, wg *sync.WaitGroup) {
 	defer wg.Done()
@@ -670,8 +646,8 @@ func (c *Cluster) applyLoop(ch chan api.RefreshSurrogateEvent, wg *sync.WaitGrou
 	}
 }
 
-// handleGossipRefreshBatch applies a batched refresh gossip frame,
-// deduping events already delivered via the HTTP fan-out path.
+// handleGossipRefreshBatch applies a batched refresh gossip frame, deduping
+// events already delivered via the HTTP fan-out path.
 func (c *Cluster) handleGossipRefreshBatch(msg []byte) {
 	inv := c.inv.Load()
 	if inv == nil || inv.RefreshFn == nil {
@@ -702,22 +678,19 @@ func (c *Cluster) handleGossipRefreshBatch(msg []byte) {
 	}
 }
 
-// QueueBroadcast enqueues a message for gossip delivery. The message is
-// sent to all peers by memberlist's compound-message protocol alongside
-// normal heartbeat traffic, providing a reliable secondary delivery path
-// for purge/ban events even if a peer's admin HTTP port is temporarily
-// unreachable.
+// QueueBroadcast enqueues a message for gossip delivery: sent to all peers
+// by memberlist's compound-message protocol alongside heartbeat traffic —
+// a reliable secondary delivery path even when a peer's admin HTTP port is
+// temporarily unreachable.
 func (c *Cluster) QueueBroadcast(msg []byte) {
 	c.gossipMu.Lock()
 	c.gossipQueue = append(c.gossipQueue, gossipBroadcast{data: msg})
 	c.gossipMu.Unlock()
-	// In strong mode, HTTP fan-out is the primary invalidation delivery
-	// path. The direct SendBestEffort is redundant — memberlist's gossip
-	// protocol will propagate the message as a fallback. Skipping it
-	// halves invalidation network traffic in strong mode.
-	//
-	// In eventual mode, there is no HTTP fan-out, so the direct
-	// SendBestEffort remains the primary delivery path.
+	// In strong mode HTTP fan-out is the primary delivery path, so the direct
+	// SendBestEffort is redundant (memberlist's gossip protocol propagates
+	// the message as a fallback) — skipping it halves invalidation network
+	// traffic. In eventual mode there is no HTTP fan-out and the direct
+	// SendBestEffort remains the primary path.
 	if ml := c.ml.Load(); ml != nil && c.cfg.Mode != config.ClusterModeStrong {
 		for _, n := range ml.Members() {
 			_ = ml.SendBestEffort(n, msg)
@@ -725,27 +698,23 @@ func (c *Cluster) QueueBroadcast(msg []byte) {
 	}
 }
 
-// gossipMaxFrame is the largest frame data the memberlist delegate drain
-// can ever deliver in one gossip round. memberlist calls GetBroadcasts
-// with the limit UDPBufferSize (DefaultLANConfig: 1400) minus the
-// compound-header (2) and label (0) overheads, and charges each frame
-// a per-entry overhead of compoundOverhead+userMsgOverhead (3):
-// 1400-2-0-3 = 1395. Frames larger than this can never fit any round
-// and are dropped at drain time rather than re-queued forever
-// (issue #754). Update alongside the pinned memberlist version and
-// the DefaultLANConfig in New.
+// gossipMaxFrame is the largest frame data the memberlist delegate drain can
+// ever deliver in one gossip round: memberlist calls GetBroadcasts with
+// UDPBufferSize (1400, DefaultLANConfig) minus compound-header (2) and label
+// (0) overheads, charging each frame compoundOverhead+userMsgOverhead (3):
+// 1400-2-0-3 = 1395. Larger frames can never fit any round and are dropped
+// at drain time rather than re-queued forever (issue #754). Update alongside
+// the pinned memberlist version and the DefaultLANConfig in New.
 const gossipMaxFrame = 1395
 
-// GetBroadcasts returns pending broadcast messages up to the byte limit.
-// memberlist calls this on every gossip round; we drain the queue.
-// A frame that can never fit even a full gossip round is dropped with a
-// metric instead of being re-queued forever: memberlist has no escape
-// hatch for oversized delegate frames, so re-queuing would wedge the
-// queue (issue #754). The batcher splits batch frames at enqueue time
-// (EncodePurgeBatchGossipBudgeted), so this valve only fires on
-// regressions or pathological single events. Frames that fit a full
-// round but not the remaining budget of this round (memberlist's own
-// traffic may already fill it) are re-queued as before.
+// GetBroadcasts returns pending broadcast messages up to the byte limit;
+// memberlist calls this every gossip round. A frame that can never fit even
+// a full round is dropped with a metric instead of re-queued forever —
+// memberlist has no escape hatch for oversized delegate frames, so
+// re-queuing would wedge the queue (issue #754). The batcher splits batch
+// frames at enqueue time (EncodePurgeBatchGossipBudgeted), so this valve
+// only fires on regressions or pathological single events. Frames that fit
+// a full round but not this round's remaining budget are re-queued.
 func (c *Cluster) GetBroadcasts(overhead, limit int) [][]byte {
 	c.gossipMu.Lock()
 	defer c.gossipMu.Unlock()
@@ -757,8 +726,8 @@ func (c *Cluster) GetBroadcasts(overhead, limit int) [][]byte {
 	var remaining []gossipBroadcast
 	for _, b := range c.gossipQueue {
 		if len(b.data) > gossipMaxFrame {
-			// Cannot fit any gossip round; waiting cannot change
-			// that. Drop and count it.
+			// Cannot fit any gossip round; waiting cannot change that.
+			// Drop and count it.
 			c.metrics.Load().IncGossipOversizedDrop()
 			c.logger.Warn("cluster: dropping oversized gossip frame",
 				"bytes", len(b.data),
@@ -782,42 +751,40 @@ type gossipBroadcast struct {
 	data []byte
 }
 
-// LocalState serialises the ring digest for peer reconciliation.
-// Peers exchange digests on every full-state push/pull cycle; if
-// digests differ they re-reconcile their peer tables. The join flag
-// is true on the first sync after joining.
+// LocalState serialises the ring digest for peer reconciliation; peers
+// exchange digests on every push/pull cycle and re-reconcile their peer
+// tables when they differ. The join flag is true on the first sync after
+// joining.
 func (c *Cluster) LocalState(_ bool) []byte {
 	digest := c.Digest()
 	return EncodeRingDigestState(digest)
 }
 
-// MergeRemoteState reconciles a remote node's ring digest with the
-// local peer table. It does two things:
+// MergeRemoteState reconciles a remote node's ring digest with the local
+// peer table:
 //
-//   - Add path (digest mismatch only): if the remote node reports peers
-//     this node doesn't know about, re-parse their NodeMeta as PeerInfo
-//     and add them to the ring so ownership stays consistent across
-//     restarts. Matching digests imply identical peer sets, so the add
-//     loop can safely skip.
+//   - Add path (digest mismatch only): if the remote reports peers this
+//     node doesn't know about, re-parse their NodeMeta as PeerInfo and add
+//     them to the ring so ownership stays consistent across restarts
+//     (matching digests imply identical peer sets, so the add loop skips).
 //   - Prune path (always): remove peers present locally but absent from
-//     memberlist's live member set. Dead peers evicted during partition
+//     memberlist's live member set — dead peers evicted during partition
 //     recovery would otherwise stay in the ring forever, routing keys to
-//     dead nodes (issue #305). The prune must run even when digests
-//     match: when every peer holds the same stale ring (e.g. after an
-//     HPA scale-down where push/pull resurrected the dead node during
-//     the convergence window), matching digests are precisely the
-//     equilibrium that prevents cleanup (issue #648).
+//     dead nodes (issue #305). The prune must run even when digests match:
+//     when every peer holds the same stale ring (e.g. after an HPA
+//     scale-down where push/pull resurrected the dead node during the
+//     convergence window), matching digests are precisely the equilibrium
+//     that prevents cleanup (issue #648).
 func (c *Cluster) MergeRemoteState(buf []byte, join bool) {
 	if len(buf) == 0 {
 		return
 	}
 	ml := c.ml.Load()
 	if ml == nil {
-		// The handle is not stored yet (see the ml field): the peer
-		// reached this node's listener inside the window where New is
-		// still running memberlist.Create. Nothing is lost by skipping:
-		// the remote digest is only compared, never stored, the node
-		// holds no peer to prune and has not joined anyone yet.
+		// The handle is not stored yet (see the ml field): the peer reached
+		// this node's listener while New is still inside memberlist.Create.
+		// Nothing is lost by skipping: the remote digest is only compared,
+		// never stored, and the node has no peer to prune yet.
 		return
 	}
 	remote, err := DecodeRingDigestState(buf)
@@ -843,10 +810,9 @@ func (c *Cluster) MergeRemoteState(buf []byte, join bool) {
 	c.pruneStalePeers(liveMembers)
 }
 
-// pruneStalePeers removes ring entries that are absent from the given
-// memberlist live member set (issue #305, #648). Callers pass
-// c.ml.Members() so the prune reflects this node's own liveness view,
-// not a remote ring's.
+// pruneStalePeers removes ring entries absent from the given memberlist
+// live member set (issue #305, #648). Callers pass c.ml.Members() so the
+// prune reflects this node's own liveness view, not a remote ring's.
 func (c *Cluster) pruneStalePeers(liveMembers []*memberlist.Node) {
 	liveSet := make(map[string]struct{}, len(liveMembers))
 	for _, n := range liveMembers {
@@ -866,22 +832,20 @@ func (c *Cluster) pruneStalePeers(liveMembers []*memberlist.Node) {
 	}
 }
 
-// reconcileOnce self-heals the local peer set from memberlist's live
-// member view. It complements the event delegates (NotifyJoin/Leave)
-// and the push/pull merge prune, which only run when memberlist pushes
-// an event or a remote state exchange happens. Two failure modes are
+// reconcileOnce self-heals the local peer set from memberlist's live member
+// view, complementing the event delegates (NotifyJoin/Leave) and the push/pull
+// merge prune, which only run on memberlist events. Two failure modes are
 // healed here:
 //
-//   - A peer that left without a delivered NotifyLeave (e.g. a pod
-//     killed mid-partition, or a resurrected-then-dead entry from
-//     issue #648) lingers in the ring between merges, and every
-//     peer-fetch routed to it pays a full dial timeout.
-//   - A live member whose recorded PeerInfo still carries a
-//     pre-restart address (observed in production after a rolling
-//     restart: memberlist reports the node alive at its new address,
-//     but the ring entry keeps the old AdminAddr, so peer fetches dial
-//     a dead IP indefinitely). The entry is re-read from the
-//     memberlist node metadata and refreshed in place.
+//   - A peer that left without a delivered NotifyLeave (a pod killed
+//     mid-partition, or a resurrected-then-dead entry from issue #648)
+//     lingers in the ring between merges, and every peer-fetch routed to it
+//     pays a full dial timeout.
+//   - A live member whose recorded PeerInfo still carries a pre-restart
+//     address (observed after rolling restarts: memberlist reports the node
+//     alive at its new address, but the ring entry keeps the old AdminAddr,
+//     so peer fetches dial a dead IP indefinitely). The entry is re-read
+//     from the memberlist node metadata and refreshed in place.
 func (c *Cluster) reconcileOnce() {
 	liveMembers := c.ml.Load().Members()
 	c.pruneStalePeers(liveMembers)
@@ -910,10 +874,10 @@ func (c *Cluster) reconcileOnce() {
 	}
 }
 
-// reconcileLoop periodically runs reconcileOnce so stale ring state
-// heals within one interval regardless of memberlist event delivery
-// or push/pull timing. Started by New when ReconcileInterval is not
-// negative; stopped by Leave.
+// reconcileLoop periodically runs reconcileOnce so stale ring state heals
+// within one interval regardless of memberlist event delivery or push/pull
+// timing; started by New when ReconcileInterval is not negative, stopped by
+// Leave.
 func (c *Cluster) reconcileLoop(interval time.Duration) {
 	defer c.reconcileWg.Done()
 	defer c.reconcileLive.Store(false)
@@ -929,8 +893,8 @@ func (c *Cluster) reconcileLoop(interval time.Duration) {
 	}
 }
 
-// reconcileRunning reports whether the reconcile loop goroutine is
-// still registered (used by tests to verify shutdown).
+// reconcileRunning reports whether the reconcile loop goroutine is still
+// registered (tests verify shutdown).
 func (c *Cluster) reconcileRunning() bool {
 	return c.reconcileLive.Load()
 }
@@ -941,11 +905,10 @@ func (c *Cluster) reconcileRunning() bool {
 func (c *Cluster) NotifyJoin(n *memberlist.Node) {
 	info, err := DecodePeerInfoMeta(n.Meta)
 	if err != nil {
-		// A meta we cannot decode carries no usable data addresses;
-		// adding a fallback peer would put it in the ring and route
-		// peer-fetches to an address that cannot serve them. Skip it —
-		// reconcile and future NotifyUpdate events retry with fresh
-		// metadata.
+		// A meta we cannot decode carries no usable data addresses; adding a
+		// fallback peer would put it in the ring and route peer-fetches to an
+		// address that cannot serve them. Skip it — reconcile and future
+		// NotifyUpdate events retry with fresh metadata.
 		c.logger.Warn("cluster: undecodable peer meta, not adding peer",
 			"node", n.Name, "error", err)
 		return
@@ -957,16 +920,16 @@ func (c *Cluster) NotifyJoin(n *memberlist.Node) {
 	}
 }
 
-// SetOnPeerJoined registers a callback invoked with the PeerInfo of
-// every newly joined peer (issue #951 decision 13: rejoin catch-up).
-// Called before Join; the callback runs on memberlist's event
-// goroutine, so it must not block.
+// SetOnPeerJoined registers a callback invoked with the PeerInfo of every
+// newly joined peer (issue #951 decision 13: rejoin catch-up). Called
+// before Join; the callback runs on memberlist's event goroutine, so it
+// must not block.
 func (c *Cluster) SetOnPeerJoined(fn func(api.PeerInfo)) { c.onPeerJoined.Store(&fn) }
 
-// NotifyLeave is called when a node leaves or fails. The local node
-// is never removed from its own ring — memberlist calls NotifyLeave
-// for self during graceful Leave(), and removing self would empty the
-// ring and cause Owner to fail open to single-node ownership (issue #305).
+// NotifyLeave is called when a node leaves or fails. The local node is
+// never removed from its own ring — memberlist calls NotifyLeave for self
+// during graceful Leave(), and removing self would empty the ring and cause
+// Owner to fail open to single-node ownership (issue #305).
 func (c *Cluster) NotifyLeave(n *memberlist.Node) {
 	if n.Name == c.cfg.NodeName {
 		c.logger.Debug("cluster: ignoring self-leave notification")
@@ -986,27 +949,25 @@ func (c *Cluster) addPeer(name string, info api.PeerInfo) {
 	old, existed := c.peers[name]
 	c.peers[name] = &Member{Info: info}
 	// Remove any existing vnodes first so the ring doesn't accumulate
-	// duplicates on resurrection cycles (issue #648). ring.add appends
-	// without checking, so a re-add without remove would grow r.nodes
-	// unboundedly across HPA scale-up/down cycles.
+	// duplicates on resurrection cycles (issue #648): ring.add appends without
+	// checking, so a re-add without remove would grow r.nodes unboundedly
+	// across HPA scale-up/down cycles.
 	c.ring.remove(name)
 	c.ring.add(name, c.cfg.VirtualNodes)
 	c.mu.Unlock()
-	// The address is current the moment the ring carries it: lift any
-	// previous retirement (a peer that comes back at the same address
-	// keeps working). This — not getPipelineClient — is the only place
-	// a retirement may be lifted: a fetch can hold a stale owner
-	// PeerInfo from before a ring change, and clearing the mark from
-	// the fetch path would resurrect a client for a dead address.
+	// The address is current the moment the ring carries it: lift any previous
+	// retirement. This — not getPipelineClient — is the only place a
+	// retirement may be lifted: a fetch can hold a stale owner PeerInfo from
+	// before a ring change, and clearing the mark from the fetch path would
+	// resurrect a client for a dead address.
 	if addr := peerAddr(info); addr != "" {
 		if cb := c.onPeerUnretired.Load(); cb != nil {
 			(*cb)(addr)
 		}
 	}
-	// A peer restarting at a new address leaves its old address dead:
-	// retire the old PipelineClient so its worker stops dialing it
-	// (fasthttp cannot stop a worker whose dial fails — see
-	// PeerFetcher.RetireAddress).
+	// A peer restarting at a new address leaves its old address dead: retire
+	// the old PipelineClient so its worker stops dialing it (fasthttp cannot
+	// stop a worker whose dial fails — see PeerFetcher.RetireAddress).
 	if existed && name != c.cfg.NodeName {
 		if oldAddr, newAddr := peerAddr(old.Info), peerAddr(info); oldAddr != "" && oldAddr != newAddr {
 			if cb := c.onPeerRetired.Load(); cb != nil {
@@ -1096,9 +1057,9 @@ func (r *ring) digest() api.RingDigest {
 	}
 }
 
-// RingSegments returns the proportional hash-space ownership for every real
-// node in the consistent-hash ring, suitable for a visual ring-band diagram.
-// Returns nil when the cluster has no members.
+// RingSegments returns the proportional hash-space ownership for every
+// real node in the ring, suitable for a visual ring-band diagram; nil when
+// the cluster has no members.
 //
 // Stable.
 func (c *Cluster) RingSegments() []api.RingSegment {
@@ -1145,11 +1106,10 @@ func (c *Cluster) Config() Config {
 	return c.cfg
 }
 
-// Mode returns the cluster consistency mode (ClusterModeStrong or
-// ClusterModeEventual).
+// Mode returns the cluster consistency mode (strong or eventual).
 func (c *Cluster) Mode() config.ClusterMode { return c.cfg.Mode }
 
-// SetMetrics registers cluster-level Prometheus counters. Must be called
+// SetMetrics registers cluster-level Prometheus counters; must be called
 // before Join. Nil receiver is a no-op. Safe to call concurrently with
 // memberlist's logging goroutine — the adapter stores the pointer atomically.
 func (c *Cluster) SetMetrics(m *Metrics) {
@@ -1160,21 +1120,18 @@ func (c *Cluster) SetMetrics(m *Metrics) {
 }
 
 // SetInvalidator registers callbacks for applying purge and ban events
-// received via gossip. Safe to call after New: memberlist's packet
-// handlers read the callbacks through the atomic pointer, so a
-// bootstrap-phase SetInvalidator cannot race a gossip frame received
-// before the call.
+// received via gossip. Safe to call after New: memberlist's packet handlers
+// read the callbacks through the atomic pointer, so a bootstrap-phase
+// SetInvalidator cannot race a gossip frame received before the call.
 func (c *Cluster) SetInvalidator(inv Invalidator) { c.inv.Store(&inv) }
 
 // SetOnPeerRetired registers the retire/unretire callbacks. retire is
-// invoked with a peer's address when that address stops being current
-// (the peer left the ring, or restarted at a different address); the
-// PeerFetcher uses it to evict and park the stale PipelineClient
-// (fasthttp's worker would otherwise re-dial the dead address
-// forever). unretire is invoked when the ring learns an address is
-// current again (a peer added or re-added at that address), so a
-// previous retirement is lifted and fetches dial it normally. Must be
-// called before Join. The callbacks must not call back into the
+// invoked with a peer's address when it stops being current (peer left the
+// ring, or restarted at a different address); the PeerFetcher uses it to
+// evict and park the stale PipelineClient (fasthttp's worker would
+// otherwise re-dial the dead address forever). unretire is invoked when the
+// ring learns an address is current again, lifting a previous retirement.
+// Must be called before Join; the callbacks must not call back into the
 // Cluster.
 func (c *Cluster) SetOnPeerRetired(retire, unretire func(addr string)) {
 	c.onPeerRetired.Store(&retire)

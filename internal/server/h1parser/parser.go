@@ -1,13 +1,8 @@
 // Package h1parser implements a zero-allocation HTTP/1.1 request parser
-// for the cache hit fast path. It parses request lines and headers from
-// a net.Conn into a stack-allocated RawRequest struct, bypassing
-// fasthttp's pooled *fasthttp.RequestCtx machinery on the hit path.
-//
-// The parser handles keep-alive in a loop: parse → try fast path →
-// serve or fall through. On fall-through (miss path), the parser
-// constructs a *fasthttp.RequestCtx from the parsed request and calls
-// the fallback fasthttp.RequestHandler directly — no byte
-// reconstruction or net/http handoff needed.
+// for the cache hit fast path: requests parse from a net.Conn into a
+// stack-allocated RawRequest, bypassing fasthttp's pooled machinery on
+// hits; on fall-through a *fasthttp.RequestCtx is built and the fallback
+// handler called directly — no byte reconstruction or net/http handoff.
 //
 // Unstable.
 package h1parser
@@ -28,37 +23,31 @@ import (
 	"github.com/valyala/fasthttp"
 )
 
-// readBufferSize is the size of the pooled read buffer. 16 KB covers
-// 99.9%+ of real-world HTTP/1.1 request headers. Requests exceeding
-// this fall through to the fallback handler.
+// readBufferSize is the pooled read buffer size; 16 KB covers 99.9%+ of
+// real-world request headers — larger requests fall through to the fallback.
 const readBufferSize = 16 * 1024
 
-// oversizeBufferSize is the bufio.Reader buffer size for the
-// oversize-header fallback (headers that exceeded readBufferSize): the
-// 16 KiB already buffered plus the remainder still on the wire must fit,
-// and the per-header caps (AGENTS.md §6) bound the head at 64 KiB.
+// oversizeBufferSize is the fallback bufio.Reader size: the 16 KiB already
+// buffered plus the wire remainder must fit, and the per-header caps
+// (AGENTS.md §6) bound the head at 64 KiB.
 const oversizeBufferSize = 64 * 1024
 
-// refreshThreshold is the minimum remaining read-deadline window below
-// which Serve re-arms the read deadline: one setsockopt per interval
-// instead of one per request.
+// refreshThreshold is the minimum remaining read-deadline window below which
+// Serve re-arms it — one setsockopt per interval, not per request.
 const refreshThreshold = 2 * time.Second
 
-// writeRefreshThreshold is the minimum remaining write-deadline window
-// below which serveHit re-arms the safety-net write deadline. Mirrors
-// the read-deadline refresh strategy: one setsockopt per threshold
-// interval instead of one per request. Each hit response is guaranteed
-// at least this much write budget, and the full safety-net window
-// (p.writeTime, 5 minutes) is far larger.
+// writeRefreshThreshold is the minimum remaining write-deadline window below
+// which serveHit re-arms the safety net (mirrors the read-refresh strategy):
+// each hit gets at least this much write budget; the full window (p.writeTime,
+// 5 minutes) is far larger.
 const writeRefreshThreshold = time.Minute
 
 // DefaultReadTimeout bounds how long reading one request's body may take
 // on the fall-through path.
 const DefaultReadTimeout = 30 * time.Second
 
-// DefaultMaxBodySize caps the body of one request, in bytes. It is
-// fasthttp's default: a declared Content-Length within the cap is
-// allocated before any body arrives, so the cap is also what one idle
+// DefaultMaxBodySize caps one request's body (fasthttp's default); a declared
+// Content-Length within it is pre-allocated, so it is also what one idle
 // connection can pin in memory.
 const DefaultMaxBodySize = 4 << 20
 
@@ -70,31 +59,19 @@ type Parser struct {
 	nowFunc       func() time.Time
 	metricsHook   func(pool, trafficClass, cacheResult, source string, status, bytesOut int, duration time.Duration)
 	smugglingHook func()
-	// connState, when set, is invoked around each request: active=true
-	// after a request head is parsed, active=false once the response is
-	// fully written and the connection goes back to idle keep-alive. The
-	// listener uses it to distinguish idle from in-flight connections
-	// during graceful shutdown (fasthttp.Server.Shutdown parity).
+	// connState is invoked around each request; the listener uses it to
+	// distinguish idle from in-flight connections during graceful shutdown
+	// (fasthttp.Server.Shutdown parity).
 	connState func(conn net.Conn, active bool)
-	// fallReaderPool caches *bufio.Readers with readBufferSize-byte
-	// buffers for the fall-through request replays. handleFallThrough
-	// allocates a fresh 16 KiB reader per fall-through request without
-	// it; at a ~43% fall-through rate under load that alone was ~50% of
-	// all allocated bytes (~25-60 MB/s per pod), driving GC cycles every
-	// few hundred ms and burning 10-40% CPU in scan/mark. Entries are
-	// Reset on checkout (re-pointed at the per-request prefixConn,
-	// stale buffered bytes discarded) and on release (reference dropped
-	// so a pooled entry never pins a connection). The Parser is shared
-	// by every connection of a listener, so the pool is process-wide
-	// and entry count tracks in-flight fall-throughs, not open conns.
-	// Pooled readers are safe to reuse: fasthttp copies header values
-	// out of the peek buffer into its own byte buckets
-	// (header.go parseHeaders: append(h.host[:0], s.value...)).
+	// fallReaderPool caches 16 KiB readers for fall-through replays — a fresh
+	// reader per fall-through was ~50% of all allocated bytes under load;
+	// reset on checkout and release (AGENTS.md §7) so entries never pin a
+	// connection; reuse is safe: fasthttp copies header values out of the
+	// peek buffer into its own buckets.
 	fallReaderPool sync.Pool
 
-	// oversizeReaderPool caches the 64 KiB readers for the
-	// oversize-header fallback (handleFallThroughRaw). Same reset
-	// contract as fallReaderPool; a separate pool so the common path
+	// oversizeReaderPool caches the 64 KiB readers for the oversize-header
+	// fallback (handleFallThroughRaw); separate pool so the common path
 	// does not pay 64 KiB per entry.
 	oversizeReaderPool sync.Pool
 
@@ -102,15 +79,14 @@ type Parser struct {
 	idleRead  time.Duration
 	writeTime time.Duration
 
-	// readTimeout bounds the body read on the fall-through path, where
-	// the fallback handler owns the connection; maxBodySize caps that
-	// body. Zero removes either bound.
+	// readTimeout bounds the fall-through body read; maxBodySize caps it.
+	// Zero removes either bound.
 	readTimeout time.Duration
 	maxBodySize int
 }
 
-// New creates a Parser. fastPath may be nil — when nil, all requests
-// fall through to the fallback handler. fallback must not be nil.
+// New creates a Parser; a nil fastPath sends every request to fallback,
+// which must not be nil.
 func New(fastPath api.FastPathHandler, fallback fasthttp.RequestHandler, opts ...Option) *Parser {
 	p := &Parser{
 		fastPath:    fastPath,
@@ -147,21 +123,19 @@ func WithWriteTimeout(d time.Duration) Option {
 	return func(p *Parser) { p.writeTime = d }
 }
 
-// WithReadTimeout sets how long reading one request's body may take.
-// Zero removes the bound.
+// WithReadTimeout sets how long reading one request's body may take;
+// zero removes the bound.
 func WithReadTimeout(d time.Duration) Option {
 	return func(p *Parser) { p.readTimeout = d }
 }
 
-// WithMaxBodySize caps the body of one request, in bytes. Zero removes
-// the cap.
+// WithMaxBodySize caps the body of one request, in bytes; zero removes the cap.
 func WithMaxBodySize(n int) Option {
 	return func(p *Parser) { p.maxBodySize = n }
 }
 
-// WithScheme sets the URL scheme ("http" or "https") used to build
-// cache keys. The listener sets this based on whether the connection
-// is TLS.
+// WithScheme sets the URL scheme ("http" or "https") used to build cache
+// keys; the listener sets it based on whether the connection is TLS.
 func WithScheme(scheme string) Option {
 	return func(p *Parser) { p.scheme = scheme }
 }
@@ -171,16 +145,14 @@ func WithMetricsHook(fn func(pool, trafficClass, cacheResult, source string, sta
 	return func(p *Parser) { p.metricsHook = fn }
 }
 
-// WithSmugglingHook sets a callback invoked when the parser detects an
-// HTTP smuggling attempt.
+// WithSmugglingHook sets a callback invoked on HTTP smuggling detection.
 func WithSmugglingHook(fn func()) Option {
 	return func(p *Parser) { p.smugglingHook = fn }
 }
 
-// WithConnStateHook sets a callback invoked with active=true after a
-// request head is parsed and active=false once its response is fully
-// written. Called on every request including fast-path hits; it must
-// not allocate (the hit path's allocs/op budget is zero).
+// WithConnStateHook sets a callback invoked around each request (active=true
+// after head parse, false once the response is written); it runs on every
+// request, including hits, and must not allocate (zero-alloc hit budget).
 func WithConnStateHook(fn func(conn net.Conn, active bool)) Option {
 	return func(p *Parser) { p.connState = fn }
 }
@@ -207,16 +179,14 @@ const (
 	serveContinue serveResult = iota
 	// serveClose means the connection must be closed and Serve returns.
 	serveClose
-	// serveContinueLeftover means the connection is ready for the next
-	// request AND the caller must adopt the returned leftover bytes as
-	// the prefix of the next parseRequest call (pipelined bytes a
+	// serveContinueLeftover: ready for the next request and the caller must
+	// adopt the leftover as the next parse prefix (pipelined bytes a
 	// fallback-served request's reader buffered past its body).
 	serveContinueLeftover
 )
 
-// refreshReadDeadline advances the read deadline when the remaining
-// window is too small to read another request — one setsockopt per
-// refreshThreshold interval instead of one per request.
+// refreshReadDeadline re-arms the read deadline when the remaining window
+// drops below refreshThreshold — one setsockopt per interval, not per request.
 func (p *Parser) refreshReadDeadline(conn net.Conn, deadline *time.Time) error {
 	if remaining := deadline.Sub(p.nowFunc()); remaining >= refreshThreshold {
 		return nil
@@ -225,10 +195,9 @@ func (p *Parser) refreshReadDeadline(conn net.Conn, deadline *time.Time) error {
 	return conn.SetReadDeadline(*deadline)
 }
 
-// rearmAfterFallThrough restores the parser's deadline ownership after
-// the fallback handler managed its own timeouts: the read deadline is
-// re-armed for the next keep-alive request (slowloris protection) and
-// the write-deadline tracker is reset so the next hit re-arms it.
+// rearmAfterFallThrough restores the parser's deadline ownership after the
+// fallback ran: read deadline re-armed (slowloris protection), write tracker
+// reset so the next hit re-arms it.
 func (p *Parser) rearmAfterFallThrough(conn net.Conn, deadline *time.Time, wd *time.Time) error {
 	*deadline = p.nowFunc().Add(p.idleRead)
 	if err := conn.SetReadDeadline(*deadline); err != nil {
@@ -238,17 +207,14 @@ func (p *Parser) rearmAfterFallThrough(conn net.Conn, deadline *time.Time, wd *t
 	return nil
 }
 
-// serveFallThroughRequest runs the fallback handler for a parsed request
-// and reports whether the connection may continue. Smuggling requests
-// are rejected with 400 (RFC 9110 §6.6.2) — an ambiguously framed body
-// cannot be safely delimited for keep-alive reuse, so the connection
-// always closes after a 400.
+// serveFallThroughRequest runs the fallback for a parsed request and reports
+// whether the connection may continue; smuggling requests get 400 (RFC 9110
+// §6.6.2) and always close — ambiguous framing is unsafe for keep-alive reuse.
 func (p *Parser) serveFallThroughRequest(conn net.Conn, req *api.RawRequest, excess []byte, deadline *time.Time, wd *time.Time) (serveResult, []byte, error) {
 	if req == nil {
-		// Oversize headers (>16 KiB): excess holds the buffered prefix.
-		// Hand the bytes to the fallback handler via a prefix conn so the
-		// request is served, not dropped. The fallback owns the
-		// connection's read state afterwards, so the connection closes.
+		// Oversize headers (>16 KiB): excess holds the buffered prefix; hand it
+		// to the fallback via a prefix conn. The fallback owns the read state
+		// afterwards, so the connection closes.
 		if len(excess) == 0 {
 			return serveClose, nil, nil
 		}
@@ -272,56 +238,39 @@ func (p *Parser) serveFallThroughRequest(conn net.Conn, req *api.RawRequest, exc
 	return serveContinueLeftover, leftover, nil
 }
 
-// Serve handles a single connection: parse HTTP/1.1 requests in a
-// keep-alive loop, dispatching hits to the fast path and misses to the
-// fallback handler. The connection stays alive across both hits
-// and misses until the client sends Connection: close, the parser
-// hits a read error, or the idle deadline expires.
+// Serve handles one connection: a keep-alive loop dispatching hits to the
+// fast path and misses to the fallback, until Connection: close, a read
+// error, or the idle deadline.
 func (p *Parser) Serve(conn net.Conn) error {
-	// Neither SetKeepAlive(true) nor SetNoDelay(true) is issued here:
-	// net.newTCPConn (Go's TCPConn constructor, run for accepted
-	// connections too) already applies setNoDelay(fd, true) to every
-	// TCPConn, and the ListenConfig accept path enables TCP keep-alive
-	// unless configured off — the explicit calls here were duplicate
-	// setsockopt syscalls on every accepted connection.
-	// TCP_QUICKACK is still per-connection and not inherited: it tells
-	// the kernel to ACK received packets immediately instead of
-	// delaying, reducing perceived latency for keep-alive clients.
-	// No-op on non-Linux.
+	// No explicit SetKeepAlive/SetNoDelay: Go's TCPConn constructor already
+	// applies TCP_NODELAY and the accept path enables TCP keep-alive — the
+	// explicit calls were duplicate setsockopt syscalls. TCP_QUICKACK is
+	// per-connection (immediate ACKs, keep-alive latency; no-op off-Linux).
 	platform.SetTCPQuickAckConn(conn)
 
 	var readBuf [readBufferSize]byte
 
-	// scratch is the per-connection request struct, reset and refilled by
-	// every parseRequest call. Allocating a fresh RawRequest per request
-	// (the struct embeds a [100]RawHeader array, ~4 KB) was the dominant
-	// allocation on the hit path — 99.3% of bytes allocated under load —
-	// driving ~63 GC cycles/s and stealing CPU from request goroutines as
-	// mark-assist. The header strings alias readBuf, which is already
-	// overwritten by the next request, so reusing the struct keeps the
-	// same lifetime semantics: nothing may retain a request beyond its
-	// iteration, which the fall-through contract already required.
+	// scratch is the per-connection request struct — a fresh RawRequest per
+	// request (~4 KB) was 99.3% of hit-path bytes, driving ~63 GC cycles/s.
+	// Header strings alias readBuf, so nothing may retain a request beyond
+	// its iteration (the fall-through contract already required that).
 	var scratch api.RawRequest
 
-	// Set the initial read deadline once. The deadline is refreshed
-	// lazily: only when the remaining time drops below the refresh
-	// threshold, avoiding a setsockopt syscall on every request.
+	// Initial read deadline; refreshed lazily only when the remaining window
+	// drops below the threshold, avoiding a setsockopt per request.
 	deadline := p.nowFunc().Add(p.idleRead)
 	if err := conn.SetReadDeadline(deadline); err != nil {
 		return err
 	}
 
-	// writeDeadline mirrors the read-deadline refresh strategy for the
-	// hit-path write safety net. The zero value means "not armed" — the
-	// first hit arms it, and it is re-armed only when the remaining
-	// window drops below writeRefreshThreshold. Fall-through paths
-	// clear and set the OS write deadline themselves, so the tracker is
-	// reset to zero after each fall-through.
+	// writeDeadline mirrors the read refresh for the hit-path write safety
+	// net; zero means "not armed". Fall-through paths own the OS write
+	// deadline, so the tracker resets to zero after each one.
 	var writeDeadline time.Time
 
-	// excess carries pipelined bytes past the previous request's header
-	// terminator into the next parseRequest call, so a hit followed by a
-	// pipelined request loops the fast path instead of falling through.
+	// excess carries pipelined bytes past the previous header terminator into
+	// the next parse, so a hit followed by a pipelined request loops the fast
+	// path instead of falling through.
 	var excess []byte
 	for {
 		if err := p.refreshReadDeadline(conn, &deadline); err != nil {
@@ -344,10 +293,9 @@ func (p *Parser) Serve(conn net.Conn) error {
 			continue
 		}
 
-		// Try the fast path. On a miss serveFastHit runs the fallback
-		// itself (fastPathMissResult) and returns its outcome, so every
-		// result from it is final for this iteration — the serveFastMiss
-		// call below is only reached when p.fastPath is nil.
+		// On a miss serveFastHit runs the fallback itself (fastPathMissResult),
+		// so its result is final; serveFastMiss below runs only when
+		// p.fastPath is nil.
 		if p.fastPath != nil {
 			res, left, err := p.serveFastHit(conn, req, excess, &deadline, &writeDeadline)
 			excess = adoptLeftover(res, left, excess)
@@ -357,16 +305,13 @@ func (p *Parser) Serve(conn net.Conn) error {
 			if res == serveClose {
 				return nil
 			}
-			// serveContinue (a hit was served) or serveContinueLeftover
-			// (a fallback ran and left pipelined bytes): `excess` holds
-			// the next request's prefix either way — the parser's excess
-			// on a hit, the fallback reader's leftover on a miss.
+			// Either way the next prefix is already held: the parser's excess on
+			// a hit, the fallback reader's leftover on a miss.
 			p.markIdle(conn)
 			continue
 		}
 
-		// Miss path (only when no fast path is wired): call the fallback
-		// handler with a fasthttp.RequestCtx.
+		// Miss path (only when no fast path is wired): run the fallback handler.
 		res, left, err := p.serveFastMiss(conn, req, excess, &deadline, &writeDeadline)
 		excess = adoptLeftover(res, left, excess)
 		if res == serveClose || err != nil {
@@ -376,12 +321,10 @@ func (p *Parser) Serve(conn net.Conn) error {
 	}
 }
 
-// adoptLeftover picks the next request's prefix after one loop iteration.
-// The caller passes the parser's current excess (valid on a fast-path hit)
-// and the fallback reader's leftover (valid after a fallback-served
-// request): a fallback result (serveContinueLeftover) means the parser's
-// excess was consumed as the request body, so the leftover replaces it;
-// anything else keeps the parser excess on a hit and clears it otherwise.
+// adoptLeftover picks the next request's prefix after one loop iteration:
+// a fallback result (serveContinueLeftover) consumed the parser excess as
+// the request body, so the leftover replaces it; hits keep the parser
+// excess, everything else clears it.
 func adoptLeftover(res serveResult, left, parserExcess []byte) []byte {
 	if res == serveContinueLeftover {
 		return left
@@ -393,8 +336,7 @@ func adoptLeftover(res serveResult, left, parserExcess []byte) []byte {
 }
 
 // serveFastMiss runs the blocking fallback for a request the fast path
-// declined, then re-arms the parser's deadline ownership for the next
-// keep-alive request. Returns serveClose when the connection ends.
+// declined, then re-arms the parser's deadlines; serveClose ends the connection.
 func (p *Parser) serveFastMiss(conn net.Conn, req *api.RawRequest, excess []byte, deadline *time.Time, wd *time.Time) (serveResult, []byte, error) {
 	close, leftover, ftErr := p.handleFallThrough(conn, req, excess)
 	if ftErr != nil {
@@ -408,24 +350,20 @@ func (p *Parser) serveFastMiss(conn net.Conn, req *api.RawRequest, excess []byte
 	if err := conn.SetReadDeadline(*deadline); err != nil {
 		return serveClose, nil, err
 	}
-	// handleFallThrough cleared the OS write deadline so the fallback
-	// handler could manage its own timeouts; reset the tracker so the
+	// handleFallThrough cleared the OS write deadline; reset the tracker so the
 	// next hit re-arms it.
 	*wd = time.Time{}
 	return serveContinueLeftover, leftover, nil
 }
 
-// serveFastHit attempts the fast path for a parsed request. A hit serves
-// the response directly (serveContinue), unless the client pipelined
-// bytes past the header block — those must be consumed by the fallback
-// handler with proper framing, so the result falls through. When the
-// fast path does not hit, the caller falls through to the miss path.
+// serveFastHit tries the fast path for a parsed request; a hit serves the
+// response directly, a miss delegates to fastPathMissResult (which runs the
+// fallback and returns its outcome).
 func (p *Parser) serveFastHit(conn net.Conn, req *api.RawRequest, excess []byte, deadline *time.Time, wd *time.Time) (serveResult, []byte, error) {
 	now := p.nowFunc()
 	resp, hit := p.fastPath.TryHit(req, now)
 	if !hit || resp == nil {
-		// Signal the caller to run the miss path by returning a distinct
-		// sentinel: fall through via serveFallThroughRequest below.
+		// Miss sentinel: the caller runs the miss path via serveFallThroughRequest.
 		return p.fastPathMissResult(conn, req, excess, deadline, wd)
 	}
 	if err := p.serveHit(conn, resp, now, wd); err != nil {
@@ -441,33 +379,23 @@ func (p *Parser) serveFastHit(conn net.Conn, req *api.RawRequest, excess []byte,
 	closeConn := resp.CloseConn
 	p.fastPath.Release(resp)
 	if closeConn {
-		// The request asked for Connection: close (RFC 9112 §9.6) and
-		// the serialized response ended with "Connection: close" — the
-		// connection must not be reused after this response.
+		// Connection: close (RFC 9112 §9.6) was echoed in the response —
+		// the connection must not be reused after it.
 		return serveClose, nil, nil
 	}
 	if len(excess) == 0 {
 		return serveContinue, nil, nil
 	}
-	// The client pipelined bytes past this request's header block. If
-	// those bytes are the start of another plain request (no body
-	// framing on this one — a CL/TE header would have set
-	// DisqualifyFastPath and we would not be here), the Serve loop
-	// re-parses them from the buffer on the next iteration and tries
-	// the fast path again — no slow-path fall-through for pipelined
-	// hits. Only fall through when the excess cannot be the start of a
-	// plain request (the previous request carried a body, which the
-	// scan flags disqualify, so any excess is at least ambiguous → let
-	// the fallback frame it). serveFastHit is only reached for
-	// qualified GET/HEAD, so a non-empty excess here is always a
-	// pipelined next request head: hand it back up via serveContinue
-	// and let the loop re-parse it.
+	// Pipelined bytes past this header block: a qualified GET/HEAD never
+	// carries body framing (CL/TE would have set DisqualifyFastPath), so the
+	// excess is always the next request head — serveContinue lets the loop
+	// re-parse it and try the fast path again.
 	return serveContinue, nil, nil
 }
 
-// fastPathMissResult runs the fallback handler for a request the fast
-// path declined (miss, conditional, range). It converts the fall-through
-// outcome into a serveResult.
+// fastPathMissResult runs the fallback for a request the fast path declined
+// (miss, conditional, range) and converts the fall-through outcome into a
+// serveResult.
 func (p *Parser) fastPathMissResult(conn net.Conn, req *api.RawRequest, excess []byte, deadline *time.Time, wd *time.Time) (serveResult, []byte, error) {
 	close, leftover, err := p.handleFallThrough(conn, req, excess)
 	if err != nil {
@@ -479,27 +407,25 @@ func (p *Parser) fastPathMissResult(conn net.Conn, req *api.RawRequest, excess [
 	if err := p.rearmAfterFallThrough(conn, deadline, wd); err != nil {
 		return serveClose, nil, err
 	}
-	// Always report serveContinueLeftover on the miss path (even with an
-	// empty leftover) so the Serve loop knows the fallback ran and adopts
-	// `left` as the next prefix, instead of reusing the hit-path excess.
+	// Always serveContinueLeftover on the miss path (even with an empty
+	// leftover) so the loop adopts `left` as the next prefix instead of
+	// reusing the hit-path excess.
 	return serveContinueLeftover, leftover, nil
 }
 
-// badRequestResponse is the pre-serialized 400 response written when
-// the parser detects an HTTP smuggling attempt (RFC 9110 §6.6.2).
+// badRequestResponse is the pre-serialized 400 written on smuggling
+// detection (RFC 9110 §6.6.2).
 var badRequestResponse = []byte("HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
 
-// writeBadRequest writes the pre-serialized 400 response and closes the
-// connection — an ambiguously framed request cannot be safely delimited
-// for keep-alive reuse.
+// writeBadRequest writes the pre-serialized 400 and closes — ambiguous
+// framing is unsafe for keep-alive reuse.
 func writeBadRequest(conn net.Conn) error {
 	_ = conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
 	_, err := conn.Write(badRequestResponse)
 	return err
 }
 
-// contentTooLargeResponse is the pre-serialized 413 written when a
-// request body exceeds the configured cap.
+// contentTooLargeResponse is the pre-serialized 413 for over-cap bodies.
 var contentTooLargeResponse = []byte("HTTP/1.1 413 Content Too Large\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
 
 // writeContentTooLarge answers an over-limit body with 413.
@@ -509,27 +435,22 @@ func writeContentTooLarge(conn net.Conn) error {
 	return err
 }
 
-// writeBodyReadError answers a failed body read: 413 for an over-limit
-// body, nothing for any other failure, such as a timed-out client.
+// writeBodyReadError answers a failed body read: 413 for an over-limit body,
+// nothing for any other failure (e.g. a timed-out client).
 func writeBodyReadError(conn net.Conn, err error) {
 	if errors.Is(err, fasthttp.ErrBodyTooLarge) {
 		_ = writeContentTooLarge(conn)
 	}
 }
 
-// parseRequest reads and parses a single HTTP/1.1 request from conn.
-// scratch is the caller's reusable RawRequest; the returned request
-// aliases it and is valid only until the next parseRequest call on the
-// same connection (the header strings alias readBuf).
-// prefix carries pipelined bytes left in readBuf by the previous request
-// (the part past its header terminator). Empty for a fresh connection or
-// after a request that consumed everything buffered.
+// parseRequest reads and parses one request from conn; the result aliases
+// scratch and readBuf (valid only until the next parseRequest on this
+// connection). prefix carries pipelined bytes left by the previous request.
 func (p *Parser) parseRequest(conn net.Conn, readBuf *[readBufferSize]byte, scratch *api.RawRequest, prefix []byte) (*api.RawRequest, bool, []byte, error) {
 	buf := readBuf[:0]
 	if len(prefix) > 0 {
-		// Pipelined bytes from the previous request are still buffered:
-		// copy them to the front (they are a suffix of readBuf, so the
-		// copy may overlap — copy handles that) and skip the first read.
+		// Pipelined bytes are a suffix of readBuf, so the copy may overlap
+		// (copy handles that); skip the first read.
 		n := copy(buf[:cap(buf)], prefix)
 		buf = buf[:n]
 	}
@@ -537,8 +458,8 @@ func (p *Parser) parseRequest(conn net.Conn, readBuf *[readBufferSize]byte, scra
 	headerEnd := -1
 	for {
 		if len(buf) > 0 {
-			// Buffered (pipelined) bytes may already contain the next
-			// request's terminator — scan before reading more.
+			// Buffered bytes may already hold the next terminator — scan
+			// before reading more.
 			if idx := findHeaderEnd(buf); idx >= 0 {
 				headerEnd = idx
 				break
@@ -559,10 +480,9 @@ func (p *Parser) parseRequest(conn net.Conn, readBuf *[readBufferSize]byte, scra
 			break
 		}
 		if len(buf) >= cap(buf) {
-			// Headers exceeded readBufferSize. Hand the buffered bytes back
-			// so the caller can wrap the connection with oversizeHeaderConn
-			// and let the fallback handler parse the full request from the
-			// buffer + live socket, instead of dropping it.
+			// Headers exceeded readBufferSize: hand the buffered bytes back so
+			// the caller wraps the conn with oversizeHeaderConn and the
+			// fallback parses the full request instead of dropping it.
 			return nil, true, buf, nil
 		}
 	}
@@ -574,19 +494,16 @@ func (p *Parser) parseRequest(conn net.Conn, readBuf *[readBufferSize]byte, scra
 	return req, false, excess, nil
 }
 
-// parseBuffer parses one request from a fully-read header block.
-// headerEnd is the index just past the \r\n\r\n terminator, or -1
-// when the buffer ended at EOF without
-// one. The returned request aliases scratch and buf and is valid only
-// until the next parse call.
+// parseBuffer parses one request from a fully-read header block; headerEnd
+// is just past the \r\n\r\n terminator, or -1 when the buffer ended at EOF
+// without one. The result aliases scratch and buf, valid only until the next
+// parse call.
 func (p *Parser) parseBuffer(buf []byte, headerEnd int, scratch *api.RawRequest) (*api.RawRequest, bool, []byte, error) {
 	req := scratch
-	// Soft reset: assign the scalar fields instead of zeroing the
-	// whole struct — the [100]RawHeader array (~3.3 KB) is not read
-	// past NHeaders by any consumer, and the struct-literal assignment
-	// would memset it plus evict ~56 cache lines the header writes
-	// immediately refill. parseHeaders re-derives every flag field, so
-	// clearing them here is unnecessary work.
+	// Soft reset: assign scalars instead of zeroing the struct — the
+	// [100]RawHeader array (~3.3 KB) is never read past NHeaders, and a
+	// struct-literal memset would evict ~56 cache lines the header writes
+	// immediately refill; parseHeaders re-derives every flag field.
 	req.Method = ""
 	req.Path = ""
 	req.Query = ""
@@ -623,13 +540,10 @@ func (p *Parser) parseBuffer(buf []byte, headerEnd int, scratch *api.RawRequest)
 	return req, false, excess, nil
 }
 
-// headerTerm is the request-head terminator, hoisted to a package var.
-// A per-call []byte("\r\n\r\n") conversion is stack-allocated only as
-// long as the enclosing function is not inlined; when PGO raises the
-// inline budget the conversion escapes to the heap — measured as
-// +1 allocs/op on the hit path with the committed profile.
-// A shared slice keeps the terminator scan allocation-free at any
-// inline depth.
+// headerTerm is hoisted to a package var: a per-call []byte("\r\n\r\n")
+// escapes to the heap once PGO raises the inline budget (+1 allocs/op on
+// the hit path with the committed profile); a shared slice stays
+// allocation-free at any inline depth.
 var headerTerm = []byte("\r\n\r\n")
 
 // findHeaderEnd searches for the \r\n\r\n terminator in buf.
@@ -682,13 +596,11 @@ func parseRequestLine(buf []byte, req *api.RawRequest) error {
 	return nil
 }
 
-// parseHeaders parses header lines from buf, starting after the
-// request line. The single pass also derives everything downstream
-// consumers need — Host (first wins), Cache-Control raw value (last
-// wins), scan flags (conditional/precondition/TE/CL/duplicate-CL/
-// Pragma: no-cache, per api.ScanFlagForHeader), and the Connection
-// close token — so no consumer re-scans the header array on the hit
-// path (the fused scan).
+// parseHeaders parses header lines after the request line, deriving in the
+// same pass everything downstream needs — Host (first wins), Cache-Control
+// raw (last wins), scan flags (per api.ScanFlagForHeader), and the Connection
+// close token — so no consumer re-scans the header array on the hit path
+// (the fused scan).
 func parseHeaders(buf []byte, req *api.RawRequest) error {
 	pos := skipRequestLine(buf)
 
@@ -718,29 +630,21 @@ func parseHeaders(buf []byte, req *api.RawRequest) error {
 		pos = lineEnd + 2
 	}
 
-	// Connection: close detection (RFC 9110 §7.6.1 / RFC 9112 §9.6): the request
-	// asked to terminate the connection after the response. The flag is
-	// read by the fast path (Connection trailer + CloseConn) and by
-	// Serve to leave its keep-alive loop after a hit. appendHeader sets
-	// the flag when any Connection header carries a close token (the
-	// !ConnectionClose guard skips already-decided requests), so it
-	// needs no reset here; a request with no Connection header at all
-	// leaves the soft reset's false in place.
+	// Connection: close (RFC 9110 §7.6.1 / RFC 9112 §9.6): appendHeader sets
+	// the flag from any close token (!ConnectionClose guard skips decided
+	// requests), so it needs no reset here.
 	return nil
 }
 
-// ParseHeadersForTest exposes the parseHeaders header stage to other
-// packages' test suites (cross-parser parity tests in internal/cache):
-// it runs the real production header parser over a full request head,
-// not a reimplementation. Not for production use.
+// ParseHeadersForTest exposes the real production header parser to other
+// packages' test suites (cross-parser parity tests in internal/cache);
+// not for production use.
 func ParseHeadersForTest(buf []byte, req *api.RawRequest) error {
 	return parseHeaders(buf, req)
 }
 
-// connectionCloseValue reports whether a Connection header value
-// contains a "close" token (case-insensitive, comma-separated list per
-// RFC 9110 §7.6.1). Zero allocation — tokens are subslices of the
-// header value, which itself aliases the read buffer.
+// connectionCloseValue reports whether a Connection value carries a "close"
+// token (RFC 9110 §7.6.1); zero allocation — tokens alias the read buffer.
 func connectionCloseValue(val string) bool {
 	if val == "" {
 		return false
@@ -762,11 +666,9 @@ func skipRequestLine(buf []byte) int {
 	return pos + 2
 }
 
-// smugglingDetected checks for HTTP request smuggling indicators per
-// RFC 9110 §6.6.2 and AGENTS.md §6: CL+TE together, or a duplicate
-// Content-Length. Both facts were derived by the parser's fused scan
-// (FlagHasCL / FlagHasTE / FlagDuplicateCL); hand-built requests that
-// skip RecomputeScanFlags must call it first.
+// smugglingDetected checks CL+TE together or duplicate Content-Length per
+// RFC 9110 §6.6.2 and AGENTS.md §6 (both derived by the fused scan);
+// hand-built requests that skip RecomputeScanFlags must call it first.
 func smugglingDetected(req *api.RawRequest) bool {
 	f := req.ScanFlags
 	if f&api.FlagHasCL != 0 && f&api.FlagHasTE != 0 {
@@ -775,12 +677,11 @@ func smugglingDetected(req *api.RawRequest) bool {
 	return f&api.FlagDuplicateCL != 0
 }
 
-// appendHeader parses a single header line, appends it to req, and
-// folds the scan-flag/Host/Cache-Control/Connection-close derivation
-// into the same pass (W2: no consumer re-scans the header array).
-// Header-name dispatch is length-guarded before EqualFold: every
-// matched name has a distinct length, so the common non-matching
-// header pays only a length compare, not a case-insensitive compare.
+// appendHeader parses one header line and folds the scan-flag/Host/
+// Cache-Control/Connection-close derivation into the same pass (W2: no
+// consumer re-scans the array); name dispatch is length-guarded before
+// EqualFold — matched names have distinct lengths, so non-matches pay
+// only a length compare.
 func appendHeader(req *api.RawRequest, line []byte) {
 	colon := 0
 	for colon < len(line) && line[colon] != ':' {
@@ -803,11 +704,8 @@ func appendHeader(req *api.RawRequest, line []byte) {
 	}
 	req.NHeaders++
 
-	// Decide from the pre-merge flag state (first-Host-wins reads
-	// FlagHostSeen as "was a Host already recorded"), then merge this
-	// header's flags — merging first would make every Host look like
-	// a duplicate. Duplicate Content-Length is per-request state no
-	// single-header helper can derive: the second CL sets the flag,
+	// Decide from the pre-merge flag state (merging first would make every
+	// Host look like a duplicate); the second CL sets FlagDuplicateCL,
 	// matching RecomputeScanFlags' saturated count (2+ duplicates are
 	// smuggling either way).
 	flags := api.ScanFlagForHeader(key, value)
@@ -820,22 +718,17 @@ func appendHeader(req *api.RawRequest, line []byte) {
 	case flags&api.FlagHostSeen != 0 && !hostSeen:
 		req.Host = value
 	case api.EqualFold(key, header.CacheControl):
-		// Last Cache-Control wins, matching the pre-fusion scan
-		// (each occurrence overwrote ccRaw in header order).
+		// Last Cache-Control wins, matching the pre-fusion scan.
 		req.CacheControlRaw = value
 	case flags&api.FlagHasConnection != 0 && !req.ConnectionClose:
 		req.ConnectionClose = connectionCloseValue(value)
 	}
 }
 
-// serveHit writes the fast path response to the connection via
-// net.Buffers.WriteTo (single writev syscall). The write deadline is
-// armed lazily via wd: it is set only on the first hit and re-armed
-// when the remaining window drops below writeRefreshThreshold — one
-// setsockopt per threshold interval instead of one per request. Each
-// hit write is guaranteed at least min(writeTime, writeRefreshThreshold)
-// of budget. The caller is responsible for calling Release on resp
-// after this returns.
+// serveHit writes the fast path response via net.Buffers.WriteTo (single
+// writev syscall); the write deadline arms lazily — only on the first hit
+// and when the remaining window drops below writeRefreshThreshold. The
+// caller must Release resp after this returns.
 func (p *Parser) serveHit(conn net.Conn, resp *api.FastPathResponse, now time.Time, wd *time.Time) error {
 	if wd.IsZero() || wd.Sub(now) < writeRefreshThreshold {
 		*wd = now.Add(p.writeTime)
@@ -847,53 +740,37 @@ func (p *Parser) serveHit(conn net.Conn, resp *api.FastPathResponse, now time.Ti
 	return err
 }
 
-// eofReader is the placeholder io.Reader pooled *bufio.Readers are Reset
-// to on release: it never yields data, so a reader left pointing at it
-// can never read stale bytes if used before its next checkout, and the
-// Reset drops the previous prefixConn (and its net.Conn) reference.
+// eofReader is what pooled readers are Reset to on release: it never yields
+// data (a reader can never serve stale bytes before its next checkout) and
+// the Reset drops the previous prefixConn (and its net.Conn) reference.
 type eofReader struct{}
 
 func (eofReader) Read([]byte) (int, error) { return 0, io.EOF }
 
-// acquireReader checks out a pooled *bufio.Reader and re-points it at rd.
-// Reset discards any buffered bytes left over from the previous checkout —
-// pipelined bytes buffered past a previous request's body must never leak
-// into the next request's parse — and keeps the existing buffer, so the
-// 16 KiB/64 KiB allocation happens only when the pool is cold.
+// acquireReader checks out a pooled reader re-pointed at rd; Reset discards
+// leftover buffered bytes (pipelined bytes must never leak into the next
+// parse) and keeps the buffer, so allocation happens only when the pool is cold.
 func acquireReader(pool *sync.Pool, rd io.Reader) *bufio.Reader {
 	br := pool.Get().(*bufio.Reader)
 	br.Reset(rd)
 	return br
 }
 
-// releaseReader returns br to pool after a full reset: buffered bytes are
-// discarded and the underlying reader reference is dropped so a pooled
-// entry never pins a prefixConn (and through it a net.Conn) past its
-// request's lifetime (AGENTS.md §7: always reset on put).
+// releaseReader returns br fully reset — buffered bytes discarded and the
+// reader reference dropped so no pooled entry pins a prefixConn (and through
+// it a net.Conn) past its request's lifetime (AGENTS.md §7: always reset on put).
 func releaseReader(pool *sync.Pool, br *bufio.Reader) {
 	br.Reset(eofReader{})
 	pool.Put(br)
 }
 
-// handleFallThrough serves a miss-path request via the fallback
-// fasthttp.RequestHandler. Instead of copying pre-buffered bytes into the
-// ctx and truncating bodies that span multiple TCP reads, it replays the
-// buffered request bytes through a prefixConn so fasthttp's own parser
-// re-reads the request with full body framing (Content-Length, chunked,
-// trailers, Expect: 100-continue) from the live socket. The head rebuild
-// and the pooled *bufio.Reader are the only per-request allocations —
-// the hit path is untouched.
-//
-// Returns (close, leftover, err). When close is true the caller should
-// return from the keep-alive loop — the client requested Connection: close
-// or the response indicates the connection should be closed. leftover is
-// any still-buffered pipelined bytes the fallback's reader consumed past
-// the end of this request's body (only possible when the request carried
-// no body framing: a CL/TE request has its exact body length consumed by
-// fasthttp, so nothing past it can belong to this request). The caller
-// feeds leftover back as the prefix of the next parseRequest call, so
-// pipelined requests after a fallback-served request stay on the fast
-// path instead of being silently dropped by the reader reset.
+// handleFallThrough serves a miss by replaying the buffered request bytes
+// through a prefixConn, so fasthttp's parser re-reads the request with full
+// body framing (Content-Length, chunked, trailers, Expect: 100-continue)
+// from the live socket. Returns (close, leftover, err): close=true ends the
+// keep-alive loop; leftover is pipelined bytes the reader consumed past this
+// request's body (only possible without CL/TE framing) — feed it back as the
+// next parse prefix or the next pipelined request is silently dropped.
 func (p *Parser) handleFallThrough(conn net.Conn, req *api.RawRequest, excess []byte) (bool, []byte, error) {
 	if req == nil {
 		return false, nil, errors.New("h1parser: nil request on fall-through")
@@ -903,8 +780,8 @@ func (p *Parser) handleFallThrough(conn net.Conn, req *api.RawRequest, excess []
 
 	clientClose := isConnectionClose(req)
 
-	// Reset deadlines so the fallback handler manages its own timeouts.
-	// A body read, if any, arms its own read deadline below.
+	// Reset deadlines so the fallback handler manages its own timeouts; a
+	// body read arms its own below.
 	_ = conn.SetReadDeadline(time.Time{})
 	_ = conn.SetWriteDeadline(time.Time{})
 
@@ -912,40 +789,34 @@ func (p *Parser) handleFallThrough(conn net.Conn, req *api.RawRequest, excess []
 	ctx.Init2(conn, nil, false)
 
 	rc := &prefixConn{Conn: conn, prefix: head}
-	// 16 KiB matches readBufferSize: the rebuilt head plus any buffered
-	// excess can reach that size, and fasthttp errors with "small read
-	// buffer" when the bufio.Reader cannot hold the full header block.
-	// The reader is pooled — see fallReaderPool — so this is a checkout,
-	// not a per-request allocation.
+	// 16 KiB matches readBufferSize: the rebuilt head plus buffered excess
+	// can reach that size and fasthttp errors with "small read buffer"
+	// otherwise. Pooled — see fallReaderPool — so this is a checkout.
 	br := acquireReader(&p.fallReaderPool, rc)
 	if err := ctx.Request.Header.Read(br); err != nil {
-		// Malformed input beyond what the fast parser rejected — the
-		// connection state is now indeterminate; close it without
-		// surfacing a read error (Serve treats all read failures as
-		// connection termination, not listener failure).
+		// Malformed beyond what the fast parser rejected: connection state is
+		// indeterminate — close, no error to propagate.
 		releaseReader(&p.fallReaderPool, br)
 		return true, nil, nil //nolint:nilerr // close-connection outcome, not an error to propagate
 	}
 	if err := p.readFallThroughBody(conn, &ctx.Request, br); err != nil {
 		// A refused, oversized or interrupted body leaves the connection
-		// indeterminate, so close it — not an error to propagate.
+		// indeterminate — close, not an error to propagate.
 		writeBodyReadError(conn, err)
 		releaseReader(&p.fallReaderPool, br)
 		return true, nil, nil //nolint:nilerr // close-connection outcome, not an error to propagate
 	}
 
-	// Capture any pipelined bytes the fallback's reader buffered past this
-	// request's body before the reader is reset. Only a request without
-	// CL/TE framing can leave bytes: fasthttp consumed exactly the framed
-	// body, so anything buffered beyond it is the next pipelined request.
+	// Capture pipelined bytes the reader buffered past this body before the
+	// reset; only an unframed request can leave any (a CL/TE body is consumed
+	// exactly, so nothing beyond it belongs to this request).
 	leftover := make([]byte, br.Buffered())
 	_, _ = br.Read(leftover)
 	releaseReader(&p.fallReaderPool, br)
 
-	// Transfer the fast path's peer-branch hints (if any) to the fallback
-	// handler: handleCacheMiss reads them to skip duplicate owner lookups
-	// and peer RPCs, and reuses the fetched resolver instead of repeating
-	// the identical bare ask. Cheap: only set when the peer branch ran.
+	// Transfer the peer-branch hints so handleCacheMiss skips duplicate owner
+	// lookups/peer RPCs and reuses the fetched resolver; only set when the
+	// peer branch ran.
 	transferOwnerMissHint(&ctx, req)
 
 	p.fallback(&ctx)
@@ -954,25 +825,21 @@ func (p *Parser) handleFallThrough(conn net.Conn, req *api.RawRequest, excess []
 	return close, leftover, err
 }
 
-// writeFallThroughResponse writes the fallback handler's response and
-// reports whether the connection may continue (false) or must close
-// (true). Shared by both fall-through paths.
+// writeFallThroughResponse writes the fallback response and reports whether
+// the connection may continue; shared by both fall-through paths.
 func (p *Parser) writeFallThroughResponse(conn net.Conn, ctx *fasthttp.RequestCtx, clientClose bool) (bool, error) {
-	// Propagate Connection: close from the request to the response so
-	// the client knows the connection will not be reused. The fasthttp
-	// server's own serve loop does this automatically (server.go:2678),
-	// but the fall-through paths bypass that loop.
+	// Propagate Connection: close to the response: fasthttp's serve loop
+	// does this automatically (server.go:2678), but the fall-through paths
+	// bypass that loop.
 	if clientClose {
 		ctx.Response.Header.SetConnectionClose()
 	}
 
-	// Write the response to the connection. Streamed responses (body
-	// set via SetBodyStreamWriter — SSE, unbuffered passthrough) manage
-	// their own lifetime: an absolute write deadline would cut every
-	// long-lived stream at p.writeTime. Wrap the conn so each Write
-	// re-arms the deadline instead (idle semantics): a stream that keeps
-	// writing lives as long as it flows; a client that stops reading is
-	// still dropped after one idle budget, preserving the slowloris net.
+	// Streamed bodies (SSE, unbuffered passthrough) manage their own
+	// lifetime: an absolute deadline would cut every long-lived stream at
+	// p.writeTime. Wrap so each Write re-arms the deadline (idle semantics):
+	// a flowing stream lives, a stalled client still drops after one budget
+	// (slowloris net preserved).
 	writeConn := conn
 	if ctx.Response.IsBodyStream() {
 		writeConn = &idleWriteConn{Conn: conn, budget: p.writeTime}
@@ -984,18 +851,15 @@ func (p *Parser) writeFallThroughResponse(conn net.Conn, ctx *fasthttp.RequestCt
 		return false, err
 	}
 
-	// If the handler itself set Connection: close (e.g. via
-	// ctx.SetConnectionClose), honour that too.
+	// Honour a handler-set Connection: close too.
 	return clientClose || ctx.Response.Header.ConnectionClose(), nil
 }
 
 // transferOwnerMissHint forwards the fast path's peer-branch hints
-// (api.RawRequest.OwnerMiss, OwnerGateReject, and OwnerShed) to the fallback
-// RequestCtx so handleCacheMiss can skip duplicate owner lookups, peer RPCs,
-// or shed peer retries — and the fetched metadata-only Vary resolver
-// (api.RawRequest.OwnerResolver, ADR-0068) so the slow path runs the two-step
-// variant resolution without repeating the identical bare ask. Cheap: only
-// set when the fast-path peer branch ran.
+// (OwnerMiss, OwnerGateReject, OwnerShed) and the metadata-only Vary
+// resolver (ADR-0068) to the fallback so handleCacheMiss skips duplicate
+// owner lookups/peer RPCs and runs two-step variant resolution without
+// repeating the identical bare ask.
 func transferOwnerMissHint(ctx *fasthttp.RequestCtx, req *api.RawRequest) {
 	if req.OwnerMiss {
 		ctx.SetUserValue(api.OwnerMissContextKey, true)
@@ -1014,13 +878,10 @@ func transferOwnerMissHint(ctx *fasthttp.RequestCtx, req *api.RawRequest) {
 	}
 }
 
-// rebuildRequestHead rebuilds the wire bytes of the parsed request head
-// so fasthttp's parser can re-read it: method, path, version, headers,
-// terminator, plus any buffered excess bytes. The bytes are rebuilt into
-// a fresh buffer (miss path only) because readBuf is reused by the next
-// request on this connection after the handler returns. Host is
-// re-emitted first so the fallback sees it even if the original header
-// block lacked one.
+// rebuildRequestHead rebuilds the wire bytes of the parsed head so fasthttp
+// can re-read it. Bytes go into a fresh buffer (miss path only) because
+// readBuf is reused by the next request once the handler returns; Host is
+// re-emitted first so the fallback sees one even if the original block lacked it.
 func rebuildRequestHead(req *api.RawRequest, excess []byte) []byte {
 	head := make([]byte, 0, 256+len(req.Path)+len(req.Query)+len(req.Host))
 	head = append(head, req.Method...)
@@ -1038,8 +899,8 @@ func rebuildRequestHead(req *api.RawRequest, excess []byte) []byte {
 	head = append(head, '\r', '\n')
 	for i := 0; i < req.NHeaders; i++ {
 		if api.EqualFold(req.Headers[i].Key, header.Host) {
-			// Already re-emitted above from req.Host; replaying the original
-			// would duplicate it and fasthttp rejects multiple Host headers.
+			// Already re-emitted above from req.Host; replaying the original would
+			// duplicate it — fasthttp rejects multiple Host headers.
 			continue
 		}
 		head = append(head, req.Headers[i].Key...)
@@ -1054,14 +915,11 @@ func rebuildRequestHead(req *api.RawRequest, excess []byte) []byte {
 	return head
 }
 
-// handleFallThroughRaw serves a request whose headers exceeded the
-// fast parser's 16 KiB read buffer: buffered holds the bytes already
-// consumed from the socket; the rest of the request (headers and body)
-// is still on the wire. The fallback handler parses the complete request
-// via fasthttp with proper framing. The connection always closes after
-// the response: the fallback owns the read state afterwards, so
-// pipelining across the boundary is not safe. Failures are
-// per-connection outcomes (close), nothing to propagate.
+// handleFallThroughRaw serves a request whose headers exceeded the 16 KiB
+// read buffer: buffered holds the bytes already consumed, the rest is still
+// on the wire; the fallback parses the complete request with proper framing.
+// The connection always closes after the response — the fallback owns the
+// read state, so pipelining across the boundary is unsafe.
 //
 //nolint:nilerr // malformed/unreadable oversize requests close the connection; nothing to propagate
 func (p *Parser) handleFallThroughRaw(conn net.Conn, buffered []byte) {
@@ -1073,11 +931,9 @@ func (p *Parser) handleFallThroughRaw(conn net.Conn, buffered []byte) {
 	ctx.Init2(conn, nil, false)
 
 	rc := &prefixConn{Conn: conn, prefix: buffered}
-	// The buffered bytes alone can approach 16 KiB (the h1parser read
-	// buffer), so the bufio.Reader must be large enough to hold them plus
-	// the remainder from the socket; otherwise fasthttp fails with
-	// "small read buffer". Pooled like the fall-through reader — see
-	// oversizeReaderPool.
+	// The buffered bytes alone can approach 16 KiB, so the reader must hold
+	// them plus the wire remainder or fasthttp fails with "small read
+	// buffer". Pooled — see oversizeReaderPool.
 	br := acquireReader(&p.oversizeReaderPool, rc)
 	defer releaseReader(&p.oversizeReaderPool, br)
 	if err := ctx.Request.Header.Read(br); err != nil {
@@ -1095,14 +951,13 @@ func (p *Parser) handleFallThroughRaw(conn net.Conn, buffered []byte) {
 
 	p.fallback(&ctx)
 	// clientClose=true: the fallback owned the read state afterwards, so
-	// this connection always closes after the response.
+	// this connection always closes.
 	_, _ = p.writeFallThroughResponse(conn, &ctx, true)
 }
 
-// readFallThroughBody reads a request body on a fall-through path. A
-// request waiting for 100 Continue is answered while it has sent nothing:
-// 413 when its declared length is over the cap, 100 Continue otherwise.
-// The read is bounded by maxBodySize and readTimeout.
+// readFallThroughBody reads a request body on a fall-through path; a request
+// waiting for 100 Continue is answered while nothing is sent yet (413 when
+// the declared length is over the cap). Bounded by maxBodySize and readTimeout.
 func (p *Parser) readFallThroughBody(conn net.Conn, req *fasthttp.Request, br *bufio.Reader) error {
 	if req.MayContinue() {
 		if p.bodyExceedsLimit(req.Header.ContentLength()) {
@@ -1118,8 +973,8 @@ func (p *Parser) readFallThroughBody(conn net.Conn, req *fasthttp.Request, br *b
 	return req.ContinueReadBody(br, p.maxBodySize, true)
 }
 
-// armBodyRead sets the read deadline for one request body. A zero
-// timeout leaves the read unbounded.
+// armBodyRead sets the read deadline for one request body; zero leaves the
+// read unbounded.
 func (p *Parser) armBodyRead(conn net.Conn) {
 	var deadline time.Time
 	if p.readTimeout > 0 {
@@ -1135,39 +990,32 @@ func requestHasBody(hdr *fasthttp.RequestHeader) bool {
 }
 
 // bodyExceedsLimit reports whether a declared Content-Length is over the
-// body cap. An unknown length (-1) is not judged here; the read itself
-// enforces the cap.
+// body cap; an unknown length (-1) is left to the read itself to enforce.
 func (p *Parser) bodyExceedsLimit(contentLength int) bool {
 	return p.maxBodySize > 0 && contentLength > p.maxBodySize
 }
 
-// idleWriteConn re-arms the write deadline before every Write, turning
-// an absolute write-time budget into an idle budget. Long-lived streamed
-// responses (SSE) are cut by an absolute deadline even while actively
-// delivering events; with per-Write re-arming they survive as long as
-// they keep making progress, while a client that stops reading entirely
-// is dropped after one budget — the slowloris protection is preserved.
-//
-// Only the fall-through response write path uses this wrapper; the hit
-// path's zero-copy writev is untouched.
+// idleWriteConn re-arms the write deadline before every Write, turning an
+// absolute budget into an idle one: absolute deadlines cut long-lived
+// streams (SSE) mid-delivery, while re-arming keeps flowing streams alive
+// and still drops a fully stalled client after one budget (slowloris net).
+// Only the fall-through write path uses this; the hit path's writev is untouched.
 type idleWriteConn struct {
 	net.Conn
 	budget time.Duration
 }
 
 func (c *idleWriteConn) Write(p []byte) (int, error) {
-	// SetWriteDeadline is not overridden, so the selector-free call
-	// resolves to the embedded conn; c.Conn.Write IS deliberate — Write is
-	// overridden here, so the embedded-field selector is required to avoid
-	// infinite recursion.
+	// SetWriteDeadline resolves to the embedded conn (not overridden);
+	// c.Conn.Write is deliberate — this Write IS the override, so the
+	// selector avoids infinite recursion.
 	_ = c.SetWriteDeadline(time.Now().Add(c.budget))
 	return c.Conn.Write(p)
 }
 
 // prefixConn serves Read calls from prefix before falling through to the
-// wrapped net.Conn. It lets the fallback handler re-parse the buffered
-// request bytes and then continue reading body bytes from the socket
-// with correct framing.
+// wrapped conn, letting the fallback re-parse buffered bytes then read body
+// bytes from the socket with correct framing.
 type prefixConn struct {
 	net.Conn
 	prefix []byte
@@ -1192,19 +1040,15 @@ func indexByte(s string, b byte) int {
 	return -1
 }
 
-// isConnectionClose reports whether the request contains a
-// Connection: close token (RFC 9110 §7.6.1). The parser's fused header
-// scan already derived the token decision into req.ConnectionClose
-// (any Connection header carrying a close token sets it); reading
-// the flag here replaces a header-array scan per fall-through.
-// Hand-built requests that set Headers directly must derive the flag
-// themselves — tests construct ConnectionClose directly.
+// isConnectionClose reports a Connection: close token (RFC 9110 §7.6.1) via
+// the fused-scan flag instead of a header-array scan. Hand-built requests
+// that set Headers directly must derive the flag themselves.
 func isConnectionClose(req *api.RawRequest) bool {
 	return req.ConnectionClose
 }
 
 // splitHeaderTokens splits a comma-separated header value into trimmed
-// tokens. It does not allocate — it returns subslices of the input.
+// tokens; no allocation — it returns subslices of the input.
 func splitHeaderTokens(val string) []string {
 	var tokens []string
 	for len(val) > 0 {

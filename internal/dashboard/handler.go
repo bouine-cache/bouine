@@ -245,9 +245,9 @@ func sortURLStats(stats []observability.URLStat) []observability.URLStat {
 }
 
 // parseTimeRange maps the range query parameter to a bucket count and
-// display label. Only 1h and 6h are selectable; the request ring holds
-// 6h of 10-second buckets (requestBuckets), so a longer range cannot be
-// served truthfully. Legacy 24h URLs fall back to the 6h view.
+// label. Only 1h and 6h are selectable — the request ring holds 6h of
+// 10-second buckets, so a longer range cannot be served truthfully; legacy
+// 24h URLs fall back to the 6h view.
 func parseTimeRange(s string) (buckets int, label string) {
 	switch s {
 	case "1h":
@@ -708,11 +708,10 @@ const maxPurgeBatchURLs = 1000
 // forms stay at maxAdminFormBytes; a 1000-URL list needs more room).
 const maxBatchPurgeBytes = 128 << 10
 
-// apiPurgeBatch purges a list of URLs submitted one per line (form
-// field "urls") or as a JSON {"urls": [...]} array. Each URL runs the
-// same purge path as the single-URL form; the broadcaster coalesces the
-// per-key events into one batch frame (ADR-0044), so the cluster sees a
-// single wire broadcast.
+// apiPurgeBatch purges a list of URLs submitted one per line (form field
+// "urls") or as a JSON {"urls": [...]} array. Each URL runs the same purge
+// path as the single-URL form; the broadcaster coalesces the per-key events
+// into one batch frame (ADR-0044) — a single wire broadcast cluster-wide.
 func (h *Handler) apiPurgeBatch(ctx *fasthttp.RequestCtx) {
 	if h.cfg.PurgeFn == nil {
 		h.apiError(ctx, "purge not configured")
@@ -824,9 +823,8 @@ func (h *Handler) apiBan(ctx *fasthttp.RequestCtx) {
 		h.apiOK(ctx, fmt.Sprintf("banned, %d entries evicted now; matching entries are also rejected on every subsequent lookup (lazy)", n))
 	} else {
 		// n == 0 either when no entry matches or when the eager scan was
-		// coalesced into a recent scan window (ban scan coalescing); in
-		// both cases the predicate is registered and applied lazily on
-		// every lookup, so the ban is in force either way.
+		// coalesced into a recent scan window; either way the predicate is
+		// registered and applied lazily on every lookup, so the ban is in force.
 		h.apiOK(ctx, "banned; predicate is registered and matching entries are rejected on next lookup (lazy — the eager eviction scan may have been coalesced)")
 	}
 }
@@ -1144,9 +1142,8 @@ func (h *Handler) clusterNode(peers []PeerResult, storeStats api.Stats) template
 }
 
 // storageTiers builds the storage tier list shown inside the cluster
-// container. If warm storage is configured (warmMax > 0), both hot and
-// warm tiers are returned. Otherwise only the hot tier is shown.
-// Tier status degrades when fill exceeds 90%.
+// container: hot + warm when warm storage is configured (warmMax > 0), else
+// hot only. Tier status degrades when fill exceeds 90%.
 func storageTiers(warmMax, hotMax int64, storeStats api.Stats) []templates.StorageTier {
 	hotStatus := "healthy"
 	if hotMax > 0 {

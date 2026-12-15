@@ -38,21 +38,16 @@ type queueItem struct {
 }
 
 // RetryQueue holds failed purge items and retries them with exponential
-// backoff. Items are deduplicated on enqueue — if an item is already in
-// the queue, it is not added again. The queue is bounded; when full, new
-// items are dropped.
-//
-// The retry goroutine reads items from the queue, waits until their
-// nextRetry time, then re-adds them to the batcher for processing.
+// backoff. Items are deduplicated on enqueue and the queue is bounded (new
+// items dropped when full). The retry goroutine waits until each item's
+// nextRetry, then re-adds it to the batcher.
 type RetryQueue struct {
 	closeCtx context.Context
 	onExpire func(kind BatchKind)
 	items    map[string]*queueItem // key = kind:value
 	nowFunc  func() time.Time
-	// retryFn is called to retry an item. If it returns nil, the item
-	// is removed from the queue (success). If it returns an error, the
-	// item stays in the queue with an incremented attempts count and
-	// a new nextRetry time (exponential backoff).
+	// retryFn retries an item: nil removes it from the queue (success); an
+	// error keeps it with incremented attempts and a new backoff nextRetry.
 	retryFn func(ctx context.Context, kind BatchKind, value string) error
 	// Metrics callbacks (optional, nil-safe).
 	onEnqueue func(kind BatchKind)
@@ -64,16 +59,15 @@ type RetryQueue struct {
 	cfg       RetryQueueConfig
 	wg        sync.WaitGroup
 	mu        sync.Mutex
-	// closed is set under mu by Close. Enqueue drops (with OnDrop)
-	// afterwards: the retry worker is gone, so a stored item would only
-	// park as fake pending depth.
+	// closed is set under mu by Close; Enqueue drops (with OnDrop) afterwards —
+	// the retry worker is gone, so a stored item would only park as fake
+	// pending depth.
 	closed bool
 }
 
-// NewRetryQueue creates a RetryQueue. The retry goroutine starts immediately.
-// retryFn is called to retry items. If retryFn returns nil, the item is
-// removed from the queue (success). If it returns an error, the item stays
-// with incremented attempts and exponential backoff.
+// NewRetryQueue creates a RetryQueue; the retry goroutine starts immediately.
+// retryFn: nil return removes the item (success); an error keeps it with
+// incremented attempts and exponential backoff.
 func NewRetryQueue(
 	ctx context.Context,
 	cfg RetryQueueConfig,
@@ -141,11 +135,10 @@ func itemKey(kind BatchKind, value string) string {
 	return strconv.Itoa(int(kind)) + ":" + value
 }
 
-// Enqueue adds a failed item to the retry queue. If the item is already
-// in the queue, the retry count is not incremented (the item keeps its
-// original attempts count). If the queue is full, the item is dropped.
-// If the item has already exceeded MaxRetries, it is expired (dropped).
-// After Close the item is dropped as well: nothing would ever retry it.
+// Enqueue adds a failed item. An already-queued item keeps its original
+// attempts count; a full queue drops the item; an item past MaxRetries is
+// expired (dropped). After Close the item is dropped too — nothing would
+// ever retry it.
 func (rq *RetryQueue) Enqueue(kind BatchKind, value string) {
 	key := itemKey(kind, value)
 

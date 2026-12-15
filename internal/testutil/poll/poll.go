@@ -14,13 +14,11 @@ import (
 )
 
 // Eventually polls condition every interval until it returns true or the
-// timeout elapses. On timeout it fails the test via t.Fatalf.
-//
-// Eventually is the deterministic replacement for ad-hoc
-// "for i := 0; i < N; i++ { if cond(); break; time.Sleep(...) }" loops:
-// the timeout bounds the worst case while the interval keeps the polling
-// cheap, and the failure mode is an explicit, descriptive test failure
-// rather than a silent flake.
+// timeout elapses (t.Fatalf on timeout) — the deterministic replacement for
+// ad-hoc "for i := 0; i < N; i++ { if cond(); break; time.Sleep(...) }"
+// loops: the timeout bounds the worst case, the interval keeps polling
+// cheap, and the failure mode is an explicit test failure, not a silent
+// flake.
 func Eventually(t testing.TB, timeout, interval time.Duration, condition func() bool) {
 	t.Helper()
 	if interval <= 0 {

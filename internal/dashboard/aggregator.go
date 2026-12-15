@@ -17,9 +17,9 @@ import (
 	"github.com/bouine-cache/bouine/pkg/header"
 )
 
-// Aggregator fetches metrics from all cluster peers and merges them.
-// It caches the last successful summary per peer so that stale entries
-// still contribute data when a peer is temporarily unreachable.
+// Aggregator fetches metrics from all cluster peers and merges them,
+// caching the last successful summary per peer so stale entries still
+// contribute data when a peer is temporarily unreachable.
 //
 //nolint:govet // fieldalignment: cold admin-path struct, not on any request path
 type Aggregator struct {
@@ -59,12 +59,10 @@ type PeerResult struct {
 	Stale    bool // true if the peer was unreachable (last-known used)
 }
 
-// Collect fans out to all live peers and returns the merged summary.
-// Unreachable peers are marked stale; their last-known summary is used
-// if available.
-//
-// SCALE: migrate to gossip push aggregation beyond ~5 pods (see
-// docs/architecture.md §5 for the gossip layer this would build on).
+// Collect fans out to all live peers and returns the merged summary;
+// unreachable peers are marked stale and their last-known summary used if
+// available. SCALE: migrate to gossip push aggregation beyond ~5 pods
+// (docs/architecture.md §5).
 func (a *Aggregator) Collect(ctx context.Context) (observability.MetricsSummary, []PeerResult) {
 	peers := []api.PeerInfo{}
 	if a.peersFn != nil {
@@ -163,9 +161,9 @@ func (a *Aggregator) resolveResult(r fetchResult) (observability.MetricsSummary,
 
 func (a *Aggregator) fetchPeer(ctx context.Context, peer api.PeerInfo) (observability.MetricsSummary, error) {
 	// The deadline is parented on a context detached from the caller's
-	// request: the admin server reuses the request object for its next
-	// request once the handler returns, and a deadline timer still
-	// parented on it reads it again when it fires.
+	// request: the admin server reuses the request object for its next request
+	// once the handler returns, and a deadline timer still parented on it
+	// reads it again when it fires.
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), a.timeout)
 	defer cancel()
 
@@ -207,10 +205,10 @@ func (a *Aggregator) selfSummary() observability.MetricsSummary {
 	return sum
 }
 
-// PeerMetricsHandler returns the local ring summary as JSON.
-// Mounted at GET /v1/peer/metrics on the admin server (auth-exempt).
-// statsFn supplies the cumulative store stats so cluster aggregates
-// can sum the cache section (issue #971); nil leaves Store unset.
+// PeerMetricsHandler returns the local ring summary as JSON, mounted at GET
+// /v1/peer/metrics on the admin server (auth-exempt). statsFn supplies the
+// cumulative store stats so cluster aggregates can sum the cache section
+// (issue #971); nil leaves Store unset.
 func PeerMetricsHandler(rings *observability.Rings, statsFn func() api.Stats) fasthttp.RequestHandler {
 	return func(ctx *fasthttp.RequestCtx) {
 		sum := rings.Summary()

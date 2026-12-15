@@ -314,10 +314,10 @@ func ruleCacheStayinAliveOff(data InsightData) *Insight {
 
 // ruleCacheStayinAliveNoHealthSignal fires for a stayin_alive route whose
 // origin pool has no ejection-capable health signal (no passive
-// consecutive_5xx, no active probe). Without one the pool never ejects,
-// so ADR-0051's reaper grace gate can never engage and stale serving
-// during an outage is capped at TTL+SWR+SIE instead of indefinitely
-// (issue #933; mirrors the config validation warning).
+// consecutive_5xx, no active probe): the pool never ejects, so ADR-0051's
+// reaper grace gate can never engage — stale serving during an outage is
+// capped at TTL+SWR+SIE instead of indefinitely (issue #933; mirrors the
+// config validation warning).
 func ruleCacheStayinAliveNoHealthSignal(data InsightData) *Insight {
 	if data.Config == nil {
 		return nil
@@ -354,11 +354,11 @@ func ruleCacheStayinAliveNoHealthSignal(data InsightData) *Insight {
 }
 
 // ruleCacheGraceHoldsStaleEjection fires when the TTL reaper has held
-// expired stayin_alive (KeepGrace) entries across passes (grace-hold
-// delta > 0) while every target of every stayin_alive route's pool
-// reports healthy (issue #937): the holds mean a stale ejection is
-// keeping the gate closed — restore the target (active probe or
-// MarkHealthy) and the next reaper pass collects the withheld entries.
+// expired stayin_alive (KeepGrace) entries across passes (grace-hold delta
+// > 0) while every target of every stayin_alive route's pool reports healthy
+// (issue #937): the holds mean a stale ejection is keeping the gate closed —
+// restore the target (active probe or MarkHealthy) and the next reaper pass
+// collects the withheld entries.
 func ruleCacheGraceHoldsStaleEjection(data InsightData) *Insight {
 	holds := data.StoreStats.ReaperGraceHolds - data.PrevStoreStats.ReaperGraceHolds
 	if holds <= 0 || data.Config == nil {
@@ -392,11 +392,11 @@ func ruleCacheGraceHoldsStaleEjection(data InsightData) *Insight {
 }
 
 // ruleCacheGraceHoldsNoEjection fires when the reaper is holding expired
-// stayin_alive entries but no target of the stayin_alive pools is
-// currently ejected (issue #937): retention is engaging without an
-// outage signal, which points at pool health configuration (missing
-// passive consecutive_5xx / active probe, see #933) or an eject_for
-// restore window that already elapsed while the origin is still down.
+// stayin_alive entries but no target of the stayin_alive pools is currently
+// ejected (issue #937): retention is engaging without an outage signal —
+// pool health configuration (missing passive consecutive_5xx / active
+// probe, see #933) or an eject_for restore window that already elapsed
+// while the origin is still down.
 func ruleCacheGraceHoldsNoEjection(data InsightData) *Insight {
 	holds := data.StoreStats.ReaperGraceHolds - data.PrevStoreStats.ReaperGraceHolds
 	if holds <= 0 || data.Config == nil {
@@ -456,10 +456,10 @@ func ruleCacheVaryExplosion(data InsightData) *Insight {
 	}
 }
 
-// ruleAnomalyFetchShed reports foreground origin fetches shed after
-// waiting fetch_wait_timeout for a fetch-semaphore slot: miss demand
-// exceeded max_fetch_concurrency, and shed requests were served stale
-// when possible, else 503 + Retry-After.
+// ruleAnomalyFetchShed reports foreground origin fetches shed after waiting
+// fetch_wait_timeout for a fetch-semaphore slot: miss demand exceeded
+// max_fetch_concurrency; shed requests were served stale when possible,
+// else 503 + Retry-After.
 func ruleAnomalyFetchShed(data InsightData) *Insight {
 	if data.FetchShed <= 0 {
 		return nil
@@ -810,18 +810,16 @@ func ruleConfigAllowSetCookie(data InsightData) *Insight {
 	}
 }
 
-// ruleConfigCookieBypassMissing fires when a route that stores
-// responses is receiving cookie-bearing traffic without
-// bypass_on_cookie (ADR-0054, issue #762). The storing condition is
-// operator-visible: ttl_default > 0 or ttl_override > 0 make
-// no-freshness responses storable — the exact knob that turns a
-// personalized SSR page into a stored cross-user leak, because the
-// Set-Cookie block (ADR-0012) never fires for origins that only
-// READ the cookie. The traffic condition is measured: at least
+// ruleConfigCookieBypassMissing fires when a route that stores responses
+// receives cookie-bearing traffic without bypass_on_cookie (ADR-0054,
+// issue #762). Storing is operator-visible: ttl_default > 0 or
+// ttl_override > 0 make no-freshness responses storable — the exact knob
+// that turns a personalized SSR page into a stored cross-user leak, because
+// the Set-Cookie block (ADR-0012) never fires for origins that only READ the
+// cookie. The traffic condition is measured: at least
 // cookieBypassMinRequests requests in the window with at least
-// cookieBypassMinCookiedPct% carrying a Cookie header — analytics
-// noise alone won't fire it, and a route with real cookie traffic
-// will.
+// cookieBypassMinCookiedPct% carrying a Cookie header — analytics noise
+// alone won't fire it, and a route with real cookie traffic will.
 func ruleConfigCookieBypassMissing(data InsightData) *Insight {
 	var triggered []string
 	var worstCookiedPct float64
@@ -834,11 +832,10 @@ func ruleConfigCookieBypassMissing(data InsightData) *Insight {
 		if r.Cache.BypassOnCookie != nil && *r.Cache.BypassOnCookie {
 			continue
 		}
-		// A named-cookie bypass (issue #768) counts as coverage for the
-		// leak shape this rule exists for only when the operator actually
-		// listed the session cookie; since the rule cannot know which
-		// cookie name personalizes the origin, a non-empty list is taken
-		// as the operator's explicit choice and suppresses the finding.
+		// A named-cookie bypass (issue #768) counts as coverage only when the
+		// operator actually listed the session cookie: the rule cannot know
+		// which cookie name personalizes the origin, so a non-empty list is
+		// taken as the operator's explicit choice and suppresses the finding.
 		if len(r.Cache.BypassOnCookieNames) > 0 {
 			continue
 		}

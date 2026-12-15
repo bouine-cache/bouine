@@ -30,10 +30,9 @@ func SetTCPDeferAccept(fd int, seconds int) error { return nil }
 const ReusePortSupported = false
 
 // errReusePortUnsupported is returned by SetReusePort on non-Linux
-// platforms. SO_REUSEPORT exists on macOS/BSD but with different
-// semantics (all listeners receive all connections, not hash-based
-// distribution). Returning an error lets the listener fall back to
-// single-listener mode.
+// platforms: SO_REUSEPORT exists on macOS/BSD but with different semantics
+// (all listeners receive all connections, not hash-based distribution), so
+// the listener falls back to single-listener mode.
 var errReusePortUnsupported = errors.New("SO_REUSEPORT not supported on this platform")
 
 // SetReusePort returns errReusePortUnsupported on non-Linux platforms.

@@ -8,15 +8,14 @@ import (
 
 // BatchConfig configures the CF purge batcher.
 type BatchConfig struct {
-	// MaxBatchSize is the maximum number of items (URLs, tags, prefixes, or
-	// hosts) coalesced into a single CF API call. CF's PurgeSingleFile
-	// supports up to 30 URLs per call; tags/prefixes/hosts have higher limits.
-	// When MaxBatchSize is reached the batch flushes immediately.
-	// 0 disables batching (passthrough mode — one API call per request).
+	// MaxBatchSize is the maximum items coalesced into one CF API call (CF's
+	// PurgeSingleFile supports 30 URLs; tags/prefixes/hosts have higher
+	// limits). Reaching it flushes immediately. 0 disables batching
+	// (passthrough — one API call per request).
 	MaxBatchSize int
-	// MaxWait is the maximum time an item waits in the batch before a flush
-	// is triggered, even if MaxBatchSize is not reached. This bounds latency
-	// for low-traffic periods. Default 500ms when 0 and batching is enabled.
+	// MaxWait is the maximum time an item waits before a flush even under
+	// the size threshold, bounding low-traffic latency. Default 500ms when 0
+	// and batching is enabled.
 	MaxWait time.Duration
 }
 
@@ -87,12 +86,9 @@ func (b *batchBucket) len() int {
 type FlushFn func(ctx context.Context, items []string) error
 
 // Batcher coalesces individual CF purge requests into batched, deduplicated
-// API calls. Each kind (URLs, tags, prefixes, hosts) has its own bucket and
-// flush goroutine. Items are flushed when MaxBatchSize is reached or MaxWait
-// elapses, whichever comes first.
-//
-// When MaxBatchSize is 0 the batcher operates in passthrough mode: every
-// add call immediately invokes the flush function without dedup or delay.
+// API calls: one bucket and flush goroutine per kind, flushed at MaxBatchSize
+// or MaxWait, whichever comes first. When MaxBatchSize is 0 it operates in
+// passthrough mode — every add immediately invokes the flush function.
 type Batcher struct {
 	closeCtx context.Context
 	buckets  map[BatchKind]*batchBucket
@@ -167,11 +163,10 @@ type BatchMetrics struct {
 	OnFlushErr func(kind BatchKind, err error)
 }
 
-// Add enqueues an item of the given kind. In passthrough mode (MaxBatchSize
-// == 0), the flush function is called immediately and synchronously.
-// In batched mode, the item is deduplicated against pending items of the
-// same kind. If the bucket reaches MaxBatchSize the flush is triggered
-// immediately.
+// Add enqueues an item of the given kind: passthrough mode (MaxBatchSize
+// == 0) calls the flush function immediately and synchronously; batched mode
+// deduplicates against pending items of the same kind and flushes when the
+// bucket reaches MaxBatchSize.
 func (b *Batcher) Add(ctx context.Context, kind BatchKind, value string) {
 	if b.cfg.MaxBatchSize == 0 {
 		// Passthrough: flush immediately.

@@ -76,12 +76,10 @@ type etagEntry struct {
 }
 
 // Handler serves static files from a filesystem rooted at a fixed
-// directory. It does NOT support directory listing. Path traversal is
-// prevented by path.Clean + filepath.Rel containment check. Symlinks
-// in the root are resolved once at startup; per-request symlink
-// evaluation is not performed.
-//
-// Only GET and HEAD methods are accepted; all others return 405.
+// directory. No directory listing. Path traversal is prevented by path.Clean
+// + filepath.Rel containment check. Symlinks in the root are resolved once
+// at startup; per-request symlink evaluation is not performed. Only GET and
+// HEAD are accepted; all others return 405.
 type Handler struct {
 	logger     observability.Logger
 	metrics    *Metrics
@@ -211,10 +209,9 @@ func (h *Handler) isPathContained(cleaned string) bool {
 	return err == nil && !strings.HasPrefix(rel, "..")
 }
 
-// resolveFile opens the file at cleanedPath. If it's a directory, it
-// tries index files. Returns the opened file, its stat info, the
-// effective served path (may differ from cleanedPath if an index file
-// was used), and whether the file was found.
+// resolveFile opens the file at cleanedPath (trying index files when it is
+// a directory); returns the opened file, its stat info, the effective served
+// path (may differ when an index file was used), and whether it was found.
 func (h *Handler) resolveFile(cleanedPath string) (*os.File, os.FileInfo, string, bool) {
 	f, err := os.Open(filepath.Join(h.root, filepath.FromSlash(cleanedPath))) //nolint:gosec // path sanitized by isPathContained
 	if err != nil {
@@ -334,19 +331,14 @@ func (h *Handler) streamFastFile(ctx *fasthttp.RequestCtx, f *os.File, cleanedPa
 	h.recordServed(written)
 }
 
-// computeETag returns a strong ETag for the file. It caches the result
-// keyed by path + mtime so unchanged files are only hashed once. The
-// ETag is the xxhash64 of the file content, formatted as a quoted hex
-// string.
-//
-// The already-opened file f is used for hashing to avoid a redundant
-// open syscall. The file offset is advanced to EOF after hashing;
-// ServeHTTP resets it to 0 before any body streaming.
-//
-// Returns an empty string if the content hash cannot be computed
-// (seek/read error). Per ADR-0017 (decision item 7), a missing ETag is strictly safer
-// than a wrong mtime-based one: clients fall back to If-Modified-Since
-// validation, which is correct.
+// computeETag returns a strong ETag for the file — the xxhash64 of the
+// content as a quoted hex string — cached by path + mtime so unchanged
+// files are hashed once. The already-opened file f is used for hashing (no
+// redundant open); the offset is advanced to EOF, and ServeHTTP resets it
+// to 0 before any body streaming. Empty string when the hash cannot be
+// computed (seek/read error). Per ADR-0017 (decision item 7), a missing
+// ETag is strictly safer than a wrong mtime-based one: clients fall back
+// to If-Modified-Since validation, which is correct.
 func (h *Handler) computeETag(f *os.File, cleanedPath string, stat os.FileInfo) string {
 	mtime := stat.ModTime()
 	if cached, ok := h.etagCache.Load(cleanedPath); ok {
@@ -422,20 +414,16 @@ const (
 	rangeUnsatisfiable                    // start >= size — write 416
 )
 
-// handleRange processes a Range header. Returns true if the response was
-// written (either 206 or 416). Returns false if the range is invalid and
-// the caller should fall through to a full 200 response.
+// handleRange processes a Range header: true when the response was written
+// (206 or 416), false when the range is invalid and the caller should fall
+// through to a full 200. Per RFC 9110 §15.3.7.2 a server MAY collapse a
+// multipart range request into a single 206 — we serve the first range only.
 //
-// Per RFC 9110 §15.3.7.2, a server MAY collapse a multipart range request
-// into a single 206 response. We serve the first range only.
-//
-// The already-opened file f is reused from resolveFile — no second
-// open syscall. The file offset must be at 0 when handleRange is called
-// (guaranteed by ServeHTTP's Seek(0) after setHeaders, or by
-// resolveFile opening a fresh handle on cache hit). When handleRange
-// returns false (rangeInvalid), it must NOT have called Seek on f, so
-// the caller can safely fall through to streamFile which reads from
-// offset 0.
+// The already-opened file f is reused from resolveFile (no second open).
+// The offset must be 0 on entry (guaranteed by ServeHTTP's Seek(0) after
+// setHeaders, or by resolveFile opening a fresh handle on cache hit); when
+// handleRange returns false (rangeInvalid) it must NOT have called Seek, so
+// the caller can safely fall through to streamFile reading from offset 0.
 
 // handleFastRange processes a Range header for the fasthttp handler.
 func (h *Handler) handleFastRange(ctx *fasthttp.RequestCtx, f *os.File, rangeHeader string, size int64, method string) bool {
@@ -483,10 +471,9 @@ func (h *Handler) handleFastRange(ctx *fasthttp.RequestCtx, f *os.File, rangeHea
 	return true
 }
 
-// parseRangeSpec parses a Range header value and returns the start and
-// end byte offsets plus a status indicating whether the range is valid,
-// invalid (malformed — caller should fall through to 200), or
-// unsatisfiable (start >= size — caller should write 416).
+// parseRangeSpec parses a Range header value into start/end byte offsets
+// plus a status: valid, invalid (malformed — caller falls through to 200),
+// or unsatisfiable (start >= size — caller writes 416).
 //
 //nolint:funlen // range parsing is inherently branchy
 func parseRangeSpec(rangeHeader string, size int64) (start, end int64, status rangeStatus) {

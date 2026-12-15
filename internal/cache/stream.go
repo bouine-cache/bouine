@@ -526,6 +526,8 @@ func (h *Handler) streamMiss(
 }
 
 // isResponseCacheable checks whether the origin response should be cached.
+// sf.resp is nil on the upstream-fallback fill (issue #598); the size gate
+// reads the fully buffered body there instead of dereferencing it.
 func (h *Handler) isResponseCacheable(sf *streamFetchResult, ri RequestInfo, resMap header.Map) bool {
 	parsed := newParsedResponse(sf.StatusCode, ri.Header, resMap)
 	cacheable := parsed.isCacheableWithDefault(h.fp.neg, h.fp.defaultTTL)
@@ -533,7 +535,13 @@ func (h *Handler) isResponseCacheable(sf *streamFetchResult, ri RequestInfo, res
 		return false
 	}
 	if cacheable && h.maxObjectSize > 0 {
-		if cl := sf.resp.Header.ContentLength(); cl > 0 && int64(cl) > h.maxObjectSize {
+		size := int64(len(sf.body))
+		if sf.resp != nil {
+			if cl := sf.resp.Header.ContentLength(); cl > 0 {
+				size = int64(cl)
+			}
+		}
+		if size > h.maxObjectSize {
 			return false
 		}
 	}
@@ -582,8 +590,9 @@ func (h *Handler) isResponseCacheableBytes(sf *streamFetchResult, ri RequestInfo
 	if !h.hasBytesFreshness(hdr, respCC, status) {
 		return false
 	}
-	// Set-Cookie with explicit freshness is cacheable per the Map path's
-	// handler gate only when allowSetCookie is set — handled above.
+	// Set-Cookie/Set-Login storable only under the composed client-state
+	// rule (isBlockedByDirectives above): allowSetCookie opt-in AND
+	// explicit max-age/s-maxage freshness.
 	if h.maxObjectSize > 0 {
 		if cl := hdr.ContentLength(); cl > 0 && int64(cl) > h.maxObjectSize {
 			return false
@@ -630,13 +639,25 @@ func (h *Handler) isBlockedByDirectives(hdr *fasthttp.ResponseHeader, respCC Dir
 	if varyContainsStarBytes(joinedVaryBytes(hdr, &varyBuf)) {
 		return true
 	}
-	// Client-state headers (Set-Cookie, Set-Login): the handler gate is
-	// stricter than isBlockedByClientState — when allowSetCookie is
-	// false (default), ANY response carrying them is not stored, even
-	// with explicit freshness (matches the Map-based handler gate in
-	// isResponseCacheable, which overrides the MAY-store reading in
-	// isBlockedByClientState). ADR-0012 / ADR-0067.
-	return !h.allowSetCookie && clientStateInFastHTTP(hdr)
+	// Client-state headers (Set-Cookie, Set-Login): two layers, exactly
+	// as the Map path composes isBlockedByClientState with the handler
+	// gate. When allowSetCookie is false (default), ANY response
+	// carrying them is not stored, even with explicit freshness
+	// (overrides the MAY-store reading in isBlockedByClientState;
+	// ADR-0012 / ADR-0067). With the operator opt-in, the Map path's
+	// explicit-freshness rule still applies: only max-age/s-maxage
+	// makes a client-state response storable — Expires-only, heuristic,
+	// and negative-caching freshness do not satisfy the gate, so a
+	// session-bearing response can never ride an inferred lifetime.
+	if clientStateInFastHTTP(hdr) {
+		if !h.allowSetCookie {
+			return true
+		}
+		if !respCC.MaxAgeSet && !respCC.SMaxAgeSet {
+			return true
+		}
+	}
+	return false
 }
 
 // isBlockedByPragmaBytes mirrors isBlockedByPragma over raw header bytes:

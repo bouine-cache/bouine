@@ -17,44 +17,37 @@ import (
 	"github.com/bouine-cache/bouine/pkg/api"
 )
 
-// maxFetchTimeout is the upper bound for fetch_timeout. It must stay
-// strictly below internal/server.safetyNetWriteTimeout so the write
-// deadline never fires during an origin fetch. The two constants are
-// duplicated across packages because the layering rules (L1 and L2
-// cannot depend on each other) prevent a shared import. If you change
-// one, change the other.
+// maxFetchTimeout is the upper bound for fetch_timeout. It must stay strictly
+// below internal/server.safetyNetWriteTimeout so the write deadline never
+// fires during an origin fetch. Duplicated across packages because the
+// layering rules prevent a shared import — change one, change the other.
 const maxFetchTimeout = 5 * time.Minute
 
-// maxFetchWaitTimeout is the upper bound for fetch_wait_timeout. The
-// wait bound exists to absorb sub-second fetch-queue bursts, not to
-// queue through a sustained overload: when arrival rate exceeds the
-// semaphore's drain rate, no finite wait drains the queue, so a longer
-// bound only holds goroutines (and their connections) longer before
-// shedding them (issue #562). 1s keeps the fetch-queue shed binding
-// before the cruder connection-limit shed at realistic pod rates, and
-// stays coherent with the Retry-After: 1 sent to shed clients.
+// maxFetchWaitTimeout is the upper bound for fetch_wait_timeout (issue #562):
+// the wait bound absorbs sub-second fetch-queue bursts, not sustained
+// overload — no finite wait drains an arrival rate above the semaphore's
+// drain rate, so a longer bound only parks goroutines (and their connections)
+// longer before shedding. 1s binds the fetch-queue shed before the cruder
+// connection-limit shed and matches the Retry-After: 1 sent to shed clients.
 const maxFetchWaitTimeout = 1 * time.Second
 
-// defaultAdminIdleTimeout mirrors admin.DefaultAdminIdleTimeout (300s).
-// Duplicated because config is a leaf package and cannot import
-// internal/admin. If you change one, change the other.
+// defaultAdminIdleTimeout mirrors admin.DefaultAdminIdleTimeout (300s);
+// duplicated because config is a leaf — change one, change the other.
 const defaultAdminIdleTimeout = 300 * time.Second
 
-// MaxPeerFetchConcurrency mirrors cluster.MaxPeerFetchConcurrency (128).
-// Duplicated because config is a leaf package and cannot import
-// internal/cluster. If you change one, change the other.
+// MaxPeerFetchConcurrency mirrors cluster.MaxPeerFetchConcurrency (128);
+// duplicated because config is a leaf — change one, change the other.
 const MaxPeerFetchConcurrency = 128
 
-// maxReadTimeout is the upper bound for listen.read_timeout. It must
-// stay strictly below internal/server.safetyNetWriteTimeout so the
-// safety net, not the read deadline, bounds a request's total lifetime.
-// Duplicated across packages because the layering rules (config is a
-// leaf) prevent a shared import. If you change one, change the other.
+// maxReadTimeout is the upper bound for listen.read_timeout: strictly below
+// internal/server.safetyNetWriteTimeout so the safety net, not the read
+// deadline, bounds a request's total lifetime. Duplicated because config is
+// a leaf — change one, change the other.
 const maxReadTimeout = 5 * time.Minute
 
-// Defaults returns a Config populated with safe defaults. The
-// "admin: :9000" listener is enabled so the daemon is operable even
-// with an empty config file.
+// Defaults returns a Config populated with safe defaults; the "admin:
+// :9000" listener is enabled so the daemon is operable even with an empty
+// config file.
 func Defaults() Config {
 	return Config{
 		Listen: Listen{
@@ -73,31 +66,27 @@ func Defaults() Config {
 	}
 }
 
-// defaultHotMaxBytesRatio is the fraction of GOMEMLIMIT used to derive
-// the hot store budget when hot_max_bytes is unset. 75% leaves headroom
-// for RSS overhead and lets the Go GC run without aggressive cycles
-// near GOMEMLIMIT (issue #161).
+// defaultHotMaxBytesRatio is the fraction of GOMEMLIMIT deriving the hot
+// store budget when hot_max_bytes is unset; 75% leaves headroom for RSS
+// overhead and non-aggressive GC near GOMEMLIMIT (issue #161).
 const defaultHotMaxBytesRatio = 75
 
-// defaultWarmMaxEntriesRatio is the fraction of GOMEMLIMIT used to derive
-// the warm index entry cap when warm_max_entries is unset. 15% leaves
-// headroom for the hot store (75%), Go runtime overhead, and GC
-// fragmentation. At 14 GiB GOMEMLIMIT, 15% = ~16 M entries (~2 GiB heap).
+// defaultWarmMaxEntriesRatio is the fraction of GOMEMLIMIT deriving the
+// warm index entry cap when warm_max_entries is unset; 15% leaves headroom
+// for the hot store (75%), runtime overhead, and GC fragmentation (at 14 GiB
+// GOMEMLIMIT, 15% = ~16 M entries, ~2 GiB heap).
 const defaultWarmMaxEntriesRatio = 15
 
-// defaultStreamingBufferRatio is the fraction of GOMEMLIMIT used to derive
-// the streaming tee buffer cap when max_streaming_buffer_bytes is unset.
-// 7% leaves headroom for the hot store (75%), warm index (15%), Go runtime
-// overhead, and fasthttp response buffers (bytebufferpool). At 768 MiB
-// GOMEMLIMIT, 7% = 53 MiB, bounding peak tee buffer allocations to ~106 MiB
-// (bytes.Buffer doubles) — below the OOMKill threshold with margin for the
-// in-loop cap to act before all 32 fetchSem slots fill. At 14 GiB
-// GOMEMLIMIT, 7% = ~1 GiB, generous enough that the cap rarely triggers
-// in normal traffic.
+// defaultStreamingBufferRatio is the fraction of GOMEMLIMIT deriving the
+// streaming tee buffer cap when max_streaming_buffer_bytes is unset: 7%
+// (53 MiB at 768 MiB GOMEMLIMIT) bounds peak tee allocations — bytes.Buffer
+// doubles — below the OOMKill threshold with margin for the in-loop cap to
+// act before all 32 fetchSem slots fill; ~1 GiB at 14 GiB, generous enough
+// that the cap rarely triggers in normal traffic.
 const defaultStreamingBufferRatio = 7
 
-// Load reads a YAML file from path, applies Defaults, and validates.
-// Strict mode rejects unknown fields so typos surface immediately.
+// Load reads a YAML file from path, applies Defaults, and validates; strict
+// mode rejects unknown fields so typos surface immediately.
 func Load(path string) (*Config, error) {
 	abs, err := filepath.Abs(path)
 	if err != nil {
@@ -111,18 +100,13 @@ func Load(path string) (*Config, error) {
 	return Parse(raw)
 }
 
-// Parse decodes YAML bytes into a Config, applying Defaults underneath
-// and rejecting unknown keys. An empty input is valid and yields a
-// config equal to Defaults().
-//
-// Environment variable interpolation is applied before YAML decoding:
-// ${VAR} is replaced with the value of VAR from the process environment.
-// ${VAR:-default} provides a fallback when VAR is unset or empty.
-// Interpolation applies only to ${NAME} where NAME is shaped like an
-// environment variable name (a letter or underscore, then letters,
-// digits, or underscores); other braced sequences (e.g. ${1}, a
-// path_rewrite capture-group reference) are left untouched. Literal
-// dollar signs can be escaped as $$.
+// Parse decodes YAML bytes into a Config, applying Defaults underneath and
+// rejecting unknown keys; empty input is valid and equals Defaults(). Env
+// interpolation runs before decoding: ${VAR} and ${VAR:-default} substitute
+// from the process environment, applied only to env-var-shaped names (a
+// letter or underscore, then letters/digits/underscores) so braced
+// capture-group references like ${1} survive untouched; literal dollars
+// escape as $$.
 func Parse(b []byte) (*Config, error) {
 	expanded := expandEnvVars(b)
 	cfg := Defaults()
@@ -136,32 +120,28 @@ func Parse(b []byte) (*Config, error) {
 	if err := cfg.Validate(); err != nil {
 		return nil, err
 	}
-	// Derive hot_max_bytes from GOMEMLIMIT when unset so the budget
-	// adapts to the runtime memory limit of the deployment (issue #161).
-	// Runs for both empty and populated configs so an empty config file
-	// in a container with GOMEMLIMIT still gets an eviction budget.
+	// Derive hot_max_bytes from GOMEMLIMIT when unset so the budget adapts to
+	// the deployment's memory limit (issue #161); runs for empty configs too.
 	cfg.Storage.ResolveHotMaxBytes(os.Getenv("GOMEMLIMIT"))
 	cfg.Storage.ResolveWarmMaxEntries(os.Getenv("GOMEMLIMIT"))
-	// Derive max_streaming_buffer_bytes from GOMEMLIMIT when unset so
-	// the streaming tee buffer cap adapts to the pod's memory limit
-	// (PR #524 OOMKill fix). Per-route like the other cache fields.
+	// Derive max_streaming_buffer_bytes from GOMEMLIMIT when unset (PR #524
+	// OOMKill fix); per-route like the other cache fields.
 	for i := range cfg.Routes {
 		cfg.Routes[i].Cache.ResolveMaxStreamingBufferBytes(os.Getenv("GOMEMLIMIT"))
 	}
 	return &cfg, nil
 }
 
-// Validate runs cross-field checks, reporting every invalid field at
-// once (each failure is a *FieldError; multiple failures are joined
-// with errors.Join). It is called by Load/Parse but is also useful
-// from tests.
+// Validate runs cross-field checks, reporting every invalid field at once
+// (each a *FieldError; multiples joined with errors.Join). Called by
+// Load/Parse and useful from tests.
 //
 //nolint:gocyclo // 22: validation is a flat checklist of independent fields
 func (c *Config) Validate() error {
 	ec := &errCollector{}
 
-	// At least one listener must be enabled. Admin is OK as a sole
-	// listener when no TLS is configured.
+	// At least one listener must be enabled; Admin alone is OK when no TLS is
+	// configured.
 	if c.Listen.HTTP == "" && c.Listen.HTTPS == "" &&
 		c.Listen.Admin == "" {
 		ec.addf("listen", "at least one listener must be configured")
@@ -187,13 +167,11 @@ func (c *Config) Validate() error {
 
 	c.validateRouteDefaults(ec)
 	c.mergeRouteDefaults()
-	// Route identity must be unique (issue #951 decision 12):
-	// name-keyed reload diffing needs one identity per route, and the
-	// derived name feeds the route Prometheus label, so a collision
-	// also silently merges metrics. Identity = the (possibly
-	// auto-derived) name PLUS the full match predicate, so two routes
-	// that derive the same display name but match differently are still
-	// distinct — mirroring routeIdentity in cmd/bouine/cmd.
+	// Route identity must be unique (issue #951 decision 12): name-keyed
+	// reload diffing needs one identity per route and the derived name feeds
+	// the route Prometheus label, so a collision silently merges metrics.
+	// Identity = the (possibly auto-derived) name PLUS the full match
+	// predicate, mirroring routeIdentity in cmd/bouine/cmd.
 	routeIdent := make(map[string]int, len(c.Routes))
 	for i := range c.Routes {
 		c.validateRoute(ec, i, seen)
@@ -210,9 +188,9 @@ func (c *Config) Validate() error {
 
 	c.validateCluster(ec)
 
-	// SO_REUSEPORT is only supported on Linux. The config package is a
-	// leaf and cannot import internal/platform, so we check GOOS directly.
-	// platform.ReusePortSupported mirrors this check.
+	// SO_REUSEPORT is Linux-only; the config package is a leaf and cannot
+	// import internal/platform, so GOOS is checked directly
+	// (platform.ReusePortSupported mirrors this check).
 	if c.Listen.ReusePort != nil && *c.Listen.ReusePort && runtime.GOOS != "linux" {
 		ec.addf("listen.reuse_port", "is only supported on Linux")
 	}
@@ -232,18 +210,17 @@ func (c *Config) Validate() error {
 		ec.addf("listen.max_request_body", "must be >= 0, got %v", c.Listen.MaxRequestBody)
 	}
 
-	// GOGC must be -1 (off) or a positive percentage. Zero is invalid
-	// (would trigger GC on every allocation) and negative values other
-	// than -1 are meaningless.
+	// GOGC must be -1 (off) or a positive percentage; zero would trigger GC on
+	// every allocation and other negatives are meaningless.
 	if c.GOGC != nil && *c.GOGC != -1 && *c.GOGC <= 0 {
 		ec.addf("gogc", "must be -1 (off) or a positive percentage")
 	}
 
 	c.validateTrafficClasses(ec)
 
-	// cloudflare.propagate.url_scheme is rewritten verbatim onto purge
-	// URLs; unknown values would silently behave like "auto" at runtime,
-	// so reject them at load time instead (never silently approximate).
+	// cloudflare.propagate.url_scheme is rewritten verbatim onto purge URLs;
+	// unknown values would silently behave like "auto" at runtime, so reject
+	// them at load (never silently approximate).
 	switch c.Cloudflare.Propagate.URLScheme {
 	case "", "auto", "http", "https":
 	default:
@@ -256,10 +233,9 @@ func (c *Config) Validate() error {
 }
 
 // poolHasHealthSignal reports whether the named pool has at least one
-// ejection-capable health signal configured: passive consecutive_5xx or
-// an active probe. Without one, targets never eject (they boot healthy
-// and stay healthy), so ADR-0051's reaper grace gate can never see an
-// unhealthy pool and stayin_alive retention degrades to TTL+SWR+SIE.
+// ejection-capable health signal (passive consecutive_5xx or an active
+// probe). Without one, targets never eject, so ADR-0051's reaper grace gate
+// can never see an unhealthy pool and stayin_alive degrades to TTL+SWR+SIE.
 func (c *Config) poolHasHealthSignal(name string) bool {
 	for i := range c.UpstreamPools {
 		p := &c.UpstreamPools[i]
@@ -271,12 +247,11 @@ func (c *Config) poolHasHealthSignal(name string) bool {
 	return false
 }
 
-// validateStayinAliveHealthSignal warns (never errors) when a route
-// enables stayin_alive on a pool without any health signal (issue #933):
-// the serving layer still serves stale on error/5xx, but the reaper's
-// grace retention cannot engage, so the "indefinitely" contract is
-// silently capped. Static routes (no pool) and disabled caches skip the
-// check.
+// validateStayinAliveHealthSignal warns (never errors) when a route enables
+// stayin_alive on a pool without any health signal (issue #933): the serving
+// layer still serves stale on error/5xx, but the reaper's grace retention
+// cannot engage, silently capping the "indefinitely" contract at
+// TTL+SWR+SIE. Static routes and disabled caches skip the check.
 func (c *Config) validateStayinAliveHealthSignal(ec *errCollector) {
 	for i := range c.Routes {
 		r := &c.Routes[i]
@@ -295,22 +270,21 @@ func (c *Config) validateStayinAliveHealthSignal(ec *errCollector) {
 	}
 }
 
-// Traffic-class validation caps (ADR-0047): the closed label set is
-// bounded by construction — the classifier and the metrics slot table
-// are sized from these caps.
+// Traffic-class validation caps (ADR-0047): the closed label set is bounded
+// by construction — the classifier and the metrics slot table are sized from
+// these caps.
 const (
 	MaxTrafficClasses      = 8
 	MaxTrafficClassHosts   = 64
 	maxTrafficClassNameLen = 32 // ^[a-z][a-z0-9_]{0,31}$
 )
 
-// validateTrafficClasses checks the metrics.traffic_classes section:
-// the name must be a valid Prometheus label value shape and unique, the
-// reserved "unclassified" is rejected (it is the fallback, not a
-// configurable class), and host patterns must be the exact / leading
-// "*." / trailing ".*"|"*" glob forms — anything else is a typo today
-// and a dead class tomorrow. Findings append to ec like every other
-// section: one bad class reports alongside (not instead of) the rest.
+// validateTrafficClasses checks metrics.traffic_classes: the name must be
+// a valid Prometheus label value shape and unique, the reserved
+// "unclassified" is rejected (it is the fallback, not a configurable class),
+// and host patterns must be the exact / leading "*." / trailing ".*"|"*"
+// glob forms — anything else is a typo today and a dead class tomorrow.
+// Findings append to ec like every other section.
 func (c *Config) validateTrafficClasses(ec *errCollector) {
 	if len(c.Metrics.TrafficClasses) > MaxTrafficClasses {
 		ec.addf("metrics.traffic_classes", "at most %d classes, got %d",
@@ -320,10 +294,9 @@ func (c *Config) validateTrafficClasses(ec *errCollector) {
 	for i := range c.Metrics.TrafficClasses {
 		tc := &c.Metrics.TrafficClasses[i]
 		base := fmt.Sprintf("metrics.traffic_classes[%d]", i)
-		// One name finding per class (the upstream_pools pattern):
-		// the shape check gates the reserved/duplicate checks so an
-		// invalid name does not also pile a duplicate finding onto
-		// every later class declared with it.
+		// One name finding per class (the upstream_pools pattern): the shape
+		// check gates the reserved/duplicate checks so an invalid name does not
+		// also pile a duplicate finding onto every later class declared with it.
 		if !validTrafficClassName(tc.Name) {
 			ec.addf(base+".name", "name %q must match ^[a-z][a-z0-9_]{0,31}$", tc.Name)
 		} else if tc.Name == "unclassified" {
@@ -348,9 +321,9 @@ func (c *Config) validateTrafficClasses(ec *errCollector) {
 	}
 }
 
-// validTrafficClassName enforces ^[a-z][a-z0-9_]{0,31}$: a valid
-// Prometheus label value shape that keeps class names stable in
-// queries and safe to embed in slot-table indexes.
+// validTrafficClassName enforces ^[a-z][a-z0-9_]{0,31}$ — a Prometheus label
+// value shape that keeps class names stable in queries and safe in
+// slot-table indexes.
 func validTrafficClassName(name string) bool {
 	if name == "" || len(name) > maxTrafficClassNameLen {
 		return false
@@ -368,14 +341,13 @@ func validTrafficClassName(name string) bool {
 	return true
 }
 
-// validTrafficClassHostPattern accepts three glob forms: an exact
-// host, a single leading "*." (suffix match), or a single trailing
-// ".*" / "*" (prefix match). A bare "*" is rejected — it matches every
-// host and would silently dead-config every class declared after it
-// under first-match precedence. So are anchors without a single
-// alphanumeric byte (e.g. ".*" or "*."): they compile to a
-// prefix/suffix of "." that no real host matches, a dead class the
-// shadow detector can never report because nothing shadows it.
+// validTrafficClassHostPattern accepts three glob forms: an exact host, a
+// single leading "*." (suffix match), or a single trailing ".*" / "*"
+// (prefix match). A bare "*" is rejected — it matches every host and would
+// dead-config every later class under first-match precedence; so are
+// anchors without a single alphanumeric byte (".*" or "*."), which compile
+// to a prefix/suffix no real host matches — dead config the shadow detector
+// can never report because nothing shadows it.
 func validTrafficClassHostPattern(pattern string) bool {
 	switch {
 	case pattern == "" || pattern == "*":
@@ -391,11 +363,10 @@ func validTrafficClassHostPattern(pattern string) bool {
 	}
 }
 
-// hasHostAnchor requires the pattern's fixed (non-glob) part to keep
-// at least one alphanumeric byte. Anchors reduced to "." (from ".*" or
-// "*.") compile to a prefix/suffix that no real host matches, so they
-// are dead config that survives both this validation and the boot-time
-// shadow report.
+// hasHostAnchor requires the pattern's fixed (non-glob) part to keep at
+// least one alphanumeric byte — anchors reduced to "." compile to a
+// prefix/suffix no real host matches (dead config surviving both this
+// validation and the boot-time shadow report).
 func hasHostAnchor(s string) bool {
 	for i := 0; i < len(s); i++ {
 		b := s[i]
@@ -406,9 +377,8 @@ func hasHostAnchor(s string) bool {
 	return false
 }
 
-// expandEnvVars replaces ${VAR} and ${VAR:-default} patterns in the
-// raw config bytes with values from the process environment. $$ is
-// expanded to a literal $ to allow escaping.
+// expandEnvVars replaces ${VAR} and ${VAR:-default} in the raw config bytes
+// from the process environment; $$ escapes a literal $.
 func expandEnvVars(b []byte) []byte {
 	s := string(b)
 	var sb strings.Builder
@@ -434,14 +404,11 @@ func expandEnvVars(b []byte) []byte {
 				name = expr[:idx]
 				defVal = expr[idx+2:]
 			}
-			// Only env-var-shaped names interpolate. A braced run that
-			// starts with a digit ($1, ${1}, ${01}) or is otherwise not a
-			// plausible environment variable name is a path_rewrite
-			// capture-group reference or a typo, not an env lookup: POSIX
-			// env names never start with a digit. Leaving it verbatim keeps
-			// the documented `${1}x` template syntax intact through the
-			// loader; before this gate it was silently replaced with the
-			// (usually empty) value of an env var that cannot exist.
+			// Only env-var-shaped names interpolate: a braced run starting with a
+			// digit (${1}, ${01}) is a path_rewrite capture-group reference or a
+			// typo, not an env lookup (POSIX names never start with a digit) —
+			// leaving it verbatim keeps the documented `${1}x` template syntax
+			// intact through the loader.
 			if !isEnvName(name) {
 				sb.WriteString(s[i : i+2+end+1])
 				i += 2 + end + 1
@@ -461,11 +428,10 @@ func expandEnvVars(b []byte) []byte {
 	return []byte(sb.String())
 }
 
-// isEnvName reports whether s is shaped like a POSIX environment
-// variable name: a letter or underscore, then letters, digits, or
-// underscores. Environment-variable interpolation is restricted to
-// these names so braced capture-group references (`${1}`, `${01}`) and
-// other non-name runs survive the loader verbatim (see expandEnvVars).
+// isEnvName reports whether s is shaped like a POSIX environment variable
+// name (a letter or underscore, then letters/digits/underscores) — the gate
+// that keeps braced capture-group references (${1}, ${01}) verbatim through
+// the loader.
 func isEnvName(s string) bool {
 	if s == "" {
 		return false
@@ -483,18 +449,13 @@ func isEnvName(s string) bool {
 	return true
 }
 
-// ResolveHotMaxBytes derives the hot store memory budget from the
-// GOMEMLIMIT value (as exported by the Go runtime) when hot_max_bytes
-// is not explicitly configured. This keeps SIEVE eviction headroom
-// below the Go runtime soft memory limit so the GC does not enter a
-// death spiral as the cache fills (issue #161).
-//
-// When hot_max_bytes is set explicitly it is kept as-is (operator
-// override). When GOMEMLIMIT is empty or unparseable, HotMaxBytes is
-// left unchanged so the HotStore falls back to its internal default.
-// In practice the Go runtime rejects an invalid GOMEMLIMIT before the
-// process starts, so the unparseable branch is unreachable for the env
-// var; it is tolerated only so unit tests can pass synthetic values.
+// ResolveHotMaxBytes derives the hot store budget from GOMEMLIMIT when
+// hot_max_bytes is unset, keeping SIEVE eviction headroom below the runtime
+// soft limit so the GC does not death-spiral as the cache fills (issue
+// #161). Explicit values are kept; empty/unparseable GOMEMLIMIT leaves the
+// field unchanged (HotStore internal default) — the unparseable branch is
+// unreachable in practice (the runtime rejects bad GOMEMLIMIT at start) and
+// tolerated only for unit tests.
 func (s *Storage) ResolveHotMaxBytes(goMemLimit string) {
 	if s.HotMaxBytes > 0 {
 		return
@@ -510,16 +471,13 @@ func (s *Storage) ResolveHotMaxBytes(goMemLimit string) {
 	s.HotMaxBytes = ByteSize(n * int64(defaultHotMaxBytesRatio) / 100)
 }
 
-// ResolveWarmMaxEntries derives the warm index entry cap from the
-// GOMEMLIMIT value when warm_max_entries is not explicitly configured.
-// This bounds the Go heap cost of the warm index (map[uint64]warmLoc +
-// SIEVE entries) to a percentage of the runtime memory limit, preventing
-// unbounded heap growth that leads to OOMKill (exit 137).
-//
-// When warm_max_entries is set explicitly it is kept as-is (operator
-// override). When GOMEMLIMIT is empty or unparseable, WarmMaxEntries is
-// left unchanged (zero = unlimited). The 160 constant is inlined from
-// warm.EstimatedWarmLocHeapBytes to avoid a circular import.
+// ResolveWarmMaxEntries derives the warm index entry cap from GOMEMLIMIT
+// when warm_max_entries is unset, bounding the Go heap cost of the warm
+// index to a percentage of the memory limit (preventing the OOMKill of
+// unbounded heap growth). Explicit values kept; empty/unparseable
+// GOMEMLIMIT leaves the field unchanged (zero = unlimited). The 160
+// constant is inlined from warm.EstimatedWarmLocHeapBytes to avoid a
+// circular import.
 func (s *Storage) ResolveWarmMaxEntries(goMemLimit string) {
 	if s.WarmMaxEntries > 0 {
 		return
@@ -532,22 +490,16 @@ func (s *Storage) ResolveWarmMaxEntries(goMemLimit string) {
 	if err != nil || n <= 0 {
 		return
 	}
-	// 160 = warm.EstimatedWarmLocHeapBytes. Inlined to avoid circular
+	// 160 = warm.EstimatedWarmLocHeapBytes. Inlined to avoid a circular
 	// import (config -> warm -> storage). Update both if warmLoc changes.
 	s.WarmMaxEntries = n * int64(defaultWarmMaxEntriesRatio) / (100 * 160)
 }
 
-// ResolveMaxStreamingBufferBytes derives the streaming tee buffer cap
-// from the GOMEMLIMIT value when max_streaming_buffer_bytes is not
-// explicitly configured. This bounds the total memory held in live
-// streaming buffers during concurrent miss-fetches, preventing the
-// OOMKill that occurs under slow-origin events when all fetchSem slots
-// fill with buffered responses (PR #524).
-//
-// When max_streaming_buffer_bytes is set explicitly it is kept as-is
-// (operator override). When GOMEMLIMIT is empty or unparseable, the
-// field is left unchanged so the handler falls back to its built-in
-// default (64 MiB).
+// ResolveMaxStreamingBufferBytes derives the streaming tee buffer cap from
+// GOMEMLIMIT when max_streaming_buffer_bytes is unset, bounding the memory
+// held in live streaming buffers during concurrent miss-fetches (the PR #524
+// OOMKill under slow-origin events). Explicit values kept; empty/unparseable
+// GOMEMLIMIT leaves the field unchanged (handler default 64 MiB).
 func (c *RouteCache) ResolveMaxStreamingBufferBytes(goMemLimit string) {
 	if c.MaxStreamingBufferBytes > 0 {
 		return
@@ -563,8 +515,8 @@ func (c *RouteCache) ResolveMaxStreamingBufferBytes(goMemLimit string) {
 	c.MaxStreamingBufferBytes = ByteSize(n * int64(defaultStreamingBufferRatio) / 100)
 }
 
-// validateRoute checks a single route entry and normalises its fields.
-// A route must specify exactly one of Pool or Static.Root.
+// validateRoute checks a single route entry and normalises its fields; a
+// route must specify exactly one of Pool or Static.Root.
 func (c *Config) validateRoute(ec *errCollector, i int, pools map[string]struct{}) {
 	r := &c.Routes[i]
 	prefix := fmt.Sprintf("routes[%d]", i)
@@ -584,9 +536,9 @@ func (c *Config) validateRoute(ec *errCollector, i int, pools map[string]struct{
 	if hasStatic {
 		validateStatic(ec, prefix+".static", r.Static)
 	}
-	// Auto-derive Route.Name when empty so Prometheus metrics and the
-	// dashboard have consistent route labels without requiring operators
-	// to name every route.
+	// Auto-derive Route.Name when empty so Prometheus metrics and the dashboard
+	// have consistent route labels without requiring operators to name every
+	// route.
 	if r.Name == "" {
 		switch {
 		case r.Match.Host != "":
@@ -615,13 +567,12 @@ func (c *Config) validateRoute(ec *errCollector, i int, pools map[string]struct{
 	validateRouteCache(ec, prefix+".cache", &r.Cache)
 }
 
-// validateRouteMatch checks the extended route predicate surface
-// (issue #772): match.path (RE2, anchored, compiled here so a bad
-// pattern fails startup instead of the first request) is mutually
-// exclusive with match.path_prefix, and match.host accepts an exact
-// host or a single leading "*." wildcard — suffix matching anchored on
-// the label boundary. Anything else containing "*" (mid-string or
-// trailing) is a typo today and a dead route tomorrow.
+// validateRouteMatch checks the extended route predicate surface (issue
+// #772): match.path (RE2, anchored, compiled here so a bad pattern fails
+// startup instead of the first request) is mutually exclusive with
+// match.path_prefix, and match.host accepts an exact host or a single leading
+// "*." wildcard — anything else containing "*" is a typo today and a dead
+// route tomorrow.
 func validateRouteMatch(ec *errCollector, prefix string, m *RouteMatch) {
 	if m.PathPrefix != "" && m.Path != "" {
 		ec.addf(prefix+".match", "path_prefix and path are mutually exclusive — specify exactly one")
@@ -635,14 +586,12 @@ func validateRouteMatch(ec *errCollector, prefix string, m *RouteMatch) {
 	}
 }
 
-// validateRoutePathPattern gates one match.path RE2 pattern: anchored
-// at both ends (an unanchored pattern silently matches suffixes the
-// operator did not intend, and a `^`-only one matches far too much),
-// size-capped like path_rewrite patterns, free of raw control bytes
-// (they can never appear in a parsed request path, so the pattern is
-// dead config), and compiled now — RE2 is linear-time, so an
-// operator-supplied pattern cannot ReDoS the data plane (the same
-// choice request.path_rewrite already made).
+// validateRoutePathPattern gates one match.path RE2 pattern: anchored at
+// both ends (an unanchored pattern silently matches unintended suffixes),
+// size-capped, free of raw control bytes (they can never appear in a parsed
+// request path), and compiled now — RE2 is linear-time, so an
+// operator-supplied pattern cannot ReDoS the data plane (the choice
+// request.path_rewrite already made).
 func validateRoutePathPattern(ec *errCollector, path, pattern string) {
 	if !strings.HasPrefix(pattern, "^") || !strings.HasSuffix(pattern, "$") {
 		ec.addf(path, "must be anchored: start with '^' and end with '$', got %q", pattern)
@@ -657,11 +606,10 @@ func validateRoutePathPattern(ec *errCollector, path, pattern string) {
 }
 
 // validRouteHostPattern accepts an exact host or a single leading "*."
-// wildcard whose remainder is star-free and keeps at least one
-// alphanumeric byte (reuses the traffic-class notion of a host anchor:
-// "*." alone compiles to a suffix no real host matches). A bare "*"
-// matches every host and would silently dead-config every later route
-// under first-match precedence, so it is rejected too.
+// wildcard whose remainder is star-free and keeps at least one alphanumeric
+// byte ("." alone compiles to a suffix no real host matches). A bare "*"
+// matches every host and would dead-config every later route under
+// first-match precedence, so it is rejected too.
 func validRouteHostPattern(host string) bool {
 	switch {
 	case host == "":
@@ -674,14 +622,12 @@ func validRouteHostPattern(host string) bool {
 }
 
 // validateForwarded validates the request.forwarded block (issue #769):
-// forwarded headers only apply to origin-proxy routes, header_set wins
-// over forwarded injection for the same header (the conflict is rejected
-// so the effective value is never an accident of application order), and
-// max_append is bounded. Zero (unset) max_append is normalised to
-// DefaultForwardedMaxAppend when any flag is on, mirroring how route
-// methods are normalised above. Runs after mergeRouteDefaults, so an
-// inherited block that landed on a route is validated exactly like a
-// route-authored one.
+// forwarded headers only apply to origin-proxy routes, header_set wins over
+// forwarded injection for the same header (the conflict is rejected so the
+// effective value is never an application-order accident), and max_append is
+// bounded. Zero max_append is normalised to DefaultForwardedMaxAppend when
+// any flag is on. Runs after mergeRouteDefaults, so inherited blocks are
+// validated exactly like route-authored ones.
 func validateForwarded(ec *errCollector, prefix string, r *Route) {
 	f := &r.Request.Forwarded
 	if !f.ClientIP && !f.Proto && !f.Host && !f.Via {
@@ -700,12 +646,10 @@ func validateForwarded(ec *errCollector, prefix string, r *Route) {
 	if f.MaxAppend == 0 {
 		f.MaxAppend = DefaultForwardedMaxAppend
 	}
-	// header_set and forwarded both write the same headers; whichever
-	// applied second would silently mask the other. Reject instead of
-	// picking a winner the operator did not choose. Names are listed
-	// literally (not via pkg/header) to keep this leaf package's import
-	// set minimal; they match the pkg/header constants for the same
-	// headers.
+	// header_set and forwarded both write the same headers; whichever applied
+	// second would silently mask the other — reject instead of picking a
+	// winner. Names are listed literally (not via pkg/header) to keep this
+	// leaf package's import set minimal.
 	targets := map[string]string{
 		"x-forwarded-for":   "X-Forwarded-For",
 		"x-forwarded-proto": "X-Forwarded-Proto",
@@ -722,13 +666,11 @@ func validateForwarded(ec *errCollector, prefix string, r *Route) {
 
 // ---- forwarded YAML unmarshalling ----
 
-// UnmarshalYAML implements yaml.Unmarshaler for ForwardedConfig, which
-// accepts four shapes under one name (see ForwardedConfig): a scalar
-// preset (`standard` / `none`, plus the bool spellings true/false), a
-// token list (`[client_ip, proto]`), or the full mapping. Every shape
-// normalizes to the one struct at decode time, so the merge,
-// validation, and builder only ever see a single representation — the
-// negative_ttl dual-form precedent.
+// UnmarshalYAML implements yaml.Unmarshaler for ForwardedConfig, accepting
+// the four shapes under one name (see ForwardedConfig): scalar preset
+// (`standard` / `none`, plus the bool spellings), token list
+// (`[client_ip, proto]`), or the full mapping. Every shape normalizes to the
+// one struct at decode time — the negative_ttl dual-form precedent.
 func (f *ForwardedConfig) UnmarshalYAML(value *yaml.Node) error {
 	switch value.Kind {
 	case yaml.ScalarNode:
@@ -759,8 +701,8 @@ func (f *ForwardedConfig) UnmarshalYAML(value *yaml.Node) error {
 		}
 		return f.applyTokens(tokens)
 	case yaml.MappingNode:
-		// A distinct field-only type: decoding into ForwardedConfig
-		// directly would recurse into this method forever.
+		// A distinct field-only type: decoding into ForwardedConfig directly
+		// would recurse into this method forever.
 		type forwardedFields struct {
 			ClientIP  bool `yaml:"client_ip"`
 			Proto     bool `yaml:"proto"`
@@ -781,9 +723,9 @@ func (f *ForwardedConfig) UnmarshalYAML(value *yaml.Node) error {
 	}
 }
 
-// applyPreset resolves the scalar spellings. The string forms of the
-// booleans are accepted so quoting in generated YAML (Helm templating)
-// cannot flip the meaning.
+// applyPreset resolves the scalar spellings; the string forms of the
+// booleans are accepted so quoting in generated YAML (Helm) cannot flip the
+// meaning.
 func (f *ForwardedConfig) applyPreset(s string) error {
 	switch strings.ToLower(strings.TrimSpace(s)) {
 	case ForwardedPresetStandard, "true":
@@ -824,8 +766,8 @@ func (f *ForwardedConfig) applyTokens(tokens []string) error {
 }
 
 // validateRouteDefaults bounds-checks the route_defaults block itself,
-// before any merge, so an invalid default is reported once at its own
-// path instead of surfacing as a confusing error on every route.
+// before any merge, so an invalid default reports once at its own path
+// instead of surfacing as a confusing error on every route.
 func (c *Config) validateRouteDefaults(ec *errCollector) {
 	f := c.RouteDefaults.Request.Forwarded
 	if f.ClientIP || f.Proto || f.Host || f.Via {
@@ -842,12 +784,10 @@ func (c *Config) validateRouteDefaults(ec *errCollector) {
 		c.RouteDefaults.Cache.Key.CookieValues, maxCookieValueNames)
 }
 
-// mergeRouteDefaults folds route_defaults into every route before
-// per-route validation. Each half (request.forwarded,
-// cache.bypass_on_user_agent, cache.downstream_freshness) merges
-// independently — an empty or opted-out default in one half never
-// blocks the other. All halves are idempotent (Validate may be called
-// more than once) and skipped when their own default is invalid, so
+// mergeRouteDefaults folds route_defaults into every route before per-route
+// validation. Each half merges independently (an empty or opted-out default
+// in one never blocks the other); all halves are idempotent (Validate may be
+// called more than once) and skipped when their own default is invalid, so
 // the route_defaults error stands alone.
 func (c *Config) mergeRouteDefaults() {
 	c.mergeForwardedDefaults()
@@ -857,26 +797,18 @@ func (c *Config) mergeRouteDefaults() {
 	c.mergeStayinAliveDefaults()
 }
 
-// mergeForwardedDefaults folds route_defaults.request.forwarded into
-// every route before per-route validation. Precedence, by the form the
-// route's block was written in:
-//
-//   - unset route: inherits the default wholesale (marked inherited).
-//   - `forwarded: false` / `none`: the explicit opt-out — nothing is
-//     inherited, nothing is injected.
-//   - preset / token list: the flags are the complete set (they replace
-//     the default's); max_append falls back to the default's when unset.
-//   - mapping: flags OR with the default's per field — a false field
-//     means "not set here" — so dropping a single default flag requires
-//     the token-list form; max_append falls back to the default's.
-//
-// A programmatically built non-zero ForwardedConfig (form unset but
-// fields populated) is treated as the exact form so the merge never
-// clobbers explicit values. Static routes (no pool) inherit nothing:
-// the block is vacuous without an origin-bound request, and an
-// explicit block on a static route stays a validation error
-// (validateForwarded). Skipped entirely when the forwarded default
-// itself is invalid, so the route_defaults error stands alone.
+// mergeForwardedDefaults folds route_defaults.request.forwarded into every
+// route before per-route validation. Precedence, by the route block's form:
+// unset inherits the default wholesale (marked inherited); `forwarded:
+// false`/`none` opts out entirely; preset/token list replaces the default's
+// flags (max_append falls back to the default's when unset); mapping ORs
+// flags per field — a false field means "not set here", so dropping a single
+// default flag requires the token-list form. A programmatically built
+// non-zero block (form unset but fields populated) is treated as exact so
+// the merge never clobbers explicit values. Static routes inherit nothing
+// (the block is vacuous without an origin-bound request; an explicit block
+// on a static route stays a validation error). Skipped when the default
+// itself is invalid.
 func (c *Config) mergeForwardedDefaults() {
 	d := c.RouteDefaults.Request.Forwarded
 	if d.form == forwardedFormOff {
@@ -895,16 +827,15 @@ func (c *Config) mergeForwardedDefaults() {
 	}
 }
 
-// applyForwardedDefault folds the route_defaults forwarded block into
-// one route's block, by the route block's form (see
-// mergeForwardedDefaults for the precedence contract). Mutates f in
-// place; idempotent.
+// applyForwardedDefault folds the route_defaults forwarded block into one
+// route's block, by the route block's form (see mergeForwardedDefaults for
+// the precedence contract); mutates f in place, idempotently.
 func applyForwardedDefault(f *ForwardedConfig, d ForwardedConfig) {
 	switch f.form {
 	case forwardedFormUnset:
-		// Unset: a fully zero block inherits wholesale; a
-		// programmatically populated one is treated as exact so the
-		// merge never clobbers explicit values.
+		// Unset: a fully zero block inherits wholesale; a programmatically
+		// populated one is treated as exact so the merge never clobbers
+		// explicit values.
 		if f.ClientIP || f.Proto || f.Host || f.Via || f.MaxAppend != 0 {
 			f.form = forwardedFormExact
 			inheritDefaultMaxAppend(f, d)
@@ -926,28 +857,17 @@ func applyForwardedDefault(f *ForwardedConfig, d ForwardedConfig) {
 	}
 }
 
-// mergeBypassOnUserAgentDefaults folds
-// route_defaults.cache.bypass_on_user_agent (issue #771, ADR-0055)
-// into every pool route before per-route validation, so a layered
-// deployment declares its verified-bot bypass patterns once instead of
-// repeating them on every route. Precedence:
-//
-//   - unset route list (nil): inherits the default wholesale. The
-//     route's slice aliases the default's — config is read-only after
-//     load, and aliasing keeps the merge allocation-free.
-//   - route's own list: replaces the default wholesale (never a
-//     union) — a route's list is the complete pattern set, mirroring
-//     the forwarded token-list form.
-//   - explicit empty list (`bypass_on_user_agent: []`, non-nil):
-//     opts out — the route keeps normal cache semantics.
-//
-// Static routes (no pool) inherit nothing: the knob is wired on pool
-// routes only. Cache-disabled pool routes (enabled: false, ADR-0074)
-// inherit nothing either: the knob is dead config there and
-// validateDisabledRouteCache rejects it, so an inherited default must
-// not land. Skipped when the default list is invalid
-// (validateBypassOnUserAgent already reported it at route_defaults'
-// own path), so the route_defaults error stands alone.
+// mergeBypassOnUserAgentDefaults folds route_defaults.cache.bypass_on_user_agent
+// (issue #771, ADR-0055) into every pool route before per-route validation.
+// Precedence: unset route list (nil) inherits the default wholesale (the
+// route's slice aliases the default's — config is read-only after load, and
+// aliasing keeps the merge allocation-free); a route's own list replaces it
+// wholesale (never a union, mirroring the forwarded token-list form); an
+// explicit empty list (`bypass_on_user_agent: []`) opts out. Static routes
+// inherit nothing (pool routes only), and cache-disabled pool routes
+// (enabled: false, ADR-0074) inherit nothing either (the knob is dead config
+// there). Skipped when the default list is invalid, so the route_defaults
+// error stands alone.
 func (c *Config) mergeBypassOnUserAgentDefaults() {
 	d := c.RouteDefaults.Cache.BypassOnUserAgent
 	if len(d) == 0 {
@@ -964,9 +884,8 @@ func (c *Config) mergeBypassOnUserAgentDefaults() {
 }
 
 // bypassOnUserAgentValid reports whether a pattern list passes
-// validateBypassOnUserAgent's checks. Merge-side gate only — the
-// authoritative errors are reported by validateBypassOnUserAgent at
-// the list's own path.
+// validateBypassOnUserAgent's checks — a merge-side gate only; the
+// authoritative errors are reported at the list's own path.
 func bypassOnUserAgentValid(patterns []string) bool {
 	var ec errCollector
 	return validateBypassOnUserAgent(&ec, "", patterns)
@@ -974,10 +893,10 @@ func bypassOnUserAgentValid(patterns []string) bool {
 
 // UnmarshalYAML implements yaml.Unmarshaler for RouteCache: it decodes
 // through a re-encoder so strict KnownFields checking still applies
-// (value.Decode into a shadow type bypasses the decoder's known-fields
-// gate), and records whether stayin_alive was explicitly present, so
-// the route_defaults merge can tell "unset" from "explicitly false"
-// for that knob (issue #934).
+// (value.Decode into a shadow type bypasses the known-fields gate), and
+// records whether stayin_alive was explicitly present, so the
+// route_defaults merge can tell "unset" from "explicitly false" (issue
+// #934).
 func (rc *RouteCache) UnmarshalYAML(value *yaml.Node) error {
 	var buf strings.Builder
 	if err := yaml.NewEncoder(&buf).Encode(value); err != nil {
@@ -1003,10 +922,10 @@ func (rc *RouteCache) UnmarshalYAML(value *yaml.Node) error {
 
 // mergeStayinAliveDefaults folds route_defaults.cache.stayin_alive into
 // every route that did not set the key itself (issue #934): a default of
-// true turns emergency stale mode on for unset routes, while a route
-// that wrote `stayin_alive: false` (tracked by stayinAliveSet) keeps its
-// explicit opt-out. Idempotent: a route that inherited the default is
-// marked set on the first pass so a second Validate does not re-merge.
+// true turns emergency stale mode on for unset routes, while a route that
+// wrote `stayin_alive: false` (tracked by stayinAliveSet) keeps its opt-out.
+// Idempotent: an inherited route is marked set on the first pass so a second
+// Validate does not re-merge.
 func (c *Config) mergeStayinAliveDefaults() {
 	if !c.RouteDefaults.Cache.StayinAlive {
 		return
@@ -1021,27 +940,14 @@ func (c *Config) mergeStayinAliveDefaults() {
 }
 
 // mergeCookieValuesDefaults folds route_defaults.cache.key.cookie_values
-// (issue #870) into every route before per-route validation, so a
-// deployment keys all its routes on the same locale/currency/experiment
-// cookies instead of repeating the list on each route. Precedence:
-//
-//   - unset route list (nil): inherits the default wholesale. The
-//     route's slice aliases the default's — config is read-only after
-//     load, and aliasing keeps the merge allocation-free.
-//   - route's own list: replaces the default wholesale (never a
-//     union) — a route's list is the complete keyed-cookie set.
-//   - explicit empty list (`cookie_values: []`, non-nil): opts out —
-//     the route keeps unkeyed semantics.
-//
-// Like downstream_freshness (unlike bypass_on_user_agent), every route
-// inherits — except cache-disabled routes (enabled: false, ADR-0074),
-// where the whole key block is dead config that
-// validateDisabledRouteCache rejects; those inherit nothing so a
-// defaults-bearing deployment can flip a single route. Idempotent and
-// skipped when the default list is invalid (validateRouteDefaults
-// already reported it at route_defaults' own path), so the
-// route_defaults error stands alone. Conflicts that only exist
-// post-merge are reported at the route's path by per-route validation.
+// (issue #870) into every route before per-route validation. Precedence:
+// unset route list (nil) inherits wholesale (aliasing the default's slice,
+// allocation-free); a route's own list replaces it wholesale (never a union);
+// an explicit empty list (`cookie_values: []`) opts out. Every route inherits
+// (unlike bypass_on_user_agent) except cache-disabled routes (ADR-0074),
+// where the key block is dead config. Idempotent and skipped when the
+// default is invalid, so the route_defaults error stands alone;
+// post-merge-only conflicts are reported at the route's path.
 func (c *Config) mergeCookieValuesDefaults() {
 	d := c.RouteDefaults.Cache.Key.CookieValues
 	if len(d) == 0 {
@@ -1059,22 +965,13 @@ func (c *Config) mergeCookieValuesDefaults() {
 }
 
 // mergeDownstreamFreshnessDefaults folds
-// route_defaults.cache.downstream_freshness (ADR-0063) into every
-// route before per-route validation, so a CDN-fronted deployment
-// declares the mode once instead of repeating it on every route.
-// Precedence:
-//
-//   - unset route value (""): inherits the default wholesale.
-//   - route's own value: replaces the default wholesale — the enum's
-//     explicit opt-out is the value itself (`passthrough`), so unlike
-//     the list knobs there is no empty-form escape hatch to design.
-//
-// Unlike bypass_on_user_agent, static routes inherit too: the knob is
-// consumed by every cache handler (pool or static) and
-// validateRouteCache accepts the field on every route kind. Idempotent
-// and skipped when the default is invalid
-// (validateRouteDefaults already reported it at route_defaults' own
-// path), so the route_defaults error stands alone.
+// route_defaults.cache.downstream_freshness (ADR-0063) into every route
+// before per-route validation. Precedence: unset route value ("") inherits
+// the default; a route's own value replaces it wholesale (the enum's explicit
+// opt-out is the value itself — no empty-form escape hatch to design).
+// Unlike bypass_on_user_agent, static routes inherit too (consumed by every
+// cache handler). Idempotent and skipped when the default is invalid, so the
+// route_defaults error stands alone.
 func (c *Config) mergeDownstreamFreshnessDefaults() {
 	d := c.RouteDefaults.Cache.DownstreamFreshness
 	if d == "" {
@@ -1092,18 +989,18 @@ func (c *Config) mergeDownstreamFreshnessDefaults() {
 	}
 }
 
-// inheritDefaultMaxAppend fills an unset route max_append from the
-// default — the one field both override forms still inherit.
+// inheritDefaultMaxAppend fills an unset route max_append from the default —
+// the one field both override forms still inherit.
 func inheritDefaultMaxAppend(f *ForwardedConfig, d ForwardedConfig) {
 	if f.MaxAppend == 0 {
 		f.MaxAppend = d.MaxAppend
 	}
 }
 
-// validateRouteKeyHostSelector rejects include_host: false on a route
-// that sets match.host: the host selector no longer separates what the
-// key just merged, and a second route with the same prefix but no host
-// selector would shadow it for the host-agnostic key space.
+// validateRouteKeyHostSelector rejects include_host: false on a route that
+// sets match.host: the host selector no longer separates what the key just
+// merged, and a second route with the same prefix but no host selector would
+// shadow it for the host-agnostic key space.
 func validateRouteKeyHostSelector(ec *errCollector, prefix string, r *Route) {
 	if r.Cache.Key.IncludeHost == nil || *r.Cache.Key.IncludeHost || r.Match.Host == "" {
 		return
@@ -1112,13 +1009,12 @@ func validateRouteKeyHostSelector(ec *errCollector, prefix string, r *Route) {
 		"cannot be false on a route that sets match.host — the host selector and a host-agnostic key disagree")
 }
 
-// validatePathRewrite validates the request.path_rewrite block: both
-// fields required together (a half-configured rewrite is an operator
-// mistake, not a no-op), mutually exclusive with strip_prefix (two
-// mechanisms rewriting the same origin path cannot be reasoned about),
-// compiled here so a bad pattern fails startup instead of the first
-// request, size-capped, free of raw control bytes, and every template
-// reference resolvable against the pattern's capture groups.
+// validatePathRewrite validates the request.path_rewrite block: both fields
+// required together (a half-configured rewrite is an operator mistake),
+// mutually exclusive with strip_prefix, compiled here so a bad pattern fails
+// startup instead of the first request, size-capped, free of raw control
+// bytes, and every template reference resolvable against the pattern's
+// capture groups.
 func validatePathRewrite(ec *errCollector, reqPath string, req RouteRequest) {
 	pw := req.PathRewrite
 	if pw.Match == "" && pw.Replace == "" {
@@ -1138,42 +1034,38 @@ func validatePathRewrite(ec *errCollector, reqPath string, req RouteRequest) {
 	if len(pw.Replace) > MaxPathRewritePatternBytes {
 		ec.addf(basePath+".replace", "exceeds %d bytes", MaxPathRewritePatternBytes)
 	}
-	// Raw control bytes can never appear in a request path (the data
-	// plane rejects them at parse time), so a template carrying them
-	// can only produce a corrupted origin request. Escaped forms in
-	// the pattern (`\x0d`) stay legal — they simply never match.
+	// Raw control bytes can never appear in a request path (rejected at parse
+	// time), so a template carrying them can only produce a corrupted origin
+	// request; escaped forms in the pattern (`\x0d`) stay legal — they simply
+	// never match.
 	rejectControlBytes(ec, basePath+".match", pw.Match)
 	rejectControlBytes(ec, basePath+".replace", pw.Replace)
-	// The replace template is a literal, not a regex: bytes that cannot
-	// appear in an origin-form request-target can only corrupt the
-	// origin-bound request. A raw space breaks the request line
-	// (fasthttp writes it verbatim); a raw '?' splices a second query
-	// delimiter in front of the preserved original query; a raw '#' is
-	// a fragment marker. In the match pattern these stay legal (space
-	// and '?' are regex syntax there — a literal '?' in match simply
-	// never matches, since the query is split off first).
+	// The replace template is a literal, not a regex: bytes that cannot appear
+	// in an origin-form request-target can only corrupt the origin-bound
+	// request — a raw space breaks the request line, a raw '?' splices a second
+	// query delimiter in front of the preserved original query, a raw '#' is a
+	// fragment marker. In the match pattern these stay legal (space and '?' are
+	// regex syntax there; a literal '?' in match simply never matches, since
+	// the query is split off first).
 	rejectNonTargetBytes(ec, basePath+".replace", pw.Replace)
-	// Compile now (RE2 — linear time, no backtracking, so an
-	// operator-supplied pattern cannot ReDoS the data plane). This is
-	// a correctness gate, not a compile-cache: cache.NewPathRewrite
-	// recompiles for the handler.
+	// Compile now (RE2 — linear time, no backtracking, so an operator-supplied
+	// pattern cannot ReDoS the data plane). A correctness gate, not a compile
+	// cache: cache.NewPathRewrite recompiles for the handler.
 	re, err := regexp.Compile(pw.Match)
 	if err != nil {
 		ec.addf(basePath+".match", "is not a valid regular expression: %v", err)
 		return
 	}
-	// Every $reference in the template must resolve to a group of the
-	// pattern. Go's Expand silently expands an unknown reference to
-	// the empty string — the classic `$1x` typo (reference to a group
-	// named "1x") would corrupt every rewritten path with no error
+	// Every $reference in the template must resolve to a group of the pattern:
+	// Go's Expand silently expands an unknown reference to the empty string —
+	// the classic `$1x` typo would corrupt every rewritten path with no error
 	// anywhere. Reject it here, at config load.
 	validateTemplateRefs(ec, basePath+".replace", re, pw.Replace)
 }
 
-// rejectControlBytes rejects raw C0 control bytes in a path_rewrite
-// string. Escaped regex syntax is untouched: only literal bytes < 0x20
-// (plus DEL) are checked, which is exactly the set a request path
-// cannot carry.
+// rejectControlBytes rejects raw C0 control bytes in a path_rewrite string;
+// escaped regex syntax is untouched (only literal bytes < 0x20 plus DEL are
+// checked — exactly the set a request path cannot carry).
 func rejectControlBytes(ec *errCollector, path, s string) {
 	for j := 0; j < len(s); j++ {
 		if s[j] < 0x20 || s[j] == 0x7f {
@@ -1184,11 +1076,11 @@ func rejectControlBytes(ec *errCollector, path, s string) {
 }
 
 // rejectNonTargetBytes rejects raw bytes that cannot appear in an
-// origin-form request-target and are therefore always a mistake in the
-// literal replace template: space (breaks the origin request line),
-// '?' (the engine re-appends the original query itself, so a template
-// '?' splices a second delimiter into it), and '#' (fragment marker:
-// fasthttp drops it from the parsed path while sending it raw).
+// origin-form request-target and are always a mistake in the literal replace
+// template: space (breaks the origin request line), '?' (the engine re-appends
+// the original query itself, so a template '?' splices a second delimiter
+// into it), and '#' (fragment marker: fasthttp drops it from the parsed path
+// while sending it raw).
 func rejectNonTargetBytes(ec *errCollector, path, s string) {
 	for j := 0; j < len(s); j++ {
 		if s[j] == ' ' || s[j] == '?' || s[j] == '#' {
@@ -1199,16 +1091,11 @@ func rejectNonTargetBytes(ec *errCollector, path, s string) {
 }
 
 // validateTemplateRefs checks every $-reference in the replace template
-// against the compiled pattern's capture groups. References:
-//
-//	$$       literal dollar
-//	$1, $2…  index (0 = whole match)
-//	$name    named group (?P<name>…)
-//	${name}  braces disambiguate from following word bytes
-//
-// Go's Expand takes the longest word-run after $ as the group name, so
-// `$1x` is a lookup of group "1x" — an unknown reference that expands
-// to the empty string. Fail loudly at load instead.
+// against the compiled pattern's capture groups ($$ literal dollar; $1, $2…
+// index, 0 = whole match; $name named group; ${name} disambiguates from
+// following word bytes). Go's Expand takes the longest word-run after $ as
+// the group name, so `$1x` is a lookup of group "1x" — an unknown reference
+// that silently expands to the empty string. Fail loudly at load instead.
 func validateTemplateRefs(ec *errCollector, path string, re *regexp.Regexp, template string) {
 	numGroups := re.NumSubexp()
 	names := re.SubexpNames() // index 0 = "", names for (?P<name>…) groups
@@ -1248,11 +1135,9 @@ func validateTemplateRefs(ec *errCollector, path string, re *regexp.Regexp, temp
 // resolveTemplateRef checks one parsed reference against the pattern.
 func resolveTemplateRef(ec *errCollector, path, ref string, numGroups int, names []string) {
 	if allDigits(ref) {
-		// Go's Expand disallows leading-zero indexes: extract() marks
-		// them as names ("01" is a group name, not group 1), and an
-		// unknown name expands to the empty string. Reject the padded
-		// form rather than silently dropping text from every rewritten
-		// path — the same failure class as an out-of-range index.
+		// Go's Expand disallows leading-zero indexes: extract() marks them as
+		// names ("01" is a group name, not group 1), and an unknown name expands
+		// to the empty string — the same failure class as an out-of-range index.
 		if len(ref) > 1 && ref[0] == '0' {
 			ec.addf(path, "references $%s — leading-zero group indexes are not valid (Go expands them to the empty string); write the index without padding", ref)
 			return
@@ -1271,8 +1156,8 @@ func resolveTemplateRef(ec *errCollector, path, ref string, numGroups int, names
 	ec.addf(path, "references unknown group %q — the pattern defines no (?P<%s>...) group", ref, ref)
 }
 
-// isWordByte reports whether b is a byte that Go's Expand treats as
-// part of a reference name ([A-Za-z0-9_]).
+// isWordByte reports whether b is a byte Go's Expand treats as part of a
+// reference name ([A-Za-z0-9_]).
 func isWordByte(b byte) bool {
 	return b == '_' || ('a' <= b && b <= 'z') || ('A' <= b && b <= 'Z') || ('0' <= b && b <= '9')
 }
@@ -1305,11 +1190,9 @@ func validateStatic(ec *errCollector, path string, sc StaticConfig) {
 	}
 }
 
-// validateNonNegativeDurations rejects negative values for the
-// plain-duration cache knobs in one pass: they share the same
-// "must be >= 0" contract, and a flat table keeps the cyclomatic
-// weight of validateRouteCache down (it was at the gocyclo limit
-// before swr_override joined the list).
+// validateNonNegativeDurations rejects negative values for the plain-duration
+// cache knobs in one flat table (they share the "must be >= 0" contract and
+// the table keeps validateRouteCache under the gocyclo limit).
 func validateNonNegativeDurations(ec *errCollector, path string, rc *RouteCache) {
 	for _, d := range []struct {
 		name string
@@ -1359,8 +1242,8 @@ func validateRouteCache(ec *errCollector, path string, rc *RouteCache) {
 	if rc.FetchWaitTimeout < 0 {
 		ec.addf(path+".fetch_wait_timeout", "must be >= 0, got %v", rc.FetchWaitTimeout)
 	}
-	// An unbounded wait recreates the goroutine pileup this knob exists
-	// to prevent (issue #562): every handler parks holding a connection.
+	// An unbounded wait recreates the goroutine pileup this knob exists to
+	// prevent (issue #562): every handler parks holding a connection.
 	if rc.FetchWaitTimeout > maxFetchWaitTimeout {
 		ec.addf(path+".fetch_wait_timeout", "must be <= %v, got %v", maxFetchWaitTimeout, rc.FetchWaitTimeout)
 	}
@@ -1372,22 +1255,22 @@ func validateRouteCache(ec *errCollector, path string, rc *RouteCache) {
 	validateRefreshConfig(ec, path, *rc)
 	validateCompression(ec, path+".compression", rc.Compression)
 	// compression implies Vary: Accept-Encoding via the AE bucket (ADR-0075);
-	// verbatim_encoding keys the raw AE spelling instead, which would
-	// re-fragment the variant space the compression block exists to share.
+	// verbatim_encoding keys the raw AE spelling instead, re-fragmenting the
+	// variant space the compression block exists to share.
 	if rc.Compression.Enabled && rc.Key.VerbatimEncoding {
 		ec.addf(path+".key.verbatim_encoding", "conflicts with compression.enabled: compression buckets Accept-Encoding into the variant key, verbatim_encoding keys the raw value — pick one")
 	}
 }
 
-// maxCompressionSize hard-caps cache.compression.max_size at 1 MiB:
-// one fill must never pin more than that in store-buffer memory, and the
-// streaming tee already bounds concurrent buffers via the global cap.
+// maxCompressionSize hard-caps cache.compression.max_size at 1 MiB — one
+// fill must never pin more than that in store-buffer memory (the streaming
+// tee already bounds concurrent buffers via the global cap).
 const maxCompressionSize = 1 << 20
 
-// validateCompression checks the routes.*.cache.compression block. The
-// zero value (disabled) is always valid; enabled blocks must name at
-// least one known content type, restrict encodings to {br, zstd, gzip},
-// and keep 0 < min_size < max_size <= 1 MiB.
+// validateCompression checks the routes.*.cache.compression block: the zero
+// value (disabled) is always valid; enabled blocks must name at least one
+// known content type, restrict encodings to {br, zstd, gzip}, and keep
+// 0 < min_size < max_size <= 1 MiB.
 //
 //nolint:gocyclo // 20: flat checklist of independent rejections, mirrors validateRouteCache's shape
 func validateCompression(ec *errCollector, path string, cc CompressionConfig) {
@@ -1415,8 +1298,7 @@ func validateCompression(ec *errCollector, path string, cc CompressionConfig) {
 }
 
 // validateCompressionContentTypes checks the media-type allow-list:
-// non-empty essences (type/subtype or type/*), case-folded, no
-// duplicates.
+// non-empty essences (type/subtype or type/*), case-folded, no duplicates.
 func validateCompressionContentTypes(ec *errCollector, path string, contentTypes []string) {
 	if len(contentTypes) == 0 {
 		ec.addf(path+".content_types", "required when compression is enabled")
@@ -1438,8 +1320,8 @@ func validateCompressionContentTypes(ec *errCollector, path string, contentTypes
 	}
 }
 
-// validateCompressionEncodings checks the coding allow-list: entries must
-// be one of br/zstd/gzip, case-insensitively, without duplicates.
+// validateCompressionEncodings checks the coding allow-list: one of
+// br/zstd/gzip, case-insensitively, without duplicates.
 func validateCompressionEncodings(ec *errCollector, path string, encodings []string) {
 	seen := make(map[string]bool, len(encodings))
 	for _, e := range encodings {
@@ -1456,14 +1338,12 @@ func validateCompressionEncodings(ec *errCollector, path string, encodings []str
 }
 
 // validateDisabledRouteCache validates a route with enabled: false
-// (ADR-0074). Storage-side knobs are dead config and rejected at load,
-// per the validateCookieKeyingConflicts precedent — including
-// refresh_before_expiry, so a disabled route never needs ttl_default.
-// Fetch-side knobs stay live on the BYPASS path and keep their range
-// checks; jitter_percent, allow_set_cookie, stayin_alive,
-// downstream_freshness and max_object_size are accepted-but-inert
-// (freshness may be inherited from route_defaults, which merges into
-// every route).
+// (ADR-0074). Storage-side knobs are dead config and rejected at load —
+// including refresh_before_expiry, so a disabled route never needs
+// ttl_default; fetch-side knobs stay live on the BYPASS path and keep their
+// range checks; jitter_percent, allow_set_cookie, stayin_alive,
+// downstream_freshness, and max_object_size are accepted-but-inert (freshness
+// may be inherited from route_defaults).
 //
 //nolint:gocyclo // 23: flat checklist of independent rejections plus the fetch-knob range checks
 func validateDisabledRouteCache(ec *errCollector, path string, rc *RouteCache) {
@@ -1539,11 +1419,10 @@ func validateDisabledRouteCache(ec *errCollector, path string, rc *RouteCache) {
 	validateDownstreamFreshness(ec, path, rc.DownstreamFreshness)
 }
 
-// routeKeyConfigured reports whether any cache.key field is set —
-// the merge- and validation-side gate for "does this route have a
-// key policy at all". A disabled route with any key field set is dead
-// config (validateDisabledRouteCache rejects it); the route_defaults
-// cookie_values merge uses it to skip disabled routes.
+// routeKeyConfigured reports whether any cache.key field is set — the merge-
+// and validation-side gate for "does this route have a key policy at all"
+// (a disabled route with one is dead config; the cookie_values merge uses it
+// to skip disabled routes).
 func routeKeyConfigured(rk RouteKey) bool {
 	return len(rk.StripQueryParams) > 0 || len(rk.KeepQueryParams) > 0 ||
 		len(rk.StripQueryPrefix) > 0 || rk.StripEmptyParams || rk.DedupQueryParams ||
@@ -1553,9 +1432,8 @@ func routeKeyConfigured(rk RouteKey) bool {
 }
 
 // validateDownstreamFreshness checks the downstream_freshness enum
-// (ADR-0063 D3): the zero value, passthrough and sync. Kept as a
-// separate function so validateRouteCache stays within the complexity
-// budget.
+// (ADR-0063 D3): the zero value, passthrough, and sync; kept separate so
+// validateRouteCache stays within the complexity budget.
 func validateDownstreamFreshness(ec *errCollector, path string, v DownstreamFreshness) {
 	switch v {
 	case "", DownstreamFreshnessPassthrough, DownstreamFreshnessSync:
@@ -1566,25 +1444,23 @@ func validateDownstreamFreshness(ec *errCollector, path string, v DownstreamFres
 }
 
 // maxBypassUAEntries caps the bypass_on_user_agent pattern list: the
-// per-request match walks every pattern, so an unbounded list would
-// turn a cold-route opt-in into a CPU budget knob. Mirrors the
-// include_headers cap (16).
+// per-request match walks every pattern, so an unbounded list would turn a
+// cold-route opt-in into a CPU budget knob. Mirrors include_headers (16).
 const maxBypassUAEntries = 16
 
-// maxBypassUAPatternBytes caps a single pattern. User-Agent values are
-// bounded by the 8 KiB per-header budget (threat-model T37); a pattern
-// anywhere near that size is a paste error, not an operator intent.
+// maxBypassUAPatternBytes caps a single pattern: User-Agent values are
+// bounded by the 8 KiB per-header budget (threat-model T37), so a pattern
+// anywhere near that size is a paste error, not operator intent.
 const maxBypassUAPatternBytes = 256
 
-// validateBypassOnUserAgent validates a bypass_on_user_agent pattern
-// list (issue #771, ADR-0055): capped count, capped length, printable
-// ASCII with `*` as the only wildcard, no lone `*`, no adjacent `*`,
-// no duplicates (case-insensitive). Matching semantics are pinned by
-// internal/cache's ua_bypass_test.go; this gate exists so a malformed
-// pattern fails at load time instead of silently never-matching (or
-// matching everything) in production. Returns whether the whole list
-// passed — the merge side (mergeBypassOnUserAgentDefaults) uses the
-// boolean to skip inheriting an invalid default.
+// validateBypassOnUserAgent validates a bypass_on_user_agent pattern list
+// (issue #771, ADR-0055): capped count and length, printable ASCII with `*`
+// as the only wildcard, no lone or adjacent `*`, no case-insensitive
+// duplicates. Matching semantics are pinned by internal/cache's
+// ua_bypass_test.go; this gate exists so a malformed pattern fails at load
+// instead of silently never-matching (or matching everything) in production.
+// Returns whether the whole list passed — the merge side uses the boolean to
+// skip inheriting an invalid default.
 func validateBypassOnUserAgent(ec *errCollector, path string, patterns []string) bool {
 	valid := true
 	if len(patterns) > maxBypassUAEntries {
@@ -1631,17 +1507,15 @@ func validateBypassOnUserAgent(ec *errCollector, path string, patterns []string)
 	return valid
 }
 
-// uaPatternCharError reports why p is not a valid
-// bypass_on_user_agent pattern on the character level, or "" when
-// valid. Only graphic ASCII (0x21-0x7E, space excluded) is accepted,
-// and the glob metacharacters `?`, `[`, `]`, `\` are rejected — `*` is
-// the only wildcard the matcher supports (ADR-0055), so a pattern
-// using another one would read as a literal and silently never match.
-// Space is rejected on purpose: real User-Agent strings contain
-// spaces ("Mozilla/5.0 (…)" et al.), so an exact pattern containing
-// one could never match a real UA; rejecting it fails loudly at load
-// instead of silently never-matching in production. Operators match
-// spaced UAs with the `*Bot*` substring form.
+// uaPatternCharError reports why p is not a valid bypass_on_user_agent
+// pattern on the character level, or "" when valid. Only graphic ASCII
+// (0x21-0x7E, space excluded) is accepted, and the glob metacharacters `?`,
+// `[`, `]`, `\` are rejected — `*` is the only supported wildcard
+// (ADR-0055), so another would read as a literal and silently never match.
+// Space is rejected on purpose: real User-Agent strings contain spaces
+// ("Mozilla/5.0 (…)"), so an exact pattern containing one could never match
+// a real UA — fail loudly at load instead. Spaced UAs are matched with the
+// `*Bot*` substring form.
 func uaPatternCharError(p string) string {
 	for i := 0; i < len(p); i++ {
 		c := p[i]
@@ -1657,12 +1531,10 @@ func uaPatternCharError(p string) string {
 }
 
 // validateCookieKeyingConflicts rejects cache.key.cookie_values and
-// cache.key.cookie_presence combined with either bypass knob (issues
-// #768, #870): a bypassed request never reaches the cache, so keying
-// the variant dimension it selects is dead config whose cost — value
-// cardinality / presence bits multiplying the variant space against
-// max_variants — buys nothing. Rejected at load so the conflict
-// surfaces before a warm cache, not after.
+// cache.key.cookie_presence combined with either bypass knob (issues #768,
+// #870): a bypassed request never reaches the cache, so keying the variant
+// dimension it selects is dead config whose cost buys nothing. Rejected at
+// load so the conflict surfaces before a warm cache, not after.
 func validateCookieKeyingConflicts(ec *errCollector, path string, rc RouteCache) {
 	if len(rc.Key.CookieValues) > 0 {
 		if rc.BypassOnCookie != nil && *rc.BypassOnCookie {
@@ -1683,15 +1555,14 @@ func validateCookieKeyingConflicts(ec *errCollector, path string, rc RouteCache)
 	}
 }
 
-// validateCookieNames validates cache.bypass_on_cookie_names (issue
-// #768): capped at 16 entries (mirrors include_headers), every entry
-// must be a valid RFC 6265 §4.1.1 cookie-name — an RFC 9110 §5.6.2
-// token (the cookie grammar is stricter than header tokens: the
-// name-value pair also excludes ";" and "=" as separators, which
-// isHTTPToken already forbids) — no case-insensitive duplicates, and
-// mutually exclusive with bypass_on_cookie: the presence trigger fires
-// on any cookie, so a name list under it is dead config whose
-// apparent scope would mislead operators reviewing a warm cache.
+// validateCookieNames validates cache.bypass_on_cookie_names (issue #768):
+// capped at 16 entries (mirrors include_headers), every entry a valid RFC
+// 6265 §4.1.1 cookie-name (an RFC 9110 §5.6.2 token — the cookie grammar is
+// stricter: the name-value pair also excludes ";" and "=" as separators,
+// which isHTTPToken already forbids), no case-insensitive duplicates, and
+// mutually exclusive with bypass_on_cookie (the presence trigger fires on
+// any cookie, so a name list under it is dead config whose apparent scope
+// would mislead operators reviewing a warm cache).
 func validateCookieNames(ec *errCollector, path string, rc RouteCache) {
 	if len(rc.BypassOnCookieNames) == 0 {
 		return
@@ -1704,14 +1575,12 @@ func validateCookieNames(ec *errCollector, path string, rc RouteCache) {
 }
 
 // validateCookieNameListCapped is the shared entry-format check for
-// cookie-name lists: RFC 6265 §4.1.1 cookie-name tokens (via
-// isHTTPToken — the cookie grammar excludes header-token separators
-// already), a caller-supplied entry cap, and case-insensitive
-// uniqueness. Trimmed entries are compared: the cache layer trims
-// before storing, so " a " and "a" must be rejected here or
-// validation and the stored policy disagree. Returns whether the list
-// is fully valid (the merge gates skip inheritance on an invalid
-// default; the authoritative errors are the ones added to ec).
+// cookie-name lists: RFC 6265 §4.1.1 tokens (via isHTTPToken), a
+// caller-supplied entry cap, and case-insensitive uniqueness on trimmed
+// entries (the cache layer trims before storing, so " a " and "a" must be
+// rejected here or validation and the stored policy disagree). Returns
+// whether the list is fully valid (the merge gates skip inheritance on an
+// invalid default; the authoritative errors are the ones added to ec).
 func validateCookieNameListCapped(ec *errCollector, path string, names []string, max int) bool {
 	if len(names) > max {
 		ec.addf(path, "capped at %d entries, got %d", max, len(names))
@@ -1794,23 +1663,21 @@ func validateRefreshConfig(ec *errCollector, path string, rc RouteCache) {
 	}
 }
 
-// validateRouteKey validates cache key construction fields on a route.
-// maxCookieNames caps bypass_on_cookie_names and cookie_presence
-// entries (issues #768): the per-request scan walks the list, so an
-// unbounded list would turn an opt-in into a CPU budget knob. Mirrors
-// the include_headers cap.
+// maxCookieNames caps bypass_on_cookie_names and cookie_presence entries
+// (issues #768): the per-request scan walks the list, so an unbounded list
+// would turn an opt-in into a CPU budget knob. Mirrors include_headers.
 const maxCookieNames = 16
 
-// maxCookieValueNames caps cache.key.cookie_values (issue #870) at a
-// stricter bound than the presence list: distinct values multiply the
-// stored variant count per primary key (presence only bit-doubles,
-// 2^N for N names), so four value-keyed dimensions already allow an
-// unbounded × unbounded × unbounded × unbounded variant space. Bounded
-// by max_variants downstream regardless (a Put over the cap is
-// refused, never a wrong variant) — this cap rejects the config early
-// so operators learn the cardinality budget at load time.
+// maxCookieValueNames caps cache.key.cookie_values (issue #870) at a stricter
+// bound than the presence list: distinct values multiply the stored variant
+// count per primary key (presence only bit-doubles, 2^N for N names), so four
+// value-keyed dimensions already allow an unbounded × unbounded × unbounded ×
+// unbounded variant space. Bounded by max_variants downstream regardless (a
+// Put over the cap is refused, never a wrong variant) — this cap rejects the
+// config early so operators learn the cardinality budget at load time.
 const maxCookieValueNames = 4
 
+// validateRouteKey validates cache key construction fields on a route.
 func validateRouteKey(ec *errCollector, path string, rk RouteKey) {
 	if len(rk.KeepQueryParams) > 0 {
 		if len(rk.StripQueryParams) > 0 {
@@ -1833,11 +1700,10 @@ func validateRouteKey(ec *errCollector, path string, rk RouteKey) {
 	validateCookieValues(ec, path, rk)
 }
 
-// validateCookiePresence validates cache.key.cookie_presence (issue
-// #768): RFC 6265 §4.1.1 cookie-name tokens, 16-entry cap,
-// case-insensitive uniqueness (validateCookieNameList). The bypass
-// conflicts are checked in validateRouteCache, where both the key and
-// the cache block are visible.
+// validateCookiePresence validates cache.key.cookie_presence (issue #768):
+// RFC 6265 §4.1.1 tokens, 16-entry cap, case-insensitive uniqueness
+// (validateCookieNameList); the bypass conflicts are checked in
+// validateRouteCache, where both the key and the cache block are visible.
 func validateCookiePresence(ec *errCollector, path string, rk RouteKey) {
 	if len(rk.CookiePresence) == 0 {
 		return
@@ -1845,16 +1711,14 @@ func validateCookiePresence(ec *errCollector, path string, rk RouteKey) {
 	validateCookieNameList(ec, path+".cookie_presence", rk.CookiePresence)
 }
 
-// validateCookieValues validates cache.key.cookie_values (issue
-// #870): RFC 6265 §4.1.1 cookie-name tokens, the maxCookieValueNames
-// cap, case-insensitive uniqueness (validateCookieNameListCapped), no
-// overlap with cookie_presence (a name keyed by its value and by its
-// presence is ambiguous — the value subsumes the presence bit), and no
-// "cookie" entry in include_headers alongside either cookie list
-// (include_headers: [Cookie] hashes the whole header a second way —
-// the lists are the sanctioned single-keying path, threat-model T06).
-// The bypass conflicts are checked in validateRouteCache, where both
-// the key and the cache block are visible.
+// validateCookieValues validates cache.key.cookie_values (issue #870): RFC
+// 6265 §4.1.1 tokens, the maxCookieValueNames cap, case-insensitive
+// uniqueness, no overlap with cookie_presence (a name keyed by its value and
+// by its presence is ambiguous — the value subsumes the bit), and no
+// "cookie" entry in include_headers alongside either cookie list (that would
+// hash the whole header a second way; the lists are the sanctioned
+// single-keying path, threat-model T06). Bypass conflicts are checked in
+// validateRouteCache.
 func validateCookieValues(ec *errCollector, path string, rk RouteKey) {
 	if len(rk.CookieValues) == 0 {
 		return
@@ -1864,11 +1728,10 @@ func validateCookieValues(ec *errCollector, path string, rk RouteKey) {
 	validateCookieKeyingIncludeHeaders(ec, path, rk)
 }
 
-// validateCookieValuesPresenceOverlap rejects a cookie name listed in
-// both cookie_values and cookie_presence (case-insensitive, trimmed):
-// the value-keyed dimension already splits every variant the presence
-// bit could, so the overlap is either redundant or a mistake about
-// which knob was wanted.
+// validateCookieValuesPresenceOverlap rejects a cookie name listed in both
+// cookie_values and cookie_presence (case-insensitive, trimmed): the
+// value-keyed dimension already splits every variant the presence bit could,
+// so the overlap is redundant or a mistake about which knob was wanted.
 func validateCookieValuesPresenceOverlap(ec *errCollector, path string, rk RouteKey) {
 	if len(rk.CookieValues) == 0 || len(rk.CookiePresence) == 0 {
 		return
@@ -1891,11 +1754,11 @@ func validateCookieValuesPresenceOverlap(ec *errCollector, path string, rk Route
 }
 
 // validateCookieKeyingIncludeHeaders rejects listing "cookie" in
-// include_headers while cookie_values or cookie_presence is
-// configured: include_headers unions the raw Cookie header into the
-// Vary field list, keying every byte of it — combined with a cookie
-// list the same header is keyed two different ways, and operators
-// reading either knob alone would miss the other.
+// include_headers while cookie_values or cookie_presence is configured:
+// include_headers unions the raw Cookie header into the Vary field list,
+// keying every byte of it — combined with a cookie list the same header is
+// keyed two different ways, and operators reading either knob alone would
+// miss the other.
 func validateCookieKeyingIncludeHeaders(ec *errCollector, path string, rk RouteKey) {
 	if len(rk.CookieValues) == 0 && len(rk.CookiePresence) == 0 {
 		return
@@ -1907,18 +1770,15 @@ func validateCookieKeyingIncludeHeaders(ec *errCollector, path string, rk RouteK
 	}
 }
 
-// validateIncludeHeaders validates cache.key.include_headers: capped at
-// 16 entries (mirrors strip_query_prefix), every entry must be a single
-// RFC 9110 token (§5.6.2: tchar only, so one comma-free header name — "x,y"
-// would be one union field to effectiveVary but two Vary fields to the
-// variant-key builders, i.e. a knob whose meaning depends on the
-// reader), no "*" (a wildcard Vary is unkeyable and would explode the
-// variant space), no case-insensitive duplicates, and no overlap with
-// exclude_headers — the overlap check is load-bearing, not cosmetic: an
-// excluded header force-included into the key would silently collapse
-// variants. Every comparison runs on the trimmed entry: NewKeyPolicy
-// trims before storing, so " *", "x ", or " x,y" must be rejected here
-// or validation and the stored policy disagree (issue #632 review).
+// validateIncludeHeaders validates cache.key.include_headers: capped at 16
+// entries, every entry a single RFC 9110 §5.6.2 token (one comma-free header
+// name — "x,y" would be one union field to effectiveVary but two Vary fields
+// to the variant-key builders), no "*" (a wildcard Vary is unkeyable and
+// would explode the variant space), no case-insensitive duplicates, and no
+// overlap with exclude_headers — load-bearing, not cosmetic: an excluded
+// header force-included into the key would silently collapse variants.
+// Comparisons run on the trimmed entry (NewKeyPolicy trims before storing, so
+// validation and the stored policy must agree).
 func validateIncludeHeaders(ec *errCollector, path string, rk RouteKey) {
 	if len(rk.IncludeHeaders) > 16 {
 		ec.addf(path+".include_headers", "capped at 16 entries, got %d", len(rk.IncludeHeaders))
@@ -1953,9 +1813,8 @@ func validateIncludeHeaders(ec *errCollector, path string, rk RouteKey) {
 	}
 }
 
-// isHTTPToken reports whether s is a valid RFC 9110 §5.6.2 token:
-// one or more tchar (visible ASCII excluding separators) — the shape
-// of a single header field name.
+// isHTTPToken reports whether s is a valid RFC 9110 §5.6.2 token — one or
+// more tchar, the shape of a single header field name.
 func isHTTPToken(s string) bool {
 	if s == "" {
 		return false
@@ -1968,9 +1827,8 @@ func isHTTPToken(s string) bool {
 	return true
 }
 
-// isTchar reports whether c is an RFC 9110 §5.6.2 tchar: ALPHA, DIGIT,
-// or one of "!#$%&'*+-.^_`|~". Everything else (space, comma, colon,
-// separators, non-ASCII) fails the token check.
+// isTchar reports whether c is an RFC 9110 §5.6.2 tchar: ALPHA, DIGIT, or
+// one of "!#$%&'*+-.^_`|~"; everything else fails the token check.
 func isTchar(c byte) bool {
 	return tcharTable[c]
 }
@@ -2019,12 +1877,10 @@ func validatePoolDurations(ec *errCollector, i int, p *UpstreamPool) {
 	if p.Connect.ResponseHeaderTimeout < 0 {
 		ec.addf(base+".connect.response_header_timeout", "pool %q: must be >= 0, got %v", p.Name, p.Connect.ResponseHeaderTimeout)
 	}
-	// This knob is the fallback origin-fetch bound for every route on the
-	// pool that does not set its own cache.fetch_timeout. The same
-	// safety-net ordering that applies to route fetch_timeout (the data
-	// plane's 5-minute WriteTimeout must be able to outlive the fetch)
-	// must hold here, or an inherited default aborts the client
-	// connection before the origin wait gives up.
+	// This knob is the fallback origin-fetch bound for every route on the pool
+	// without its own cache.fetch_timeout: the same safety-net ordering as
+	// route fetch_timeout must hold here, or an inherited default aborts the
+	// client connection before the origin wait gives up.
 	if p.Connect.ResponseHeaderTimeout >= maxFetchTimeout {
 		ec.addf(base+".connect.response_header_timeout", "pool %q: must be < %v (data plane safety-net WriteTimeout), got %v", p.Name, maxFetchTimeout, p.Connect.ResponseHeaderTimeout)
 	}
@@ -2036,8 +1892,8 @@ func validatePoolDurations(ec *errCollector, i int, p *UpstreamPool) {
 	}
 }
 
-// validateCluster checks and normalises cluster configuration. The
-// cluster is considered enabled when Listen.Cluster is non-empty.
+// validateCluster checks and normalises cluster configuration; the cluster
+// is enabled when Listen.Cluster is non-empty.
 func (c *Config) validateCluster(ec *errCollector) {
 	if c.Listen.Cluster != "" {
 		c.Cluster.Mode = ClusterMode(strings.TrimSpace(string(c.Cluster.Mode)))
@@ -2069,9 +1925,8 @@ func (c *Config) validateCluster(ec *errCollector) {
 	validateEvictionAlgorithm(ec, &c.Storage)
 }
 
-// validateClusterStorage checks the cluster storage sync settings.
-// Extracted from validateCluster to keep cyclomatic complexity under
-// the gocyclo limit.
+// validateClusterStorage checks the cluster storage sync settings; extracted
+// from validateCluster to keep cyclomatic complexity under the gocyclo limit.
 func (c *Config) validateClusterStorage(ec *errCollector) {
 	if c.Storage.WarmSyncInterval < -1 {
 		ec.addf("storage.warm_sync_interval", "must be >= -1 (-1 = disabled), got %v", c.Storage.WarmSyncInterval)
@@ -2091,8 +1946,8 @@ func (c *Config) validateClusterStorage(ec *errCollector) {
 }
 
 // validatePeerFetchConfig checks the peer fetch pipelining settings
-// (ADR-0039). Extracted from validateCluster to keep cyclomatic
-// complexity under the gocyclo limit.
+// (ADR-0039); extracted from validateCluster to keep cyclomatic complexity
+// under the gocyclo limit.
 func (c *Config) validatePeerFetchConfig(ec *errCollector) {
 	if c.Cluster.PeerMaxConnsPerHost < 0 {
 		ec.addf("cluster.peer_max_conns_per_host", "must be >= 0 (0 = default 16), got %d",
@@ -2127,12 +1982,11 @@ func (c *Config) validatePeerFetchConfig(ec *errCollector) {
 			ec.addf("admin.proxy_peer_cidrs", "invalid CIDR or IP %q", cidr)
 		}
 	}
-	// The peer client must close idle connections before the admin
-	// server reaps them; otherwise the first peer RPC on a
-	// server-reaped connection fails with EOF or broken pipe and the
-	// fetch falls back to origin. Only enforced when both values are
-	// explicitly set: the built-in defaults (120s client / 300s server)
-	// already satisfy the ordering.
+	// The peer client must close idle connections before the admin server
+	// reaps them, or the first peer RPC on a reaped connection fails EOF/broken
+	// pipe and falls back to origin. Only enforced when both values are
+	// explicitly set: the built-in defaults (120s client / 300s server) already
+	// satisfy the ordering.
 	if id := c.Cluster.PeerMaxIdleConnDuration; id > 0 {
 		adminIdle := c.Admin.IdleTimeout
 		if adminIdle <= 0 {
@@ -2146,13 +2000,10 @@ func (c *Config) validatePeerFetchConfig(ec *errCollector) {
 	}
 }
 
-// validateEvictionAlgorithm checks the eviction policy selection for
-// both tiers. The shared EvictionAlgorithm sets the default for both
-// tiers; HotEvictionAlgorithm and WarmEvictionAlgorithm override it
-// per-tier. All three accept the zero value, EvictionSieve, or
-// EvictionCachaner.
-//
-// This function is a pure check — it does not mutate s.
+// validateEvictionAlgorithm checks the eviction policy selection for both
+// tiers: the shared EvictionAlgorithm sets the default, Hot/Warm overrides
+// apply per tier, all three accept the zero value, EvictionSieve, or
+// EvictionCachaner. A pure check — it does not mutate s.
 func validateEvictionAlgorithm(ec *errCollector, s *Storage) {
 	for _, algo := range []struct {
 		path  string
@@ -2171,8 +2022,8 @@ func validateEvictionAlgorithm(ec *errCollector, s *Storage) {
 	}
 }
 
-// isKnownHTTPMethod returns true for standard HTTP methods accepted in
-// route match.methods. Non-standard methods are rejected at parse time.
+// isKnownHTTPMethod reports whether m is a standard HTTP method accepted in
+// route match.methods; non-standard methods are rejected at parse time.
 func isKnownHTTPMethod(m string) bool {
 	switch m {
 	case "GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "TRACE":
@@ -2183,9 +2034,9 @@ func isKnownHTTPMethod(m string) bool {
 
 // ---- ByteSize YAML unmarshalling ----
 
-// UnmarshalYAML implements yaml.Unmarshaler for ByteSize. Accepted
-// forms: an integer (bytes) or a string suffixed with B/KB/KiB/MB/MiB/
-// GB/GiB/TB/TiB/Ko/Mo/Go/To (case-insensitive).
+// UnmarshalYAML implements yaml.Unmarshaler for ByteSize: an integer (bytes)
+// or a string suffixed with B/KB/KiB/MB/MiB/GB/GiB/TB/TiB/Ko/Mo/Go/To
+// (case-insensitive).
 func (b *ByteSize) UnmarshalYAML(value *yaml.Node) error {
 	switch value.Kind {
 	case yaml.ScalarNode:
@@ -2211,8 +2062,8 @@ func (b ByteSize) Bytes() int64 { return int64(b) }
 // IsZero reports whether the ByteSize is zero so yaml.v3 omitempty works.
 func (b ByteSize) IsZero() bool { return int64(b) == 0 }
 
-// MarshalYAML emits ByteSize as its human-readable string form (e.g. "2Go")
-// so the YAML representation matches what operators write in config files.
+// MarshalYAML emits ByteSize as its human-readable string form (e.g. "2Go"),
+// matching what operators write in config files.
 func (b ByteSize) MarshalYAML() (interface{}, error) {
 	if b == 0 {
 		return 0, nil
@@ -2221,7 +2072,7 @@ func (b ByteSize) MarshalYAML() (interface{}, error) {
 }
 
 // MarshalJSON emits ByteSize as its human-readable string form so the
-// JSON representation in the dashboard matches the YAML representation.
+// dashboard's JSON matches the YAML representation.
 func (b ByteSize) MarshalJSON() ([]byte, error) {
 	if b == 0 {
 		return []byte("0"), nil
@@ -2244,8 +2095,8 @@ func (b ByteSize) String() string {
 	}
 }
 
-// byteSizeUnits maps the uppercased unit suffix to its multiplier.
-// Unknown units are rejected by parseByteSize.
+// byteSizeUnits maps the uppercased unit suffix to its multiplier; unknown
+// units are rejected by parseByteSize.
 var byteSizeUnits = map[string]float64{
 	"":    1,
 	"B":   1,
@@ -2298,14 +2149,11 @@ func parseByteSize(s string) (int64, error) {
 }
 
 // validateStatusTTL resolves the route's negative-caching policy via
-// api.NewStatusTTLMap — the single parser and overlap checker — and
-// stores the built policy on the config, consuming the raw map the
-// decoder left behind. A nil raw map means the policy is already
-// resolved (programmatic construction) or absent (no negative caching);
-// rebuilding would clobber it. After Validate, the policy is the only
-// stored form: consumers (cache handler, builder, dashboard) read it
-// via Policy() and its enumeration methods; the raw map never escapes
-// the config layer.
+// api.NewStatusTTLMap — the single parser and overlap checker — and stores the
+// built policy on the config, consuming the raw map the decoder left behind.
+// A nil raw map means the policy is already resolved (programmatic
+// construction) or absent; rebuilding would clobber it. After Validate, the
+// policy is the only stored form; the raw map never escapes the config layer.
 func validateStatusTTL(ec *errCollector, path string, n *NegativeTTLConfig) {
 	if n.raw == nil {
 		return
@@ -2321,53 +2169,45 @@ func validateStatusTTL(ec *errCollector, path string, n *NegativeTTLConfig) {
 
 // ---- negative_ttl YAML unmarshalling ----
 
-// NegativeTTLConfig is the decoded form of the negative_ttl config
-// key, which accepts two shapes under one name so operators keep a
-// single mental slot for negative caching:
-//
-//	negative_ttl: 30s                           # default-set shorthand
-//	negative_ttl: {404: 1m, 5xx: 10s, 410: 0} # per-status map
-//
-// Both forms normalize to one map at decode time: the scalar expands
-// to the default set (404/405/410/501) via api.DefaultNegTTLMap, the
-// map is the complete policy (no implicit fallback statuses). Validate
-// then builds the *api.StatusTTLPolicy from that map and drops the
-// map: the policy is the single stored representation, and its
-// enumeration methods (Entries, CoversAnything) are how consumers see
-// the policy — no second shape to drift against. Key format, bounds,
-// and overlaps are validated by Validate via api.NewStatusTTLMap;
-// only the shape is decided here.
+// NegativeTTLConfig is the decoded form of the negative_ttl config key, which
+// accepts two shapes under one name so operators keep a single mental slot
+// for negative caching — `negative_ttl: 30s` (shorthand expanding to the
+// default error set 404/405/410/501 via api.DefaultNegTTLMap) or
+// `negative_ttl: {404: 1m, 5xx: 10s, 410: 0}` (the complete per-status
+// policy, no implicit fallback statuses). Both normalize to one map at
+// decode; Validate builds the *api.StatusTTLPolicy from it and drops the map
+// — the policy is the single stored representation, its enumeration methods
+// (Entries, CoversAnything) are how consumers see it. Key format, bounds, and
+// overlaps are validated by Validate via api.NewStatusTTLMap; only the shape
+// is decided here.
 type NegativeTTLConfig struct {
-	// raw holds the decoded map between UnmarshalYAML and Validate;
-	// nil afterwards. It never leaves the config layer.
+	// raw holds the decoded map between UnmarshalYAML and Validate; nil
+	// afterwards. It never leaves the config layer.
 	raw map[string]time.Duration
-	// policy is the resolved *api.StatusTTLPolicy, built once by
-	// Validate. Nil when the route has no negative caching.
+	// policy is the resolved *api.StatusTTLPolicy, built once by Validate; nil
+	// when the route has no negative caching.
 	policy *api.StatusTTLPolicy
 }
 
 // Policy returns the resolved negative-caching policy, built once by
-// Validate via api.NewStatusTTLMap. Nil when the route has no
-// negative caching. Consumers must not construct the policy
-// themselves: a config that passed Validate already has it.
+// Validate via api.NewStatusTTLMap; nil when the route has none. Consumers
+// must not construct it themselves: a config that passed Validate already
+// has it.
 func (n NegativeTTLConfig) Policy() *api.StatusTTLPolicy {
 	return n.policy
 }
 
 // IsZero reports whether any negative-caching policy is configured, so
-// yaml.v3 omitempty drops the key when empty. A policy resolved by
-// Validate also counts as configured.
+// yaml.v3 omitempty drops the key when empty; a policy resolved by Validate
+// also counts as configured.
 func (n NegativeTTLConfig) IsZero() bool {
 	return len(n.raw) == 0 && n.policy == nil
 }
 
-// durationValue decodes one TTL scalar. yaml.v3's native
-// time.Duration decoding rejects bare numbers like `0` or `30` (a
-// plain int, not "30s"), so entries decode through the same
-// scalar-or-parse path the ByteSize type uses: numbers are treated as
-// seconds, strings as duration literals ("30s", "1m"). Both
-// negative_ttl forms share it, so `negative_ttl: 30` and
-// `negative_ttl: {404: 30}` mean the same 30 seconds.
+// durationValue decodes one TTL scalar: yaml.v3's native time.Duration
+// decoding rejects bare numbers, so entries share the ByteSize scalar-or-parse
+// path — numbers mean seconds, strings are duration literals; both forms
+// agree (`negative_ttl: 30` and `{404: 30}` both mean 30 seconds).
 type durationValue time.Duration
 
 func (d *durationValue) UnmarshalYAML(value *yaml.Node) error {
@@ -2376,8 +2216,8 @@ func (d *durationValue) UnmarshalYAML(value *yaml.Node) error {
 	}
 	var dur time.Duration
 	if err := value.Decode(&dur); err != nil {
-		// Not a duration literal; a bare number means seconds
-		// (mirrors "0" disabling a status in the map example).
+		// Not a duration literal; a bare number means seconds (mirrors "0"
+		// disabling a status in the map example).
 		var secs float64
 		if ferr := value.Decode(&secs); ferr != nil || secs < 0 {
 			return fmt.Errorf("invalid duration %q", value.Value)
@@ -2388,9 +2228,9 @@ func (d *durationValue) UnmarshalYAML(value *yaml.Node) error {
 	return nil
 }
 
-// UnmarshalYAML implements yaml.Unmarshaler for the negative_ttl key:
-// a duration scalar (shorthand for the default error statuses), or a
-// map of status codes/classes to durations (complete policy).
+// UnmarshalYAML implements yaml.Unmarshaler for the negative_ttl key: a
+// duration scalar (shorthand for the default error statuses) or a map of
+// status codes/classes to durations (complete policy).
 func (n *NegativeTTLConfig) UnmarshalYAML(value *yaml.Node) error {
 	switch value.Kind {
 	case yaml.ScalarNode:
@@ -2415,25 +2255,21 @@ func (n *NegativeTTLConfig) UnmarshalYAML(value *yaml.Node) error {
 	}
 }
 
-// NegTTLScalar builds the scalar shorthand's policy programmatically
-// (tests, SDK): d applies to the default error set. Non-positive d
-// yields no negative caching. Delegates to NegTTLMap over the default
-// expansion — one construction path for both forms, so they can never
-// disagree about what a scalar expands to.
+// NegTTLScalar builds the scalar shorthand's policy programmatically (tests,
+// SDK): d applies to the default error set; non-positive d yields no negative
+// caching. Delegates to NegTTLMap over the default expansion — one
+// construction path for both forms, so they can never disagree.
 func NegTTLScalar(d time.Duration) NegativeTTLConfig {
-	// An error here is impossible: DefaultNegTTLMap emits only keys
-	// this parser accepts (exact codes of the default set, d > 0).
-	// Swallowing rather than panicking keeps the constructor total,
-	// matching the config-file path where d <= 0 means "no policy".
+	// An error here is impossible: DefaultNegTTLMap emits only keys this
+	// parser accepts; swallowing it keeps the constructor total, matching the
+	// config-file path where d <= 0 means "no policy".
 	neg, _ := NegTTLMap(api.DefaultNegTTLMap(d))
 	return neg
 }
 
-// NegTTLMap builds a per-status policy programmatically. Keys use
-// the same "404" / "5xx" format as YAML. An invalid map is rejected
-// here, not deferred to Validate — an unrepresentable policy is a
-// programming error, and returning an error keeps the caller from
-// storing a config that could never load.
+// NegTTLMap builds a per-status policy programmatically; keys use the same
+// "404" / "5xx" format as YAML. An invalid map is rejected here, not deferred
+// to Validate — an unrepresentable policy is a programming error.
 func NegTTLMap(m map[string]time.Duration) (NegativeTTLConfig, error) {
 	p, err := api.NewStatusTTLMap(m)
 	if err != nil {
@@ -2442,9 +2278,9 @@ func NegTTLMap(m map[string]time.Duration) (NegativeTTLConfig, error) {
 	return NegativeTTLConfig{policy: p}, nil
 }
 
-// MarshalYAML emits the map form, rebuilt from the policy's entries:
-// it round-trips through UnmarshalYAML with the same semantics (the
-// scalar shorthand is canonical only at input).
+// MarshalYAML emits the map form rebuilt from the policy's entries; it
+// round-trips through UnmarshalYAML with the same semantics (the scalar
+// shorthand is canonical only at input).
 func (n NegativeTTLConfig) MarshalYAML() (any, error) {
 	m := make(map[string]time.Duration, len(n.policy.Entries()))
 	for _, e := range n.policy.Entries() {
@@ -2453,10 +2289,10 @@ func (n NegativeTTLConfig) MarshalYAML() (any, error) {
 	return m, nil
 }
 
-// MarshalJSON emits the map form for the dashboard's JSON surfaces,
-// rebuilt from the policy's entries. json.Marshal renders an empty
-// map as {} and omits it via omitempty; the policy — not a stored
-// raw map — is the single representation.
+// MarshalJSON emits the map form for the dashboard's JSON surfaces, rebuilt
+// from the policy's entries; json.Marshal renders an empty map as {} and
+// omits it via omitempty — the policy, not a stored raw map, is the single
+// representation.
 func (n NegativeTTLConfig) MarshalJSON() ([]byte, error) {
 	m := make(map[string]time.Duration, len(n.policy.Entries()))
 	for _, e := range n.policy.Entries() {

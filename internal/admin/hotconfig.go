@@ -1,25 +1,18 @@
 package admin
 
-// Hot-config wire types for GET /v1/config/hot and
-// POST /v1/config/hot (issue #815): the runtime-tunable knob surface
-// behind `bouine config get/set/diff`.
-//
-// Unstable: the knob set grows additively as more components gain
-// hot-apply support.
-
-// HotKnob describes one runtime-tunable config knob.
+// HotKnob describes one runtime-tunable config knob of the GET/POST
+// /v1/config/hot surface behind `bouine config get/set/diff` (issue #815;
+// Unstable — the knob set grows additively as components gain hot-apply).
 type HotKnob struct {
 	Key   string `json:"key"`
 	Value string `json:"value"`
-	// Source is "file" when the running value matches an explicit
-	// boot-config value, "default" when it matches the effective value
-	// the file left to built-in defaults, or "runtime" when it was
-	// changed through this surface and diverges - the drift
-	// `bouine config diff` reports.
+	// Source is "file" (matches an explicit boot-config value), "default"
+	// (file left it to built-in defaults), or "runtime" (changed via this
+	// surface) — the drift `bouine config diff` reports.
 	Source string `json:"source"`
-	// FileValue is the effective boot value: what a restart restores.
-	// For a knob the file leaves at zero this is the built-in default
-	// (e.g. 24h0m0s for cluster.ban_ttl), not "0".
+	// FileValue is the effective boot value — what a restart restores; for a knob
+	// the file leaves at zero this is the built-in default (e.g. 24h0m0s for
+	// cluster.ban_ttl), not "0".
 	FileValue   string `json:"file_value,omitempty"`
 	Default     string `json:"default,omitempty"`
 	Description string `json:"description,omitempty"`
@@ -29,8 +22,8 @@ type HotKnob struct {
 type HotSetRequest struct {
 	Key   string `json:"key"`
 	Value string `json:"value"`
-	// DryRun validates the value and reports the would-be change
-	// without applying it (bouine config set --dry-run).
+	// DryRun validates and reports the would-be change without applying it
+	// (bouine config set --dry-run).
 	DryRun bool `json:"dry_run,omitempty"`
 }
 
@@ -43,12 +36,11 @@ type HotSetResult struct {
 	NewValue string `json:"new_value"`
 	// Applied is false exactly when DryRun was requested.
 	Applied bool `json:"applied"`
-	// Peers is the number of cluster peers that acknowledged the
-	// fan-out of an applied set (strong mode HTTP fan-out; 0 on a
-	// single node, dry run, or eventual-mode cluster).
+	// Peers is the number of peers that acknowledged the fan-out of an applied
+	// set (strong mode; 0 on single node, dry run, or eventual mode).
 	Peers int `json:"peers,omitempty"`
-	// Warning is the ephemeral-change notice the CLI must surface:
-	// a runtime override is lost at the next restart.
+	// Warning is the ephemeral-change notice the CLI must surface: a runtime
+	// override is lost at the next restart.
 	Warning string `json:"warning,omitempty"`
 }
 

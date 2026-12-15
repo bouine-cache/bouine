@@ -8,13 +8,10 @@ import (
 	"github.com/bouine-cache/bouine/internal/observability"
 )
 
-// StatusReport is the JSON document served by GET /v1/status and
-// rendered by `bouine status` (issue #813): the node's one-glance
-// operational overview: identity, cache counters, upstream pool
-// health, cluster view, and evaluated insight rules.
-//
-// Unstable: the admin-surface epic (#812..#817) may still adjust
-// sections additively.
+// StatusReport is the JSON document served by GET /v1/status and rendered by
+// `bouine status` (issue #813): identity, cache counters, upstream pool health,
+// cluster view, and evaluated insight rules. Unstable: the admin-surface epic
+// (#812..#817) may still adjust sections additively.
 //
 //nolint:govet // fieldalignment: field order mirrors the wire JSON order
 type StatusReport struct {
@@ -23,21 +20,17 @@ type StatusReport struct {
 	Node     StatusNode      `json:"node"`
 	Cluster  StatusCluster   `json:"cluster"`
 	Cache    StatusCache     `json:"cache"`
-	// CacheCluster is the cluster-aggregated cache section, present
-	// in the default cluster view (node=false, issue #971) when the
-	// fan-out covered more than this node — on a standalone node the
-	// aggregate would duplicate Cache. It sums the cumulative store
-	// stats of every answering peer; Cache stays the node-local view.
-	// Never mixes in the ring-window counters — those are a different
-	// number.
+	// CacheCluster is the cluster-aggregated cache section, present in the
+	// default cluster view (issue #971) when the fan-out covered more than this
+	// node; it sums the cumulative store stats of every answering peer (Cache
+	// stays node-local) and never mixes in the ring-window counters — those are
+	// a different number.
 	CacheCluster *StatusCacheCluster `json:"cache_cluster,omitempty"`
 }
 
-// StatusCacheCluster is the cluster-aggregated cache section
-// (issue #971): the sum of the cumulative store stats across the
-// peers that answered the fan-out. Partial is set when at least one
-// peer was unreachable or answered stale; Peers names the
-// contributors.
+// StatusCacheCluster is the cluster-aggregated cache section (issue #971): the
+// sum of the cumulative store stats across the peers that answered the fan-out;
+// Partial is set when a peer was unreachable or stale, Peers names contributors.
 //
 //nolint:govet // fieldalignment: field order mirrors the wire JSON order
 type StatusCacheCluster struct {
@@ -46,10 +39,10 @@ type StatusCacheCluster struct {
 	Peers   []PeerCoverage `json:"peers,omitempty"`
 }
 
-// PeerCoverage names one peer that answered an aggregate fan-out and
-// whether its numbers came from the last-known (stale) summary
-// instead of a live answer (issue #971 phase 3: aggregates report
-// who answered, never silently substituting stale data).
+// PeerCoverage names one peer that answered an aggregate fan-out and whether
+// its numbers came from the last-known (stale) summary instead of a live answer
+// (issue #971 phase 3: aggregates report who answered, never silently
+// substituting stale data).
 type PeerCoverage struct {
 	Name  string `json:"name"`
 	Stale bool   `json:"stale,omitempty"`
@@ -63,18 +56,17 @@ type StatusNode struct {
 	StartedAt string `json:"started_at,omitempty"`
 	// UptimeSec is seconds since process start.
 	UptimeSec int64 `json:"uptime_sec"`
-	// Ready mirrors the /readyz gate. A drained node reports false
-	// here (drain marks the node not-ready), so `bouine status` is
-	// the fastest way to see a mid-drain pod.
+	// Ready mirrors the /readyz gate; a drained node reports false here, so
+	// `bouine status` is the fastest way to see a mid-drain pod.
 	Ready bool `json:"ready"`
-	// ConfigGen is the monotonically increasing config generation
-	// (boot = 1, each applied reload increments; issue #951). Compare
-	// across peers for the generation-skew convergence alarm.
+	// ConfigGen is the monotonically increasing config generation (boot = 1,
+	// each applied reload increments; issue #951); compare across peers for the
+	// generation-skew convergence alarm.
 	ConfigGen uint64 `json:"config_gen,omitempty"`
 }
 
-// StatusCache holds the node-local cache counters since boot. Tier
-// MaxBytes of 0 means unlimited (no configured budget).
+// StatusCache holds the node-local cache counters since boot; Tier MaxBytes
+// of 0 means unlimited (no configured budget).
 type StatusCache struct {
 	Hits      int64      `json:"hits"`
 	Misses    int64      `json:"misses"`
@@ -92,19 +84,17 @@ type StatusTier struct {
 	DiskBytes int64 `json:"disk_bytes,omitempty"`
 }
 
-// StatusPool is one upstream pool's target health snapshot. The
-// manual health override (bouine origins drain/restore, the
-// backend.set_health equivalent) is a separate write op; AdminOverride
-// is reserved for it and always "none" today.
+// StatusPool is one upstream pool's target health snapshot. The manual health
+// override (bouine origins drain/restore, the backend.set_health equivalent) is
+// a separate write op; AdminOverride is reserved for it and always "none" today.
 type StatusPool struct {
 	Name    string         `json:"name"`
 	Targets []StatusTarget `json:"targets"`
 }
 
-// StatusTarget reports one origin target's health-transition state.
-// Counters are consecutive streaks, not totals: the passive and probe
-// paths reset on restore. LastChange is empty when no transition was
-// recorded since boot.
+// StatusTarget reports one origin target's health-transition state. Counters
+// are consecutive streaks, not totals (reset on restore); LastChange is empty
+// when no transition was recorded since boot.
 type StatusTarget struct {
 	Addr              string `json:"addr"`
 	AdminOverride     string `json:"admin_override"`
@@ -116,10 +106,9 @@ type StatusTarget struct {
 	Healthy           bool   `json:"healthy"`
 }
 
-// StatusCluster is the cluster section. The default (cluster view)
-// fills the request counters from the dashboard aggregator's
-// one-round-trip peer-metrics collection; node-local mode (node=1)
-// lists peers (identity only, no request counters; those need a peer
+// StatusCluster is the cluster section: the default (cluster view) fills the
+// request counters from the dashboard aggregator's one-round-trip peer-metrics
+// collection; node-local mode lists peers identity-only (counters need a
 // fan-out).
 type StatusCluster struct {
 	Peers     []StatusPeer    `json:"peers,omitempty"`
@@ -134,11 +123,11 @@ type StatusPeer struct {
 	DataAddr  string `json:"data_addr,omitempty"`
 	Version   string `json:"version,omitempty"`
 	JoinedAt  string `json:"joined_at,omitempty"`
-	// Stale marks a peer that was unreachable during the last
-	// aggregation and whose numbers come from its last-known summary.
+	// Stale marks a peer unreachable during the last aggregation whose numbers
+	// come from its last-known summary.
 	Stale bool `json:"stale,omitempty"`
-	// Requests/Hits/Misses are ring-window counters; only populated
-	// in cluster mode (they require the peer fan-out).
+	// Requests/Hits/Misses are ring-window counters; only populated in cluster
+	// mode (they require the peer fan-out).
 	Requests int64 `json:"requests,omitempty"`
 	Hits     int64 `json:"hits,omitempty"`
 	Misses   int64 `json:"misses,omitempty"`
@@ -152,9 +141,8 @@ type StatusPeerFetch struct {
 	AvgLatencyMs float64 `json:"avg_latency_ms"`
 }
 
-// StatusInsight is one evaluated insight rule, mapped from the
-// dashboard insights engine (same rules the dashboard renders; no
-// separate engine).
+// StatusInsight is one evaluated insight rule, mapped from the dashboard
+// insights engine (same rules the dashboard renders; no separate engine).
 type StatusInsight struct {
 	ID       string   `json:"id"`
 	Severity string   `json:"severity"`
@@ -166,9 +154,9 @@ type StatusInsight struct {
 	Routes   []string `json:"routes,omitempty"`
 }
 
-// FormatStatusTime renders a Unix-nanosecond timestamp as RFC3339 for
-// the wire, or "" when zero. Keeping the conversion here means engine
-// closures stay free of formatting concerns.
+// FormatStatusTime renders a Unix-nanosecond timestamp as RFC3339 for the wire,
+// or "" when zero; keeping the conversion here keeps engine closures free of
+// formatting concerns.
 func FormatStatusTime(unixNano int64) string {
 	if unixNano == 0 {
 		return ""

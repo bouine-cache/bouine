@@ -1,11 +1,7 @@
-// Package tracing provides OpenTelemetry span instrumentation for
-// bouine's data-plane layers. Each layer wraps its inbound handler
-// with a single span so distributed traces show L1 → L2 → L4 → L5
-// as nested children.
-//
-// A nil tracer is always safe to use — all helpers no-op when the
-// SDK is not configured, so single-node deployments without a trace
-// exporter work unchanged.
+// Package tracing provides OpenTelemetry span instrumentation for the data-plane
+// layers: each layer wraps its inbound handler with one span, so traces show
+// L1 → L2 → L4 → L5 as nested children. A nil tracer is always safe — all helpers
+// no-op when the SDK is not configured.
 package tracing
 
 import (
@@ -32,38 +28,35 @@ const tracerName = "bouine"
 // shutdownTimeout bounds the tracer provider flush on process exit.
 const shutdownTimeout = 5 * time.Second
 
-// Span re-exports otel's trace.Span so L3 code can hold and end spans
-// without importing go.opentelemetry.io directly (depguard).
+// Span re-exports otel's trace.Span so L3 code can hold and end spans without
+// importing go.opentelemetry.io directly (depguard).
 type Span = trace.Span
 
-// otelUserValueKey is where FastHTTPMiddleware stores the server span
-// context. It is Background-based, so it is safe to retain past handler
-// return, unlike the RequestCtx itself.
+// otelUserValueKey is where FastHTTPMiddleware stores the server span context:
+// Background-based, so safe to retain past handler return (unlike RequestCtx).
 const otelUserValueKey = "otel.ctx"
 
-// tracerEnabled is set to true when InitTracer configures a real exporter.
-// When false, StartSpan returns a no-op span without calling into the OTel
-// global tracer, avoiding ~3 allocations per fetch on the miss path.
+// tracerEnabled is set when InitTracer configures a real exporter; when false,
+// StartSpan no-ops without touching the OTel global tracer, saving ~3 allocations
+// per fetch on the miss path.
 var tracerEnabled atomic.Bool
 
-// hoistMode records what InitTracer's sampler deterministically drops, so
-// the middleware and origin-span helpers can skip the attribute building
-// and the SDK Start call entirely for requests the sampler provably will
-// not record. It is the mirror of the sampler InitTracer installs and
-// must only be written by InitTracer — a directly-installed provider
-// (tests, tracingtest) leaves it at hoistNone, which degrades to the
-// pre-hoist behavior: call the SDK and build attributes unconditionally.
+// hoistMode records what InitTracer's sampler deterministically drops, so the
+// middleware and origin-span helpers skip attribute building and the SDK Start
+// call for requests the sampler provably will not record. It is the mirror of
+// the sampler InitTracer installs and is only written by InitTracer: a directly
+// installed provider (tests, tracingtest) leaves it at hoistNone, degrading to
+// unconditional SDK calls.
 type hoistMode int32
 
 const (
-	// hoistNone mirrors AlwaysSample: every span records, so there is
-	// nothing to hoist and attributes are never wasted.
+	// hoistNone mirrors AlwaysSample: every span records, nothing to hoist.
 	hoistNone hoistMode = iota
 	// hoistAll mirrors NeverSample: nothing records, ever.
 	hoistAll
-	// hoistUnsampledParent mirrors ParentBased(TraceIDRatioBased):
-	// an unsampled parent (remote or local) deterministically drops the
-	// child, so the whole span pipeline can be skipped for it.
+	// hoistUnsampledParent mirrors ParentBased(TraceIDRatioBased): an unsampled
+	// parent (remote or local) deterministically drops the child, so the whole
+	// span pipeline can be skipped for it.
 	hoistUnsampledParent
 )
 
@@ -74,20 +67,13 @@ func Tracer() trace.Tracer {
 	return otel.Tracer(tracerName)
 }
 
-// FastHTTPMiddleware wraps a fasthttp.RequestHandler with an OTel span
-// named spanName. The span inherits trace context from the incoming
-// request headers via W3C TraceContext (fasthttpHeaderCarrier).
-// When no tracer is configured, the wrapped handler runs untouched.
-//
-// The sampler's drop decision is hoisted ahead of the attribute building
-// (finding F4): the four attribute strings are byte→string conversions
-// the request goroutine pays only to learn "don't sample" when the
-// sampler drops. For the configurations where the drop is provable
-// (NeverSample; ParentBased with an unsampled parent) the whole SDK
-// Start call is skipped too; for indeterminate cases (root spans under
-// a ratio sampler — the trace ID is generated inside the SDK) the span
-// starts without attributes and sets them only when recording, so a
-// dropped root never pays for attributes either.
+// FastHTTPMiddleware wraps a fasthttp.RequestHandler with an OTel span named
+// spanName, inheriting trace context from the incoming W3C TraceContext headers.
+// The sampler's drop decision is hoisted ahead of attribute building (finding F4):
+// where the drop is provable (NeverSample; ParentBased with an unsampled parent)
+// the SDK Start call is skipped too; for indeterminate cases (root spans under a
+// ratio sampler) the span starts bare and sets attributes only when recording.
+// No tracer configured → the handler runs untouched.
 func FastHTTPMiddleware(spanName string, next fasthttp.RequestHandler) fasthttp.RequestHandler {
 	t := Tracer()
 	return func(ctx *fasthttp.RequestCtx) {
@@ -99,28 +85,22 @@ func FastHTTPMiddleware(spanName string, next fasthttp.RequestHandler) fasthttp.
 		if ctx.IsTLS() {
 			scheme = "https"
 		}
-		// Use context.Background() as the extraction base — NOT ctx,
-		// which is *fasthttp.RequestCtx. The RequestCtx implements
-		// context.Context but gets reset by fasthttp after the handler
-		// returns. If it's in the span context's parent chain, the
-		// ReverseProxy's http.Transport goroutine (which outlives the
-		// handler) will access freed RequestCtx memory via
-		// context.parentCancelCtx.
+		// Extract on context.Background(), NOT the RequestCtx: fasthttp resets the
+		// ctx after the handler returns, and a RequestCtx in the span's parent chain
+		// would let the ReverseProxy transport goroutine (which outlives the handler)
+		// touch freed RequestCtx memory.
 		extractedCtx := ExtractFastHTTP(context.Background(), &ctx.Request.Header)
 		switch hoistMode(samplerHoist.Load()) {
 		case hoistAll:
-			// NeverSample drops every span; the parent span context is
-			// still published so downstream origin spans keep the
-			// (unsampled) trace-id chain.
+			// NeverSample drops every span but still publishes the parent context so
+			// downstream origin spans keep the (unsampled) trace-id chain.
 			ctx.SetUserValue(otelUserValueKey, extractedCtx)
 			next(ctx)
 			return
 		case hoistUnsampledParent:
-			// ParentBased(TraceIDRatioBased): an unsampled remote parent
-			// deterministically drops the child. Keep extractedCtx as
-			// the published context — it already carries the remote
-			// span context, so children and logs can still read the trace
-			// ID without a span ever being created.
+			// An unsampled remote parent deterministically drops the child; keep
+			// publishing extractedCtx so children and logs can still read the trace ID
+			// without a span being created.
 			if sc := trace.SpanContextFromContext(extractedCtx); sc.IsRemote() && !sc.IsSampled() {
 				ctx.SetUserValue(otelUserValueKey, extractedCtx)
 				next(ctx)
@@ -144,9 +124,8 @@ func FastHTTPMiddleware(spanName string, next fasthttp.RequestHandler) fasthttp.
 	}
 }
 
-// SpanContextFromRequest returns the span context stored by
-// FastHTTPMiddleware, or Background when the request never passed
-// through it. Never carries the RequestCtx.
+// SpanContextFromRequest returns the span context stored by FastHTTPMiddleware,
+// or Background when the request never passed through it; never the RequestCtx.
 func SpanContextFromRequest(ctx *fasthttp.RequestCtx) context.Context {
 	if c, ok := ctx.UserValue(otelUserValueKey).(context.Context); ok {
 		return c
@@ -154,16 +133,12 @@ func SpanContextFromRequest(ctx *fasthttp.RequestCtx) context.Context {
 	return context.Background()
 }
 
-// StartOriginSpan starts the "bouine.origin" span for an origin fetch,
-// parented on the client's trace. method and path are byte slices so the
-// disabled-tracer path converts nothing; route is the bounded route label
-// (http.route), never the raw path. The sampler-drop hoist mirrors
-// FastHTTPMiddleware (finding F4): under NeverSample the span pipeline is
-// skipped outright, and under ParentBased a parent span context that is
-// valid but unsampled deterministically drops the child — origin spans
-// are only ever children, so no attribute is built for a span that cannot
-// record. Indeterminate parents (no valid span context — a ratio-sampled
-// root) start the span bare and set attributes only when recording.
+// StartOriginSpan starts the "bouine.origin" span for an origin fetch, parented
+// on the client's trace; method/path are []byte so the disabled path converts
+// nothing, route is the bounded route label (never the raw path). The sampler-drop
+// hoist mirrors FastHTTPMiddleware (finding F4): provable drops skip the span
+// pipeline, indeterminate parents start bare and set attributes only when
+// recording.
 func StartOriginSpan(parent context.Context, method, path []byte, pool, route string) (context.Context, trace.Span) {
 	if !tracerEnabled.Load() {
 		return parent, trace.SpanFromContext(parent)
@@ -194,11 +169,8 @@ func StartOriginSpan(parent context.Context, method, path []byte, pool, route st
 	return ctx, span
 }
 
-// StartSpan is a thin helper that starts a child span in ctx and
-// returns the enriched context. The caller is responsible for calling
-// span.End(). When no tracer is configured (InitTracer was not called
-// or had no endpoint), this is a no-op that returns ctx and a no-op
-// span without allocating.
+// StartSpan starts a child span in ctx and returns the enriched context; the
+// caller must call span.End(). No tracer configured → no-op, zero allocation.
 func StartSpan(ctx context.Context, name string, attrs ...attribute.KeyValue) (context.Context, trace.Span) {
 	if !tracerEnabled.Load() {
 		return ctx, trace.SpanFromContext(ctx)
@@ -209,15 +181,13 @@ func StartSpan(ctx context.Context, name string, attrs ...attribute.KeyValue) (c
 	return ctx, span
 }
 
-// TracerEnabled reports whether InitTracer has configured a real tracer.
-// Callers on hot paths can use this to skip span creation overhead
-// (context.WithValue, cancelCtx allocation) when tracing is not configured.
+// TracerEnabled reports whether InitTracer configured a real tracer; hot paths
+// use it to skip span-creation overhead when tracing is off.
 func TracerEnabled() bool {
 	return tracerEnabled.Load()
 }
 
-// RecordError records err on span and sets the span status to Error.
-// Safe to call with a nil span.
+// RecordError records err on span and sets the status to Error; nil-safe.
 func RecordError(span trace.Span, err error) {
 	if err == nil || span == nil {
 		return
@@ -226,18 +196,16 @@ func RecordError(span trace.Span, err error) {
 	span.SetStatus(codes.Error, err.Error())
 }
 
-// InitTracer configures the global OTel TracerProvider from cfg.
-// When cfg.Endpoint is empty the existing no-op provider remains.
-// Returns a shutdown function that must be called on process exit
-// to flush buffered spans.
+// InitTracer configures the global OTel TracerProvider from cfg; empty endpoint
+// keeps the no-op provider. The returned shutdown function must be called on
+// process exit to flush buffered spans.
 func InitTracer(ctx context.Context, cfg TracingConfig) (func(), error) {
 	if cfg.Endpoint == "" {
 		return func() {}, nil
 	}
 	tracerEnabled.Store(true)
-	// otlptracehttp.WithEndpoint expects "host:port" without a scheme.
-	// The OTEL_EXPORTER_OTLP_ENDPOINT env var (and some YAML configs)
-	// include the "http://" or "https://" prefix, so strip it here.
+	// otlptracehttp.WithEndpoint wants host:port without a scheme; strip a
+	// http(s):// prefix some env vars and YAML configs carry.
 	endpoint := strings.TrimPrefix(cfg.Endpoint, "https://")
 	endpoint = strings.TrimPrefix(endpoint, "http://")
 	exp, err := otlptracehttp.New(ctx,
@@ -248,11 +216,9 @@ func InitTracer(ctx context.Context, cfg TracingConfig) (func(), error) {
 		return func() {}, fmt.Errorf("otlp exporter: %w", err)
 	}
 
-	// ParentBased(TraceIDRatioBased) fixes trace stitching for chains that
-	// arrive sampled (CDN → L1 → L2): under the bare TraceIDRatioBased the
-	// sampled-flag of an incoming traceparent was ignored and a sampled
-	// trace could silently drop hops (finding F4/D2). SamplingRate 0 and 1
-	// keep their exact Always/Never semantics. The hoist mode published
+	// ParentBased(TraceIDRatioBased) fixes trace stitching for chains that arrive
+	// sampled (CDN → L1 → L2): the bare TraceIDRatioBased ignored the sampled flag
+	// and could silently drop hops (finding F4/D2). The hoist mode published
 	// alongside is the mirror of this choice; both must change together.
 	sample := sdktrace.AlwaysSample()
 	hoist := hoistNone
@@ -279,15 +245,14 @@ func InitTracer(ctx context.Context, cfg TracingConfig) (func(), error) {
 		)),
 	)
 	otel.SetTracerProvider(tp)
-	// Install W3C TraceContext + Baggage as the global propagator so that
-	// InjectHTTP can stamp outbound upstream requests with traceparent headers.
+	// Install W3C TraceContext + Baggage globally so InjectHTTP can stamp outbound
+	// upstream requests with traceparent headers.
 	otel.SetTextMapPropagator(propagation.NewCompositeTextMapPropagator(
 		propagation.TraceContext{},
 		propagation.Baggage{},
 	))
 
-	// Shutdown flushes the batcher on process exit, past the lifetime of the
-	// init ctx; use a fresh context with an explicit deadline.
+	// Shutdown flushes past the init ctx's lifetime: fresh context, explicit deadline.
 	shutdown := func() { //nolint:contextcheck // daemon-lifetime shutdown, init ctx must not be captured
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
 		defer cancel()
@@ -309,9 +274,8 @@ type TracingConfig struct {
 	SamplingRate float64 `yaml:"sampling_rate"`
 }
 
-// EnableForTest toggles span creation for tests in other packages that
-// install their own tracer provider via a test-support helper. Production
-// code must use InitTracer instead.
+// EnableForTest toggles span creation for tests that install their own tracer
+// provider; production code must use InitTracer.
 func EnableForTest(enabled bool) {
 	tracerEnabled.Store(enabled)
 }

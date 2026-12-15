@@ -1,7 +1,6 @@
-// Package tracingtest provides helpers for other packages' tests to install
-// a real tracer provider and W3C propagator for the tracing package. The
-// import of the testing package makes it unsuitable for production binaries;
-// it is only imported from _test.go files of other packages.
+// Package tracingtest installs a real tracer provider and W3C propagator for
+// other packages' tests. The testing import makes it unusable in production
+// binaries; import only from _test.go files.
 package tracingtest
 
 import (

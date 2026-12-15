@@ -6,25 +6,21 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 )
 
-// StartupMetrics holds Prometheus collectors for the startup path.
-// These are gauges and a histogram with no labels (or a single label
-// with a bounded set of values), well within the cardinality budget.
+// StartupMetrics holds the startup-path collectors; label cardinality is bounded
+// (single label, ≤4 condition values) within the budget.
 type StartupMetrics struct {
-	// StartupPhase is the current startup phase:
-	// 0=init, 1=loading_warm, 2=loading_wal, 3=recompute_stats,
-	// 4=cluster_join, 5=ready.
+	// StartupPhase is the current phase: 0=init, 1=loading_warm, 2=loading_wal,
+	// 3=recompute_stats, 4=cluster_join, 5=ready.
 	StartupPhase *prometheus.GaugeVec
-	// StartupConditionReady reports 1 when a named readiness condition
-	// is true, 0 when false. Label: condition (bounded to ≤4 values).
+	// StartupConditionReady reports 1/0 for a named readiness condition; the
+	// condition label is bounded (≤4 values).
 	StartupConditionReady *prometheus.GaugeVec
-	// StartupDurationSeconds measures total startup time from process
-	// start to all readiness conditions met.
+	// StartupDurationSeconds measures process start → all readiness conditions met.
 	StartupDurationSeconds prometheus.Histogram
 }
 
-// NewStartupMetrics creates and registers startup metrics on the given
-// registry. Nil registry is treated as a no-op (metrics are created but
-// not registered — useful for tests).
+// NewStartupMetrics registers startup metrics on reg; nil reg is a no-op
+// (collectors created, not registered — tests).
 func NewStartupMetrics(reg *prometheus.Registry) *StartupMetrics {
 	m := &StartupMetrics{
 		StartupPhase: prometheus.NewGaugeVec(prometheus.GaugeOpts{

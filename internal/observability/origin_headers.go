@@ -32,9 +32,8 @@ type HeaderAuditSummary struct {
 	HasSurrogateKeyPct float64
 }
 
-// OriginHeaderRing is a fixed-size circular buffer that samples origin
-// response headers to audit Cache-Control, ETag, Last-Modified, and
-// Surrogate-Key presence per upstream pool.
+// OriginHeaderRing is a fixed-size circular buffer sampling origin response
+// headers to audit Cache-Control/ETag/Last-Modified/Surrogate-Key presence per pool.
 type OriginHeaderRing struct {
 	samples [originHeaderRingCap]HeaderSample
 	head    int
@@ -47,12 +46,8 @@ func NewOriginHeaderRing() *OriginHeaderRing {
 	return &OriginHeaderRing{}
 }
 
-// Sample records a single origin response header audit. Called from
-// the data plane after receiving an origin response. The caller is
-// responsible for sampling decisions (e.g. 1:100) to limit overhead.
-
-// SampleFastHTTP records a single origin response header audit from a
-// fasthttp.ResponseHeader. Called from the fasthttp data-plane middleware.
+// SampleFastHTTP records one origin response header audit from a fasthttp
+// response header; the caller owns the sampling decision (e.g. 1:100).
 func (r *OriginHeaderRing) SampleFastHTTP(pool string, h *fasthttp.ResponseHeader, statusCode int) {
 	if h == nil {
 		return

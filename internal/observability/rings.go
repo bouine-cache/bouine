@@ -1,7 +1,3 @@
-// rings.go holds the in-memory ring buffers for the dashboard data
-// layer. Hot path: only atomic.Add calls. Rings are updated by a
-// background goroutine every 10s from live atomic accumulators.
-
 package observability
 
 import (
@@ -31,17 +27,14 @@ const (
 	// latencyHistBuckets is the number of fixed log-scale latency buckets
 	// recorded per request window (13 finite bands + 1 overflow).
 	latencyHistBuckets = 14
-	// routeRingCap is the max number of distinct routes tracked by the
-	// RouteRing. Best-effort: a few extra entries may appear under
-	// concurrent inserts before the cap is observed (same TOCTOU as
-	// URLRing). Entries only ever come from router-set labels
+	// routeRingCap is the max number of distinct routes tracked by the RouteRing.
+	// Best-effort (same TOCTOU as URLRing): entries come from router-set labels
 	// (config-derived); the cap is defense-in-depth.
 	routeRingCap = 256
 )
 
-// LatencyBoundsMs are the inclusive upper bounds (ms) for the first 13
-// latency histogram buckets; the 14th bucket captures everything above
-// the last bound. Index i holds requests with bound[i-1] < dur <= bound[i].
+// LatencyBoundsMs are the inclusive upper bounds (ms) for the first 13 histogram
+// buckets; the 14th captures everything above. Index i holds bound[i-1] < dur <= bound[i].
 var LatencyBoundsMs = [latencyHistBuckets - 1]int64{1, 2, 5, 10, 25, 50, 100, 250, 500, 1000, 2000, 5000, 10000}
 
 // latencyBucketIndex returns the histogram bucket for a duration in ms.
@@ -57,9 +50,8 @@ func latencyBucketIndex(durMs int64) int {
 // LatencyHistogram is a summed latency distribution over a window.
 type LatencyHistogram [latencyHistBuckets]int64
 
-// Percentile returns the upper bound (ms) of the bucket containing the
-// p-th percentile (0..1), or 0 when the histogram is empty. The overflow
-// bucket reports the last finite bound (i.e. ">10000ms" → 10000).
+// Percentile returns the bucket upper bound (ms) containing the p-th percentile
+// (0..1), or 0 when empty; the overflow bucket reports the last finite bound.
 func (h LatencyHistogram) Percentile(p float64) int64 {
 	var total int64
 	for _, c := range h {
@@ -82,9 +74,8 @@ func (h LatencyHistogram) Percentile(p float64) int64 {
 	return LatencyBoundsMs[len(LatencyBoundsMs)-1]
 }
 
-// Merge adds the counts from other into h element-wise, returning the
-// combined histogram. Used to aggregate latency distributions across
-// routes that share the same upstream pool.
+// Merge adds other's counts element-wise; used to aggregate latency distributions
+// across routes sharing an upstream pool.
 func (h LatencyHistogram) Merge(other LatencyHistogram) LatencyHistogram {
 	var out LatencyHistogram
 	for i := range h {
@@ -95,9 +86,8 @@ func (h LatencyHistogram) Merge(other LatencyHistogram) LatencyHistogram {
 
 // ── Request ring ─────────────────────────────────────────────────────
 
-// RequestBucket holds aggregated counters for one time window.
-// All five X-Cache categories are tracked so the dashboard can render
-// a full cache-breakdown donut.
+// RequestBucket holds one time window's aggregated counters; all five X-Cache
+// categories are tracked for the dashboard's cache-breakdown donut.
 type RequestBucket struct {
 	Requests    int64
 	Hits        int64
@@ -113,9 +103,9 @@ type RequestBucket struct {
 	Timestamp   int64            // unix seconds of window start
 }
 
-// RequestRing is a circular buffer of requestBuckets.
-// The live* fields are updated by the data-plane hot path via
-// atomic.Add and flushed into the ring every requestBucketSecs.
+// RequestRing is a circular buffer of requestBuckets; the live* fields are
+// updated by the hot path via atomic.Add and flushed into the ring every
+// requestBucketSecs by the background goroutine.
 type RequestRing struct {
 	mu      sync.RWMutex
 	buckets [requestBuckets]RequestBucket
@@ -135,9 +125,8 @@ type RequestRing struct {
 	liveLatHist     [latencyHistBuckets]atomic.Int64
 }
 
-// RecordRequest is called on the hot path for every completed request.
-// xCache is the value of the X-Cache response header ("HIT", "MISS",
-// "STALE", "BYPASS", "REVALIDATED"). Zero allocations — only atomic adds.
+// RecordRequest is the hot-path record for every completed request; xCache is
+// the X-Cache response value. Zero allocations — only atomic adds.
 func (r *RequestRing) RecordRequest(xCache string, statusCode int, durMs int64) {
 	r.liveRequests.Add(1)
 	switch xCache {
@@ -219,10 +208,10 @@ type RouteBucket struct {
 	Hits     int64
 	Misses   int64
 	Errors   int64 // HTTP 5xx
-	// Cookied counts requests carrying a non-empty Cookie header.
-	// The signal behind the cookie-bypass insight rule (ADR-0054): a
-	// route that stores responses while serving cookied traffic is the
-	// personalized-SSR leak shape unless bypass_on_cookie is on.
+	// Cookied counts requests carrying a non-empty Cookie header — the
+	// cookie-bypass insight signal (ADR-0054): a route storing responses
+	// while serving cookied traffic is the personalized-SSR leak shape
+	// unless bypass_on_cookie is on.
 	Cookied   int64
 	LatHist   LatencyHistogram
 	Timestamp int64
@@ -233,9 +222,8 @@ type RouteRing struct {
 	// live per-route accumulators
 	liveRoutes sync.Map      // string → *routeCounters
 	buckets    []RouteBucket // grows as routes are discovered
-	// size tracks the number of entries in liveRoutes for best-effort
-	// cap enforcement. A few extra entries may appear under concurrent
-	// inserts before the cap is observed (TOCTOU, same as URLRing).
+	// size tracks liveRoutes' entry count for best-effort cap enforcement; a few
+	// extra entries may appear under concurrent inserts (TOCTOU, same as URLRing).
 	size atomic.Int64
 	mu   sync.RWMutex
 }
@@ -249,14 +237,9 @@ type routeCounters struct {
 	latHist  [latencyHistBuckets]atomic.Int64
 }
 
-// RecordRoute is called on the hot path.
-// xCache is the X-Cache header value; "HIT" increments hits, "MISS" misses.
-// statusCode is used to track 5xx errors per route.
-// durMs is the request duration in milliseconds, used for per-route latency.
-// cookied reports whether the request carried a non-empty Cookie header —
-// the insight signal for cookie-bypass coverage (ADR-0054); it does not
-// feed Prometheus (no new label; cardinality rules §9).
-// New routes are silently dropped once routeRingCap distinct routes are
+// RecordRoute is the hot-path per-route record. cookied feeds the cookie-bypass
+// insight signal (ADR-0054) but never Prometheus (no new label; §9 cardinality
+// rules). New routes are silently dropped once routeRingCap distinct routes are
 // tracked (best-effort, same TOCTOU as URLRing).
 func (r *RouteRing) RecordRoute(route, xCache string, statusCode int, durMs int64, cookied bool) {
 	v, ok := r.liveRoutes.Load(route)
@@ -316,8 +299,8 @@ func (r *RouteRing) Flush(now time.Time) {
 	})
 }
 
-// RouteStats returns the latest aggregated stats per route over windowBuckets
-// minutes, including a sparkline of the most recent sparklinePoints buckets.
+// RouteStats returns the aggregated stats per route over windowBuckets minutes,
+// with a sparkline of the most recent sparklinePoints buckets.
 func (r *RouteRing) RouteStats(windowBuckets int) []RouteStat {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
@@ -396,8 +379,8 @@ type OpsLogEntry struct {
 	Timestamp int64  // unix seconds
 }
 
-// OpsLogRing is a circular buffer of the last opsLogCap operator actions.
-// It is safe for concurrent use and never allocates on Record after warm-up.
+// OpsLogRing is a circular buffer of the last opsLogCap operator actions;
+// never allocates on Record after warm-up.
 type OpsLogRing struct {
 	entries [opsLogCap]OpsLogEntry
 	head    int
@@ -449,9 +432,8 @@ type PeerBucket struct {
 	Reachable bool
 }
 
-// PeerRing is a sliding-window ring of peer health snapshots.
-// It records one sample per peer per 30s window and retains 30 minutes
-// of history (60 buckets per peer).
+// PeerRing is a sliding-window ring of peer health snapshots: one sample per
+// peer per 30s window, 30 minutes retained (60 buckets per peer).
 type PeerRing struct {
 	buckets []PeerBucket
 	mu      sync.Mutex
@@ -477,8 +459,8 @@ func (r *PeerRing) Record(nodeName string, reachable bool) {
 	r.mu.Unlock()
 }
 
-// PeerHealth returns the uptime percentage (0-100) per node over the
-// retention window. Nodes not seen are absent from the map.
+// PeerHealth returns the uptime percentage (0-100) per node over the retention
+// window; nodes not seen are absent.
 func (r *PeerRing) PeerHealth() map[string]float64 {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -614,8 +596,8 @@ func (ri *Rings) Load(path string) error {
 
 // ── Cluster summary ──────────────────────────────────────────────────
 
-// MetricsSummary is the compact struct returned by /v1/peer/metrics
-// and used for fan-out aggregation.
+// MetricsSummary is the compact struct returned by /v1/peer/metrics and used
+// for fan-out aggregation.
 //
 //nolint:govet // fieldalignment: snapshot struct on the cold admin/metrics path, not the hit path
 type MetricsSummary struct {
@@ -626,11 +608,9 @@ type MetricsSummary struct {
 	RouteStats []RouteStat
 	// Per-URL-prefix stats (top-N by request count)
 	URLStats []URLStat
-	// Store is the node's cumulative store stats (entries/bytes per
-	// tier, hits/misses/evictions since boot), added for issue #971 so
-	// cluster aggregates can sum the cache section. nil on peers too
-	// old to send it; the aggregator decodes with plain json.Unmarshal,
-	// so the additive field is wire-safe in both directions.
+	// Store is the node's cumulative store stats, added for issue #971 so cluster
+	// aggregates can sum the cache section; nil on peers too old to send it — the
+	// aggregator's plain json.Unmarshal keeps the additive field wire-safe both ways.
 	Store    *api.Stats
 	NodeName string
 }
@@ -646,8 +626,8 @@ func (ri *Rings) Summary() MetricsSummary {
 	}
 }
 
-// mergeRequestBuckets accumulates per-bucket counters and latency histogram
-// bins from all summaries into merged.
+// mergeRequestBuckets accumulates per-bucket counters and latency bins from all
+// summaries into merged.
 func mergeRequestBuckets(merged *MetricsSummary, summaries []MetricsSummary) {
 	for _, s := range summaries {
 		for i, b := range s.RequestSnap {
@@ -709,10 +689,9 @@ func mergeRouteStatsList(summaries []MetricsSummary) []RouteStat {
 	return out
 }
 
-// mergeURLStatsList sums counters for each URL across summaries, and
-// takes the max LastSeen. The stale/revalidated/bypass breakdown feeds
-// the cluster-mode keys listing (issue #971): KeysTopEntry renders
-// them but a single node's URLStats() used to drop them.
+// mergeURLStatsList sums counters for each URL across summaries and takes the
+// max LastSeen; the stale/revalidated/bypass breakdown feeds the cluster-mode
+// keys listing (issue #971), which a single node's URLStats() used to drop.
 func mergeURLStatsList(summaries []MetricsSummary) []URLStat {
 	urlAgg := make(map[string]*URLStat)
 	for _, s := range summaries {
@@ -744,12 +723,9 @@ func mergeURLStatsList(summaries []MetricsSummary) []URLStat {
 	return out
 }
 
-// MergeSummaries combines per-node metric snapshots into a single cluster-wide
-// summary. Rules:
-//   - Counters: sum
-//   - Ratios: weighted average
-//   - Latency p99: max
-//   - Latency histogram: element-wise sum across all peer summaries.
+// MergeSummaries combines per-node snapshots into one cluster-wide summary:
+// counters sum, ratios take the weighted average, latency p99 takes the max, and
+// histograms sum element-wise across peer summaries.
 func MergeSummaries(summaries []MetricsSummary) MetricsSummary {
 	if len(summaries) == 0 {
 		return MetricsSummary{}
@@ -769,17 +745,15 @@ func MergeSummaries(summaries []MetricsSummary) MetricsSummary {
 // ── URL ring ──────────────────────────────────────────────────────────
 
 const (
-	// URLRingCap is the max distinct URL prefixes tracked. Exported so
-	// the admin keys listing (GET /v1/keys/top, issue #816) can bound
-	// its limit parameter by the same ceiling.
+	// URLRingCap is the max distinct URL prefixes tracked; exported so the admin
+	// keys listing (GET /v1/keys/top, issue #816) bounds its limit by the same ceiling.
 	URLRingCap    = 512
 	urlSuffixSegs = 3 // number of path segments kept as the key
 )
 
-// URLStat is the per-URL-prefix cache result summary. The stale /
-// revalidated / bypass breakdown and LastSeen back the cluster-merged
-// keys listing (issue #971); they are additive wire fields on
-// /v1/peer/metrics, decoded leniently by the aggregator.
+// URLStat is the per-URL-prefix cache result summary; the stale/revalidated/
+// bypass breakdown and LastSeen back the cluster-merged keys listing (issue
+// #971) and are additive wire fields on /v1/peer/metrics, decoded leniently.
 //
 //nolint:govet // fieldalignment: snapshot row on the cold admin/metrics path, not the hit path
 type URLStat struct {
@@ -792,8 +766,7 @@ type URLStat struct {
 	HitPct      float64
 	URL         string
 	Route       string
-	// LastSeen is the prefix's most recent recorded request (zero
-	// before the first one).
+	// LastSeen is the prefix's most recent recorded request (zero before the first).
 	LastSeen time.Time
 }
 
@@ -806,42 +779,36 @@ type urlCounters struct {
 	stale       atomic.Int64
 	revalidated atomic.Int64
 	bypass      atomic.Int64
-	// lastSeen is the unix-nano timestamp of the most recent record;
-	// 0 until the prefix's first non-HIT request. Backs the recent
-	// listing (bouine keys recent, issue #816).
+	// lastSeen is the unix-nano stamp of the most recent record; 0 until the
+	// prefix's first non-HIT request. Backs bouine keys recent (issue #816).
 	lastSeen atomic.Int64
 }
 
-// URLRing tracks per-URL-prefix hit/miss counters using a fixed-capacity
-// sync.Map. When the cap is reached new URLs are silently dropped.
-// Zero allocations on the hot path for known URLs (Load fast-path).
+// URLRing tracks per-URL-prefix hit/miss counters in a fixed-capacity sync.Map;
+// new URLs are silently dropped at the cap, and known-URL recording is zero-alloc
+// (Load fast path).
 type URLRing struct {
-	// now supplies the timestamp stamped into lastSeen. Injectable so
-	// tests get deterministic recency ordering; nil means time.Now.
-	// Read once per recorded (sampled, in-cap) request — never on the
-	// sampling fast path.
+	// now stamps lastSeen; injectable so tests get deterministic recency
+	// ordering, nil means time.Now. Read once per recorded (sampled, in-cap)
+	// request — never on the sampling fast path.
 	now     func() time.Time
 	entries sync.Map // urlKey → *urlCounters
 	size    atomic.Int64
-	// sampleRate controls 1-in-N sampling. 0 = record every call.
-	// Atomic so the hot-config surface (bouine config set
-	// url_ring_sample_rate) can change it live without stopping the
-	// data plane; the RecordURL read is one atomic load, allocation-free.
+	// sampleRate controls 1-in-N sampling (0 = record every call). Atomic so the
+	// hot-config surface can change it live; the RecordURL read is one atomic load.
 	sampleRate    atomic.Int64
 	sampleCounter atomic.Int64
 }
 
-// urlKey returns a stable cache key from a URL path: the first
-// urlSuffixSegs non-empty path segments joined with "/", e.g.
-// "/api/v1/users/123?foo=bar" → "/api/v1/users".
+// urlKey returns the stable cache key for a URL path: the first
+// urlSuffixSegs non-empty segments joined with "/" ("/api/v1/users/123?x" →
+// "/api/v1/users").
 func urlKey(path string) string {
 	return urlKeyBytes([]byte(path))
 }
 
-// urlKeyBytes is urlKey over raw bytes: the returned key aliases the
-// input when no truncation is needed at the segment boundary... it always
-// copies into a string, but only AFTER the caller's sampling gate, so
-// sampled-out requests never pay the conversion.
+// urlKeyBytes is urlKey over raw bytes; it always copies into a string, but
+// only AFTER the caller's sampling gate, so sampled-out requests never pay it.
 func urlKeyBytes(path []byte) string {
 	if len(path) == 0 || (len(path) == 1 && path[0] == '/') {
 		return "/"
@@ -867,22 +834,19 @@ func urlKeyBytes(path []byte) string {
 	return string(path[:end])
 }
 
-// SetSampleRate configures 1-in-N sampling for RecordURL. A rate of
-// 100 records 1 in 100 calls; 0 records every call. This reduces
-// sync.Map.Load overhead under high miss rates.
+// SetSampleRate configures 1-in-N sampling for RecordURL; 0 records every call.
+// Reduces sync.Map.Load overhead under high miss rates.
 func (r *URLRing) SetSampleRate(n int) {
 	r.sampleRate.Store(int64(n))
 }
 
-// SampleRate returns the current 1-in-N sampling rate (0 = record
-// every call). Read by the hot-config surface for reporting.
+// SampleRate returns the current 1-in-N sampling rate (0 = record every call).
 func (r *URLRing) SampleRate() int {
 	return int(r.sampleRate.Load())
 }
 
-// SetNowFunc injects a custom time function for the recorded lastSeen
-// stamps, so tests get deterministic recency ordering. nil restores
-// time.Now.
+// SetNowFunc injects a custom time function for lastSeen stamps (deterministic
+// test ordering); nil restores time.Now.
 func (r *URLRing) SetNowFunc(fn func() time.Time) {
 	if fn == nil {
 		fn = time.Now
@@ -890,16 +854,14 @@ func (r *URLRing) SetNowFunc(fn func() time.Time) {
 	r.now = fn
 }
 
-// RecordURL is called on the hot path. Zero allocs for known URLs.
-// When sampling is enabled (sampleRate > 0), only 1-in-N calls proceed
-// past the atomic counter check — the remaining calls return in ~5 ns.
+// RecordURL is the hot-path record; zero allocs for known URLs. With sampling
+// enabled only 1-in-N calls pass the atomic counter check — the rest return in ~5 ns.
 func (r *URLRing) RecordURL(path, route, xCache string) {
 	r.RecordURLBytes([]byte(path), route, xCache)
 }
 
-// RecordURLBytes is RecordURL over the raw path bytes: the 1-in-N sampling
-// gate runs BEFORE any string conversion, so sampled-out calls never
-// allocate. The conversion happens only on the calls that record.
+// RecordURLBytes is RecordURL over raw path bytes: the 1-in-N sampling gate runs
+// BEFORE any string conversion, so sampled-out calls never allocate.
 func (r *URLRing) RecordURLBytes(path []byte, route, xCache string) {
 	if rate := r.sampleRate.Load(); rate > 0 {
 		if r.sampleCounter.Add(1)%rate != 0 {
@@ -970,11 +932,9 @@ func (r *URLRing) URLStats() []URLStat {
 	return out
 }
 
-// URLTopStat is one URL prefix in the keys top/recent listing
-// (bouine keys top / bouine keys recent, issue #816): the recorded
-// request traffic with its cache-result breakdown. The ring records
-// non-HIT traffic by design (the data-plane middleware skips HITs
-// before calling RecordURL), so this is a request-traffic view of
+// URLTopStat is one URL prefix in the keys top/recent listing (bouine keys
+// top/recent, issue #816). The ring records non-HIT traffic by design (the
+// middleware skips HITs before RecordURL), so this is a request-traffic view of
 // what the node is missing on, not a storage inventory.
 //
 //nolint:govet // fieldalignment: field order mirrors the wire JSON order
@@ -986,14 +946,12 @@ type URLTopStat struct {
 	Stale       int64
 	Revalidated int64
 	Bypass      int64
-	// LastSeen is the time of the prefix's most recent recorded
-	// request (zero before the first one).
+	// LastSeen is the prefix's most recent recorded request (zero before the first).
 	LastSeen time.Time
 }
 
-// urlClassCount returns st's counter for a cache-result class.
-// Unknown classes match nothing, so a listing filtered by them is
-// empty; the admin layer validates the class before calling.
+// urlClassCount returns st's counter for a cache-result class; unknown classes
+// match nothing (the admin layer validates the class before calling).
 func urlClassCount(st URLTopStat, class string) int64 {
 	switch class {
 	case "miss":
@@ -1008,9 +966,8 @@ func urlClassCount(st URLTopStat, class string) int64 {
 	return 0
 }
 
-// urlTopSnapshot collects the recorded prefixes, keeping only those
-// with traffic of the requested cache-result class (empty class keeps
-// everything).
+// urlTopSnapshot collects recorded prefixes with traffic of the requested class
+// (empty class keeps everything).
 func (r *URLRing) urlTopSnapshot(class string) []URLTopStat {
 	out := make([]URLTopStat, 0, 64)
 	r.entries.Range(func(k, v any) bool {
@@ -1038,27 +995,24 @@ func (r *URLRing) urlTopSnapshot(class string) []URLTopStat {
 	return out
 }
 
-// TopURLs returns up to limit URL prefixes with the most recorded
-// requests, optionally filtered to prefixes with traffic of one
-// cache-result class ("miss", "stale", "revalidated", "bypass";
-// empty keeps all). With a class filter the sort key is that class's
-// count. A limit <= 0 returns every recorded prefix. Ties break by
-// total requests, then prefix ascending, so the order is
-// deterministic.
+// TopURLs returns up to limit prefixes with the most recorded requests,
+// optionally filtered to one cache-result class ("miss", "stale",
+// "revalidated", "bypass"; empty keeps all; with a filter the sort key is that
+// class's count). limit <= 0 returns everything; ties break by total requests
+// then prefix ascending, so the order is deterministic.
 func (r *URLRing) TopURLs(limit int, class string) []URLTopStat {
 	return sortTopURLs(r.urlTopSnapshot(class), limit, class)
 }
 
-// RecentURLs returns up to limit URL prefixes ordered by the time of
-// their most recent recorded request (newest first), with the same
-// cache-result class filter and limit semantics as TopURLs. Ties
+// RecentURLs returns up to limit prefixes ordered by most recent recorded
+// request (newest first), with TopURLs' class filter and limit semantics; ties
 // break by total requests, then prefix ascending.
 func (r *URLRing) RecentURLs(limit int, class string) []URLTopStat {
 	return sortRecentURLs(r.urlTopSnapshot(class), limit)
 }
 
-// sortTopURLs applies the top ordering (class count, then requests,
-// then prefix) and the limit to a snapshot.
+// sortTopURLs applies the top ordering (class count, then requests, then prefix)
+// and the limit to a snapshot.
 func sortTopURLs(entries []URLTopStat, limit int, class string) []URLTopStat {
 	sort.Slice(entries, func(i, j int) bool {
 		a, b := entries[i], entries[j]
@@ -1080,8 +1034,8 @@ func sortTopURLs(entries []URLTopStat, limit int, class string) []URLTopStat {
 	return entries
 }
 
-// sortRecentURLs applies the recent ordering (last-seen desc, then
-// requests, then prefix) and the limit to a snapshot.
+// sortRecentURLs applies the recent ordering (last-seen desc, then requests,
+// then prefix) and the limit to a snapshot.
 func sortRecentURLs(entries []URLTopStat, limit int) []URLTopStat {
 	sort.Slice(entries, func(i, j int) bool {
 		a, b := entries[i], entries[j]
@@ -1099,9 +1053,8 @@ func sortRecentURLs(entries []URLTopStat, limit int) []URLTopStat {
 	return entries
 }
 
-// urlStatToTopStat converts one merged URLStat into the listing row
-// shape. Used by the cluster-mode keys listing (issue #971), which
-// sorts merged per-peer stats instead of the local ring.
+// urlStatToTopStat converts one merged URLStat into the listing row shape, for
+// the cluster-mode keys listing (issue #971), which sorts merged per-peer stats.
 func urlStatToTopStat(us URLStat) URLTopStat {
 	return URLTopStat{
 		Prefix:      us.URL,
@@ -1115,9 +1068,8 @@ func urlStatToTopStat(us URLStat) URLTopStat {
 	}
 }
 
-// urlStatsTop filters merged stats to one cache-result class (empty
-// keeps all) and orders them like TopURLs. The input is not mutated
-// beyond sorting its converted copy.
+// urlStatsTop filters merged stats to one class (empty keeps all) and orders
+// them like TopURLs; the input is not mutated beyond sorting its converted copy.
 func urlStatsTop(stats []URLStat, limit int, class string) []URLTopStat {
 	entries := make([]URLTopStat, 0, len(stats))
 	for _, us := range stats {
@@ -1143,9 +1095,8 @@ func urlStatsRecent(stats []URLStat, limit int, class string) []URLTopStat {
 	return sortRecentURLs(entries, limit)
 }
 
-// TopURLStats lists merged per-peer URL stats (issue #971 cluster
-// mode) with the same ordering, class filter, and limit semantics as
-// URLRing.TopURLs.
+// TopURLStats lists merged per-peer URL stats (issue #971 cluster mode) with
+// URLRing.TopURLs' ordering, class filter, and limit semantics.
 func TopURLStats(stats []URLStat, limit int, class string) []URLTopStat {
 	return urlStatsTop(stats, limit, class)
 }

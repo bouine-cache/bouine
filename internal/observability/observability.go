@@ -10,9 +10,7 @@ import (
 	"strings"
 )
 
-// Options controls the slog logger created by New.
-//
-// Stable.
+// Options controls the slog logger created by New (Stable).
 type Options struct {
 	// Output is the io.Writer to write to. nil defaults to os.Stdout.
 	Output io.Writer
@@ -22,10 +20,8 @@ type Options struct {
 	Format string
 }
 
-// New returns a configured *slog.Logger. It never returns nil; invalid
-// options fall back to safe defaults.
-//
-// Stable.
+// New returns a configured *slog.Logger; never nil — invalid options fall
+// back to safe defaults (Stable).
 func New(opts Options) *slog.Logger {
 	level := parseLevel(opts.Level)
 

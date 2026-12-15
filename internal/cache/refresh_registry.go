@@ -8,33 +8,20 @@ import (
 	"github.com/bouine-cache/bouine/pkg/header"
 )
 
-// refreshEntry stores the minimal request information needed to
-// reconstruct a conditional revalidation request for a cached object.
-// Only Vary-relevant request headers are stored (the headers listed
-// in the response's Vary header, plus Accept-Encoding for content
-// negotiation). This reduces per-entry memory from ~1.3 KB (all
-// headers) to ~200–450 B (0–3 headers); the host/tls pair adds ~30 B.
+// refreshEntry stores the minimal request info needed to reconstruct a conditional revalidation
+// request: Vary-relevant headers only (~200–450 B vs ~1.3 KB for all), plus the host/tls pair.
 type refreshEntry struct {
-	url    string // compact origin-form target: "/path?query" (requestInfoFromCtx stores RequestURI, never absolute)
+	url    string // origin-form target "/path?query" (RequestURI, never absolute)
 	method string // GET or HEAD
-	// host and tls replay the triggering client's request identity on
-	// the background refresh: url alone is origin-form, so the fetch
-	// cannot recover scheme or host from it. host is the client Host
-	// header — preserve_host pools must keep presenting it to the
-	// origin (the pool dial rewrites the URI to the pool target, and
-	// fasthttp only spares an EMPTY Host from that rewrite);
-	// tls keeps x-forwarded-proto truthful (applyForwardedInfo).
+	// host/tls replay client identity — url is origin-form; preserve_host/x-forwarded need them.
 	host          string
 	header        header.Map // snapshot of Vary-relevant request headers only
 	persistCycles int        // remaining grace refresh cycles when the popularity gate would block
 	tls           bool       // triggering request arrived over TLS
 }
 
-// refreshRegistry maps cache keys to the request info needed to
-// reconstruct a background refresh fetch. It is populated on
-// storeObject when refresh-before-expiry is enabled, and
-// cleaned up on explicit Delete, invalidateAndProxy, and when the
-// scheduler detects the object is gone from the store.
+// refreshRegistry maps cache keys to the request info needed for background refresh fetches;
+// populated on storeObject, cleaned on Delete, invalidateAndProxy, and scheduler eviction.
 type refreshRegistry struct {
 	entries map[api.Key]*refreshEntry
 	mu      sync.Mutex
@@ -46,24 +33,8 @@ func newRefreshRegistry() *refreshRegistry {
 	}
 }
 
-// Register stores request info for key. Only Vary-relevant headers
-// (from the response's Vary header, plus Accept-Encoding) are kept.
-// The header map is cloned — storing a reference to r.Header would
-// race with the HTTP server's request pooling. The client's host and
-// TLS flag are captured alongside them so the background refresh can
-// replay the request identity the origin-bound fetch must carry
-// (preserve_host pools, x-forwarded-proto).
-//
-// On cookie-keyed routes (issues #768, #870 — presence or values) the
-// Cookie header is saved too: doBackgroundRefresh replays the saved
-// headers into the conditional fetch's RequestInfo, and refreshFrom304
-// recomputes VaryKey from that RequestInfo — a missing Cookie would
-// rehash the presence bits as all-absent / the value pairs as
-// all-empty and skew the VaryKey pair (the peer gates then reject
-// every refreshed object until TTL). Cookie VALUES do not leak into
-// requests beyond what the triggering request itself carried to the
-// origin; they are replayed exactly like any other Vary-nominated
-// header.
+// Register stores request info for key: Vary-relevant headers only, cloned (r.Header would race
+// with pooling). Cookie-keyed routes save Cookie too (#768, #870): dropping it rehashes VaryKey.
 func (r *refreshRegistry) Register(key api.Key, ri RequestInfo, varyHeader string, persistCycles int, policy *KeyPolicy) {
 	saved := header.Map{}
 
@@ -72,12 +43,7 @@ func (r *refreshRegistry) Register(key api.Key, ri RequestInfo, varyHeader strin
 		saved.Set(header.AcceptEncoding, ae)
 	}
 
-	// Cookie keying (issues #768, #870 — presence bits or value pairs):
-	// the variant dimension derives from the Cookie header, so the
-	// replay must carry it. CookieAll joins multi-line Cookie entries
-	// with the RFC 6265 §4.2 separator (the map stores them separately;
-	// GetAll's ", " join would fold one line's pair into another's
-	// value and skew the replayed reduction).
+	// CookieAll joins with the RFC 6265 §4.2 separator; GetAll's ", " would skew the reduction.
 	if policy.hasCookieKeying() {
 		if cv := ri.Header.CookieAll(); cv != "" {
 			saved.Set(header.Cookie, cv)
@@ -88,9 +54,7 @@ func (r *refreshRegistry) Register(key api.Key, ri RequestInfo, varyHeader strin
 		for _, h := range strings.Split(varyHeader, ",") {
 			h = strings.TrimSpace(h)
 			if h == "" || h == "*" {
-				// Vary: * means the response varies on the full
-				// request — store all headers. This is rare but
-				// correct.
+				// Vary: * varies on the full request — store all headers (rare but correct).
 				if h == "*" {
 					saved = ri.Header.Clone()
 				}
@@ -135,12 +99,8 @@ func (r *refreshRegistry) Len() int {
 	return len(r.entries)
 }
 
-// DecrementPersist decrements the persist counter for key and returns
-// true if the counter was positive before decrementing (i.e. the object
-// had remaining persist budget and one cycle was consumed). Returns false
-// if the key is not registered or its persist counter is already zero.
-// Used by the refresh popularity gate to keep objects alive for N
-// additional TTL cycles after the last access.
+// DecrementPersist consumes one persist cycle for key: true when the counter was positive (budget
+// remained), false when unregistered or zero. The popularity gate uses it to outlive last access.
 func (r *refreshRegistry) DecrementPersist(key api.Key) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()

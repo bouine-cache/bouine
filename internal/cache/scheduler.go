@@ -9,16 +9,14 @@ import (
 	"github.com/bouine-cache/bouine/pkg/api"
 )
 
-// heapEntry is a single entry in the refresh min-heap.
-// It records when a cache key should be background-refreshed.
+// heapEntry records when a cache key should be background-refreshed.
 type heapEntry struct {
 	key       api.Key
 	refreshAt int64 // unix nano
 	index     int   // heap index (container/heap bookkeeping)
 }
 
-// refreshHeap implements heap.Interface. The entry with the smallest
-// refreshAt is at the top (index 0).
+// refreshHeap implements heap.Interface; smallest refreshAt at the top.
 type refreshHeap []*heapEntry
 
 func (h refreshHeap) Len() int { return len(h) }
@@ -48,54 +46,33 @@ func (h *refreshHeap) Pop() any {
 	return entry
 }
 
-// compactionInterval is how often the scheduler runs a compaction
-// pass to remove dead entries (keys whose objects have been evicted,
-// banned, or deleted). Without compaction, dead entries accumulate
-// until the drainer naturally reaches their refreshAt.
+// compactionInterval is how often dead entries (evicted/banned/deleted) are compacted away.
 const compactionInterval = 60 * time.Second
 
-// compactionWindow extends the compaction scan slightly past "now"
-// to catch entries that are about to fire. Entries with
-// refreshAt <= now + compactionWindow are popped and checked.
+// compactionWindow: compaction pops entries with refreshAt <= now + window.
 const compactionWindow = 5 * time.Second
 
-// RefreshScheduler is a min-heap of cache keys keyed by their
-// scheduled refresh time. A single drainer goroutine pops the
-// earliest entry, sleeps until its refreshAt, and calls handler.triggerBgRefresh.
-//
-// Dead entries (evicted/banned/deleted objects) are bounded by the
-// periodic compaction pass: every compactionInterval, entries in the
-// near-future window are popped and re-inserted only if their object
-// is still live and fresh.
-//
-// The scheduler is per-Handler (not shared across routes) so that hot
-// reload can stop and GC the old scheduler cleanly.
+// RefreshScheduler is a min-heap of keys by scheduled refresh time; one drainer goroutine pops
+// the earliest entry and calls onPop. Per-Handler so hot reload stops and GCs it cleanly.
 type RefreshScheduler struct {
 	index map[api.Key]*heapEntry // O(1) lookup for updates
 	done  chan struct{}
 	ready chan struct{} // signals the drainer to wake early (new top)
 
-	// onPop is called when an entry's refreshAt has elapsed.
-	// The callback must not block — it should spawn a goroutine.
+	// onPop fires when an entry's refreshAt elapses; must not block — spawn a goroutine.
 	onPop func(key api.Key)
 
-	// alive checks whether key is still in the store and fresh.
-	// Returns the live object, or nil if the key is gone or stale.
-	// Used by the compaction pass to filter dead entries.
+	// alive returns the live, fresh object for key (nil = gone/stale); compaction's filter.
 	alive func(key api.Key) *api.Object
 	heap  refreshHeap
 	wg    sync.WaitGroup
 	mu    sync.Mutex
 
-	// stopped is set atomically when Stop is called. Schedule checks
-	// this to avoid inserting entries into a heap whose drainer has
-	// exited (which would leak memory).
+	// stopped is set on Stop; Schedule checks it to avoid leaking entries post-drain.
 	stopped atomic.Bool
 }
 
-// NewRefreshScheduler creates a scheduler. onPop is called for each
-// entry whose refreshAt has elapsed. alive is used by the compaction
-// pass to check whether a key is still live.
+// NewRefreshScheduler creates a scheduler; onPop fires per elapsed entry, alive filters compaction.
 func NewRefreshScheduler(onPop func(key api.Key), alive func(key api.Key) *api.Object) *RefreshScheduler {
 	s := &RefreshScheduler{
 		done:  make(chan struct{}),
@@ -107,23 +84,19 @@ func NewRefreshScheduler(onPop func(key api.Key), alive func(key api.Key) *api.O
 	return s
 }
 
-// Start launches the drainer goroutine. Must be called once before
-// any Schedule calls. Stop must be called to join the drainer.
+// Start launches the drainer goroutine; call once, and Stop to join.
 func (s *RefreshScheduler) Start() {
 	s.wg.Add(1)
 	go s.run()
 }
 
-// Schedule inserts or updates a key's refresh time in the heap.
-// refreshAt is the absolute time at which the background refresh
-// should fire. If the key already exists in the heap, its refreshAt
-// is updated and the heap is fixed up.
+// Schedule inserts or updates a key's absolute refresh time in the heap.
 func (s *RefreshScheduler) Schedule(key api.Key, refreshAt time.Time) {
 	if s.stopped.Load() {
 		return
 	}
 	s.mu.Lock()
-	// Re-check under lock in case Stop ran between the atomic check and here.
+	// Re-check under lock: Stop may have run since the atomic check.
 	if s.stopped.Load() {
 		s.mu.Unlock()
 		return
@@ -142,8 +115,7 @@ func (s *RefreshScheduler) Schedule(key api.Key, refreshAt time.Time) {
 	s.wake()
 }
 
-// Stop closes the done channel and waits for the drainer to exit.
-// After Stop, no more onPop callbacks will fire.
+// Stop closes done and joins the drainer; no onPop fires afterwards.
 func (s *RefreshScheduler) Stop() {
 	s.stopped.Store(true)
 	close(s.done)
@@ -158,8 +130,7 @@ func (s *RefreshScheduler) Len() int {
 	return s.heap.Len()
 }
 
-// wake signals the drainer to re-evaluate the heap top. Non-blocking:
-// if a signal is already pending, the extra signal is dropped.
+// wake signals the drainer to re-evaluate the heap top; drops extras (non-blocking).
 func (s *RefreshScheduler) wake() {
 	select {
 	case s.ready <- struct{}{}:
@@ -167,9 +138,7 @@ func (s *RefreshScheduler) wake() {
 	}
 }
 
-// run is the drainer goroutine. It sleeps until the next entry's
-// refreshAt, pops it, calls onPop, and repeats. A periodic compaction
-// pass removes dead entries.
+// run is the drainer: sleep to the next refreshAt, pop, onPop, repeat; periodic compaction.
 func (s *RefreshScheduler) run() {
 	defer s.wg.Done()
 
@@ -215,8 +184,7 @@ func (s *RefreshScheduler) run() {
 
 		s.onPop(entry.key)
 
-		// Check for compaction on each iteration — cheap because
-		// compaction only touches the near-future window.
+		// Cheap: compaction only touches the near-future window.
 		select {
 		case <-compactionTicker.C:
 			s.compact()
@@ -225,10 +193,8 @@ func (s *RefreshScheduler) run() {
 	}
 }
 
-// compact removes dead entries from the heap. It pops all entries
-// with refreshAt <= now + compactionWindow, checks alive(key), and
-// re-inserts only those whose object is still live and fresh.
-// This bounds dead entries to O(refreshRate × compactionInterval).
+// compact pops entries with refreshAt <= now + window and re-inserts only live, fresh ones,
+// bounding dead entries to O(refreshRate × compactionInterval).
 func (s *RefreshScheduler) compact() {
 	now := time.Now().UnixNano()
 	cutoff := now + compactionWindow.Nanoseconds()
@@ -247,8 +213,7 @@ func (s *RefreshScheduler) compact() {
 	}
 	s.mu.Unlock()
 
-	// Phase 2: check alive() without holding the lock. This unblocks
-	// Schedule calls during the store.Get round-trips.
+	// Phase 2: alive() unlocked — Schedule proceeds during store.Get round-trips.
 	var live []*heapEntry
 	for _, entry := range toCheck {
 		if s.alive(entry.key) != nil {
@@ -256,9 +221,7 @@ func (s *RefreshScheduler) compact() {
 		}
 	}
 
-	// Phase 3: re-insert live entries under the lock. Verify each
-	// entry hasn't been re-scheduled by a concurrent Schedule call
-	// during phase 2 — if it was, skip re-insertion to avoid duplicates.
+	// Phase 3: skip re-insertion if a concurrent Schedule re-scheduled it (no duplicates).
 	s.mu.Lock()
 	for _, e := range live {
 		if _, exists := s.index[e.key]; exists {

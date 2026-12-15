@@ -7,9 +7,8 @@ import (
 	"github.com/bouine-cache/bouine/pkg/api"
 )
 
-// inflightShardCount is the number of shards in an inflightTable.
-// Sized like the hot store's default (GOMAXPROCS, capped at 64) so
-// shard locks rarely contend; rounded to a power of two for masking.
+// inflightShardCount sizes the table like the hot store (GOMAXPROCS, cap 64) so shard locks rarely
+// contend; rounded to a power of two for masking.
 var inflightShardCount = func() int {
 	n := runtime.GOMAXPROCS(0)
 	if n > 64 {
@@ -18,7 +17,6 @@ var inflightShardCount = func() int {
 	if n < 1 {
 		n = 1
 	}
-	// Round up to power of two.
 	p := 1
 	for p < n {
 		p <<= 1
@@ -32,13 +30,8 @@ type inflightShard struct {
 	mu sync.Mutex
 }
 
-// inflightTable is a sharded map of in-progress streaming fetches,
-// keyed by cache key. It replaces the previous sync.Map: under miss
-// storms (unique keys), sync.Map's LoadOrStore allocates a new entry
-// node per miss and serializes on internal locks; direct map inserts
-// under a per-shard mutex allocate nothing and contend only within a
-// shard. The shard is chosen by the key's high 64 bits (Hash64), which
-// are already well-distributed XXH128 output.
+// inflightTable is a sharded map of in-progress streaming fetches keyed by cache key; direct
+// per-shard inserts beat sync.Map's per-miss entry alloc under miss storms. Shard = Hash64 bits.
 type inflightTable struct {
 	shards []inflightShard
 	mask   uint64
@@ -60,9 +53,7 @@ func (t *inflightTable) shard(key api.Key) *inflightShard {
 	return &t.shards[key.Hash64()&t.mask]
 }
 
-// loadOrStore returns the existing entry for key, or stores and
-// returns the provided entry if none exists. loaded reports whether
-// an existing entry was found.
+// loadOrStore returns the existing entry for key, or stores and returns v; loaded reports which.
 func (t *inflightTable) loadOrStore(key api.Key, v *inflightStream) (actual *inflightStream, loaded bool) {
 	s := t.shard(key)
 	s.mu.Lock()
@@ -84,9 +75,5 @@ func (t *inflightTable) delete(key api.Key) {
 	s.mu.Unlock()
 }
 
-// inflightPool is deliberately NOT used: an inflightStream cannot be
-// safely returned to a pool because the leader cannot know when every
-// follower that loaded the pointer has finished reading res after
-// close(done). The struct is left to the GC; the win over the previous
-// sync.Map is the sharded direct-map insert (0 allocs vs an entry node
-// per miss), not struct reuse.
+// No inflightStream pooling: the leader cannot know when every follower finished reading res
+// after close(done) — the struct is left to the GC.

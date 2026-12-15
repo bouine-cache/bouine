@@ -7,17 +7,8 @@ import (
 	"github.com/bouine-cache/bouine/pkg/header"
 )
 
-// RequestInfo is a lightweight snapshot of request fields needed by
-// cache functions. It keeps the cache package's leaf files free
-// of HTTP server dependencies.
-//
-// To avoid string([]byte) allocations on the miss path, fields can be
-// populated either as strings (from test helpers / URL parsing) or as
-// []byte slices (from *fasthttp.RequestCtx). The GetMethod/GetURI/
-// GetHost/GetPath methods return the string form, converting lazily
-// from the []byte form only when called. On the hot miss path, only
-// GetPath and GetHost are called (by buildObject); Method and URI
-// are only needed on cold paths (background revalidation).
+// RequestInfo is a lightweight request snapshot for cache functions, free of HTTP-server deps.
+// Fields hold string or zero-copy []byte forms; Get* convert lazily to avoid miss-path allocs.
 type RequestInfo struct {
 	Method     string
 	URI        string
@@ -26,10 +17,7 @@ type RequestInfo struct {
 	RemoteAddr string
 	Header     header.Map
 
-	// []byte forms populated by requestInfoFromCtx. These reference the
-	// *fasthttp.RequestCtx's internal buffers directly (zero-copy).
-	// When non-nil, the corresponding string field is empty and is
-	// materialized on demand by the Get* methods.
+	// Zero-copy []byte forms from RequestCtx; string fields materialize on demand via Get*.
 	methodBytes []byte
 	uriBytes    []byte
 	hostBytes   []byte
@@ -37,8 +25,7 @@ type RequestInfo struct {
 	TLS         bool
 }
 
-// GetMethod returns the request method as a string, converting from
-// the []byte form if necessary.
+// GetMethod returns the request method, converting from the []byte form if necessary.
 func (ri RequestInfo) GetMethod() string {
 	if ri.Method != "" {
 		return ri.Method
@@ -46,8 +33,7 @@ func (ri RequestInfo) GetMethod() string {
 	return string(ri.methodBytes)
 }
 
-// GetURI returns the request URI as a string, converting from the
-// []byte form if necessary.
+// GetURI returns the request URI, converting from the []byte form if necessary.
 func (ri RequestInfo) GetURI() string {
 	if ri.URI != "" {
 		return ri.URI
@@ -55,8 +41,7 @@ func (ri RequestInfo) GetURI() string {
 	return string(ri.uriBytes)
 }
 
-// GetHost returns the request host as a string, converting from the
-// []byte form if necessary.
+// GetHost returns the request host, converting from the []byte form if necessary.
 func (ri RequestInfo) GetHost() string {
 	if ri.Host != "" {
 		return ri.Host
@@ -64,8 +49,7 @@ func (ri RequestInfo) GetHost() string {
 	return string(ri.hostBytes)
 }
 
-// GetPath returns the request path as a string, converting from the
-// []byte form if necessary.
+// GetPath returns the request path, converting from the []byte form if necessary.
 func (ri RequestInfo) GetPath() string {
 	if ri.Path != "" {
 		return ri.Path
@@ -73,9 +57,8 @@ func (ri RequestInfo) GetPath() string {
 	return string(ri.pathBytes)
 }
 
-// requestInfoFromHTTP builds a RequestInfo from individual request
-// fields with a GET method on example.com over plain HTTP. Used by test
-// helpers that work with net/http request fixtures.
+// requestInfoFromHTTP builds a RequestInfo from request fields (GET, example.com, plain HTTP);
+// for test helpers working with net/http request fixtures.
 func requestInfoFromHTTP(uri, path string, hdr header.Map) RequestInfo {
 	return RequestInfo{
 		Method: "GET",
@@ -86,8 +69,7 @@ func requestInfoFromHTTP(uri, path string, hdr header.Map) RequestInfo {
 	}
 }
 
-// extractRawQuery extracts the raw query string from a URI.
-// Returns "" if there is no query component.
+// extractRawQuery extracts the raw query string from a URI; "" when there is none.
 func extractRawQuery(uri string) string {
 	if i := strings.IndexByte(uri, '?'); i >= 0 {
 		return uri[i+1:]
@@ -95,9 +77,8 @@ func extractRawQuery(uri string) string {
 	return ""
 }
 
-// requestInfoFromURL builds a RequestInfo by parsing an absolute URL.
-// The production path constructs RequestInfo directly from the resolved
-// route URL; tests use this helper to build keys from URL strings.
+// requestInfoFromURL builds a RequestInfo by parsing an absolute URL; tests use it to build keys
+// from URL strings (production constructs RequestInfo from the resolved route URL).
 func requestInfoFromURL(method, rawURL string) RequestInfo {
 	u, err := url.Parse(rawURL)
 	if err != nil {

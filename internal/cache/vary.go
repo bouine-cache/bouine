@@ -14,20 +14,15 @@ import (
 	"github.com/bouine-cache/bouine/pkg/api"
 )
 
-// DefaultMaxVariants is the default cap on stored variants per primary
-// key. Enforced by the handler: a Put is skipped when the variant count for
-// a primary key exceeds this value, preventing Vary blow-up attacks.
-// Overridable per route via cache.max_variants (HandlerConfig.MaxVariants).
+// DefaultMaxVariants caps stored variants per primary key (Vary blow-up guard); overridable
+// via cache.max_variants — a Put is skipped past the cap.
 const DefaultMaxVariants = 2048
 
-// maxVaryFields caps the number of Vary header fields we process.
-// RFC 9110 does not limit Vary fields, but >16 is pathological and
-// almost certainly an attack. The stack buffer for field names is sized
-// accordingly.
+// maxVaryFields caps processed Vary fields — >16 is pathological, almost certainly an attack;
+// the stack field-name buffer is sized to it.
 const maxVaryFields = 16
 
-// varyContainsStar reports whether the Vary header value contains "*"
-// as one of its field names (RFC 9110 §12.5.5, RFC 9111 §4.1).
+// varyContainsStar reports a "*" field in the Vary value (RFC 9110 §12.5.5, RFC 9111 §4.1).
 func varyContainsStar(vary string) bool {
 	for f := range strings.SplitSeq(vary, ",") {
 		if strings.TrimSpace(f) == "*" {
@@ -37,12 +32,9 @@ func varyContainsStar(vary string) bool {
 	return false
 }
 
-// varySource abstracts how the variant-key computation reads a request
-// header value and materializes a full header.Map on the overflow path.
-// Concrete adapters: header.Map (slow serving path), *fasthttp.RequestHeader
-// (fasthttp Peek path), *api.RawRequest (H1 fast path). A generic type
-// constraint, not a runtime interface — variantKeyCore instantiates per
-// adapter type, so the hit path carries no interface boxing.
+// varySource abstracts how the variant-key computation reads a request header and materializes a
+// header.Map on overflow. Adapters: header.Map, *fasthttp.RequestHeader, *api.RawRequest. A
+// generic constraint, not a runtime interface — no hit-path boxing.
 type varySource interface {
 	getValue(key string) string
 	toMap() header.Map
@@ -54,8 +46,7 @@ type mapVarySrc struct{ m header.Map }
 func (s mapVarySrc) getValue(key string) string { return s.m.Get(key) }
 func (s mapVarySrc) toMap() header.Map          { return s.m }
 
-// fastVarySrc adapts *fasthttp.RequestHeader. Converts values to string
-// only for the specific fields listed in Vary (typically 1-2).
+// fastVarySrc adapts *fasthttp.RequestHeader, converting only the Vary-listed fields (1-2).
 type fastVarySrc struct{ h *fasthttp.RequestHeader }
 
 func (s fastVarySrc) getValue(key string) string { return string(s.h.Peek(key)) }
@@ -67,42 +58,27 @@ type rawVarySrc struct{ r *api.RawRequest }
 func (s rawVarySrc) getValue(key string) string { return s.r.Header(key) }
 func (s rawVarySrc) toMap() header.Map          { return reqHeaderMapFromRaw(s.r) }
 
-// VariantKey computes a composite storage key from the primary key and
-// the Vary header. If the response has no Vary (or Vary contains "*",
-// which is unmatchable per RFC 9111 §4.1), the primary key is returned.
-// Header names listed in exclude are skipped — the variant key is
-// computed as if those headers were absent from the Vary list. When
-// exclusion empties the Vary list entirely, the variant key collapses
-// to the primary key.
-//
-// Delegates to the shared variantKeyCore — the single implementation of
-// the Vary variant-key computation for every request representation.
+// VariantKey computes the composite storage key from the primary key and Vary; no Vary or Vary:*
+// (unmatchable, RFC 9111 §4.1) returns the primary. Excluded headers are skipped; exclusion that
+// empties the list collapses to the primary. Delegates to variantKeyCore, the single computation.
 func VariantKey(primary api.Key, vary string, reqHeader header.Map, policy *KeyPolicy) api.Key {
 	return variantKeyCore(primary, vary, mapVarySrc{reqHeader}, policy)
 }
 
-// VariantKeyFast computes the variant key using fasthttp.RequestHeader
-// directly, avoiding the headerFromCtx allocation (which builds a full
-// header.Map with string() for every request header).
+// VariantKeyFast computes the variant key via Peek, avoiding the header.Map allocation.
 func VariantKeyFast(primary api.Key, vary string, reqHeader *fasthttp.RequestHeader, policy *KeyPolicy) api.Key {
 	return variantKeyCore(primary, vary, fastVarySrc{reqHeader}, policy)
 }
 
-// VariantKeyFromRaw computes the variant key from a RawRequest (the H1
-// fast path). Same contract as VariantKey; overflow falls back to the
-// alloc path via rawHeaderMap instead of silently returning the primary
-// key (the old mirror's behavior, which could serve the wrong variant).
+// VariantKeyFromRaw computes the variant key from a RawRequest (H1 fast path); overflow falls
+// back to the alloc path — never silently the primary key (the old mirror served wrong variants).
 func VariantKeyFromRaw(primary api.Key, vary string, req *api.RawRequest, policy *KeyPolicy) api.Key {
 	return variantKeyCore(primary, vary, rawVarySrc{req}, policy)
 }
 
-// variantKeyCore is the single Vary variant-key computation: split and
-// sort field names, hash "field=value;" pairs sorted by field name.
-// Zero-alloc fast path: when the Vary header has ≤ maxVaryFields fields
-// and the total hash input fits in 256 bytes, the function uses a
-// stack-allocated buffer and xxhash.Sum64 instead of allocating a
-// *xxhash.Digest on the heap. Falls back to the allocation path for
-// pathological inputs.
+// variantKeyCore is the single Vary variant-key computation: split and sort field names, hash
+// "field=value;" pairs. Zero-alloc for ≤ maxVaryFields fields and ≤256-byte input (stack buffer +
+// xxhash.Sum64); falls back to the allocation path for pathological inputs.
 //
 //nolint:gocyclo // 17: Vary header parsing is inherently branchy
 func variantKeyCore[S varySource](primary api.Key, vary string, src S, policy *KeyPolicy) api.Key {
@@ -110,15 +86,12 @@ func variantKeyCore[S varySource](primary api.Key, vary string, src S, policy *K
 		return primary
 	}
 	if varyContainsStar(vary) {
-		// Vary:* is unmatchable (RFC 9111 §4.1). isCacheBlocked
-		// refuses to store such responses, so this branch is never
-		// reached against real stored data. Returning primary makes
-		// the branch a no-op if the gate is ever bypassed.
+		// Vary:* is unmatchable (RFC 9111 §4.1); isCacheBlocked refuses storage, so this is a
+		// never-reached no-op (primary) in case the gate is bypassed.
 		return primary
 	}
 
-	// Parse and sort Vary field names using a stack-allocated array.
-	// Avoids strings.Split []string allocation and sort.Strings slice.
+	// Parse and sort field names into a stack array (no Split/sort.Strings allocations).
 	var fields [maxVaryFields]string
 	n := 0
 	for f := range strings.SplitSeq(vary, ",") {
@@ -139,8 +112,7 @@ func variantKeyCore[S varySource](primary api.Key, vary string, src S, policy *K
 		}
 	}
 
-	// Build hash input into a stack buffer and use xxhash.Sum64
-	// (no heap allocation) instead of xxhash.New() (allocates *Digest).
+	// Hash input into a stack buffer via xxhash.Sum64 (xxhash.New allocates a *Digest).
 	var buf [256]byte
 	off := 0
 	written := false
@@ -152,21 +124,13 @@ func variantKeyCore[S varySource](primary api.Key, vary string, src S, policy *K
 		var val string
 		switch {
 		case f == cookieValuesField && policy.hasCookieValues():
-			// Synthetic cookie-VALUES field (issue #870): the hash input
-			// is the reduced "name=value" pair string over the route's
-			// listed cookie names — the Cloudflare cookie.include
-			// equivalent. Same canonical Cookie input as the presence
-			// bits (presenceCookieValue joins every line per RFC 6265
-			// §4.2), so a value pair never depends on which line a
-			// cookie landed on.
+			// Synthetic cookie-VALUES field (#870): the reduced "name=value" pair string over the
+			// listed names (Cloudflare cookie.include). Same canonical Cookie input as the presence
+			// bits — a pair never depends on which line a cookie landed on.
 			val = policy.cookieValuesValue(presenceCookieValue(src))
 		case f == cookiePresenceField && policy.hasCookiePresence():
-			// Synthetic cookie-presence field (issue #768): the hash
-			// input is the presence-bit string over the route's
-			// listed cookie names, never the raw Cookie value (values
-			// are PII + cardinality). All Cookie lines participate:
-			// presenceCookieValue canonicalizes every adapter's Cookie
-			// content into one "; "-joined §4.2 value (see its note).
+			// Synthetic cookie-presence (#768): presence bits over the listed names, never the raw
+			// Cookie value (PII + cardinality). All lines participate (presenceCookieValue).
 			val = policy.cookiePresenceValue(presenceCookieValue(src))
 		default:
 			val = varyHeaderValue(f, src.getValue(f), policy)
@@ -190,19 +154,9 @@ func variantKeyCore[S varySource](primary api.Key, vary string, src S, policy *K
 	return primary.WithVary(xxhash.Sum64(buf[:off]))
 }
 
-// presenceCookieValue returns the canonical Cookie field value the
-// cookie-presence computation must scan, for any varySource — every
-// line's pairs joined by "; " per RFC 6265 §4.2, the value
-// api.RawRequest.CookieValue and header.Map.CookieAll produce. The
-// one-line shapes (header.Map built from fasthttp's All(), fasthttp's
-// Peek) already carry the joined value; the multi-entry shapes (a map
-// with repeated Cookie entries, the RawRequest the h1parser produces)
-// keep lines separate, and a single getValue would see only the
-// first — a presence bit must never depend on which line a cookie
-// landed on. The "; " separator composes with cookiePresenceValue's
-// ";"-split without folding any pair into another line's value
-// (GetAll's ", " join would — the bug class CookieAll exists to
-// prevent).
+// presenceCookieValue returns the canonical Cookie value for any varySource: every line's pairs
+// joined "; " per RFC 6265 §4.2 (CookieAll's shape). A presence bit must never depend on which
+// line a cookie landed on; GetAll's ", " join would fold pairs (the bug class CookieAll prevents).
 func presenceCookieValue[S varySource](src S) string {
 	switch s := any(src).(type) {
 	case rawVarySrc:
@@ -210,13 +164,8 @@ func presenceCookieValue[S varySource](src S) string {
 	case mapVarySrc:
 		return s.m.CookieAll()
 	case fastVarySrc:
-		// fasthttp's Peek joins collected cookies with "; "
-		// (appendRequestCookieBytes) but a PRE-collection Peek sees
-		// only the first line — wrong for presence keying. PeekAll
-		// never collects: pre-collection it returns one element per
-		// Cookie line, post-collection the single joined value — the
-		// join below canonicalizes the first shape and is a no-op
-		// view of the second.
+		// A PRE-collection Peek sees only the first line — wrong for presence keying; PeekAll
+		// returns per-line pre-collection, joined post-collection; the join below fits both.
 		if lines := s.h.PeekAll(header.Cookie); len(lines) > 1 {
 			first := true
 			var b []byte
@@ -238,9 +187,7 @@ func presenceCookieValue[S varySource](src S) string {
 	}
 }
 
-// headerFromFastHTTPReqHeader builds a header.Map from a fasthttp
-// request header. Used as a fallback by VariantKeyFast when the
-// stack buffer overflows.
+// headerFromFastHTTPReqHeader builds a header.Map from a fasthttp request header (overflow).
 func headerFromFastHTTPReqHeader(h *fasthttp.RequestHeader) header.Map {
 	hm := header.NewMap(h.Len())
 	for k, v := range h.All() {
@@ -250,8 +197,7 @@ func headerFromFastHTTPReqHeader(h *fasthttp.RequestHeader) header.Map {
 	return hm
 }
 
-// variantKeySlow is the fallback allocation path for Vary headers that
-// exceed the stack buffer limits (too many fields or too much data).
+// variantKeySlow is the allocation fallback for Vary beyond the stack-buffer limits.
 func variantKeySlow(primary api.Key, vary string, reqHeader header.Map, policy *KeyPolicy) api.Key {
 	fields := strings.Split(strings.ToLower(vary), ",")
 	for i, f := range fields {
@@ -269,17 +215,12 @@ func variantKeySlow(primary api.Key, vary string, reqHeader header.Map, policy *
 		var val string
 		switch {
 		case f == cookieValuesField && policy.hasCookieValues():
-			// Cookie VALUES (issue #870): the same reduced pair string
-			// the stack-buffer path hashes — CookieAll joins every
-			// Cookie line with the §4.2 separator, composing with the
-			// reduction's ";" split exactly as on the fast path.
+			// Cookie VALUES (#870): the same reduced pair string the fast path hashes — CookieAll
+			// lines with the §4.2 separator, composing with the ";" split).
 			val = policy.cookieValuesValue(reqHeader.CookieAll())
 		case f == cookiePresenceField && policy.hasCookiePresence():
-			// CookieAll joins every Cookie line with the §4.2
-			// separator; presence bits over the joined value are
-			// identical to the per-line scan (GetAll's ", " join
-			// folds pairs into the previous line's last value —
-			// the bug class CookieAll exists to prevent).
+			// CookieAll joins lines per §4.2 — presence bits match the per-line scan (GetAll's ", "
+			// ", " would fold pairs; the bug class CookieAll prevents).
 			val = policy.cookiePresenceValue(reqHeader.CookieAll())
 		default:
 			val = varyHeaderValue(f, reqHeader.Get(f), policy)
@@ -294,8 +235,7 @@ func variantKeySlow(primary api.Key, vary string, reqHeader header.Map, policy *
 	return primary.WithVary(h.Sum64())
 }
 
-// normalizeHeaderValue lowercases and sorts comma-separated tokens in
-// a header value so "en, FR" and "fr, en" produce the same key.
+// normalizeHeaderValue lowercases and sorts comma-separated tokens — "en, FR" ≡ "fr, en".
 func normalizeHeaderValue(v string) string {
 	v = strings.TrimSpace(v)
 	if !strings.Contains(v, ",") {
@@ -309,38 +249,15 @@ func normalizeHeaderValue(v string) string {
 	return strings.Join(parts, ",")
 }
 
-// varyHeaderValue normalizes one Vary-nominated request header value
-// for the variant-key lookup hash (variantKeyCore / variantKeySlow —
-// the paths behind VariantKey, VariantKeyFast, VariantKeyFromRaw).
-//
-// Accept-Encoding is bucketed by encodingBucket unless the policy pins
-// verbatim (verbatim_encoding: true) — docs/plans/
-// accept-encoding-bucketing.md §3.2, ADR-0061. Accept-Language is
-// bucketed by langBucket (plan §10) — no config: an unbucketable value
-// (absent, "*", malformed, all q=0) falls back to the legacy
-// normalization, so degenerate chains keep today's keying exactly.
-// Every other field keeps this path's legacy lowercase+sort
-// normalization (RFC 9111 §4.1 permits normalizing "in a way that is
-// known to have identical semantics"; the pre-bucketing behavior
-// lowercased all values).
-//
-// NOTE: this is deliberately NOT the same dispatch as
-// varyAssertionValue (key.go) — the two paths had different non-AE
-// semantics before bucketing (this one normalized every field, the
-// assertion path only the four list-valued headers) and changing
-// either would silently rekey every stored variant on routes with
-// custom Vary headers. Only the bucketing rules are shared, and they
-// are pinned identical across both by
-// TestVaryKeyEncodingBucket_ParityAcrossPaths.
-//
-// COLLAPSE-KEY INVARIANT (ADR-0057): the flight key routes its declared
-// dimensions through this same function (collapseFlightKey ->
-// variantKeyCore). It must stay the SINGLE value-normalization authority
-// for both the flight key and the storage variant key: any future
-// normalization (e.g. a language-fold rule) must land HERE, never on one
-// path only, or the keys' equivalence classes diverge and a follower
-// parks on a leader whose variant it does not hold. Pinned by
-// TestCollapseFlightKey (flight/variant parity).
+// varyHeaderValue normalizes one Vary-nominated value for the variant-key lookup hash.
+// Accept-Encoding buckets via encodingBucket unless the policy pins verbatim; Accept-Language via
+// langBucket (bucketing.md §3.2/§10, ADR-0061; unbucketable values fall back to legacy). Other
+// fields keep legacy lowercase+sort (RFC 9111 §4.1 permits normalizing with identical semantics).
+// Deliberately NOT varyAssertionValue's dispatch (key.go): the paths differed pre-bucketing;
+// unifying would silently rekey stored custom-Vary variants — only the bucket rules are shared
+// (TestVaryKeyEncodingBucket_ParityAcrossPaths pins parity). COLLAPSE-KEY INVARIANT (ADR-0057):
+// the flight key routes its dimensions through this same function — any future normalization
+// must land HERE, never one path only, or followers park on leaders whose variant they lack.
 func varyHeaderValue(field, value string, policy *KeyPolicy) string {
 	switch field {
 	case "accept-encoding":
@@ -349,45 +266,22 @@ func varyHeaderValue(field, value string, policy *KeyPolicy) string {
 		}
 	case "accept-language":
 		if tag, ok := langBucket(value); ok {
-			// The key lowercases (tags are case-insensitive and the
-			// key must be canonical); the outbound rewrite keeps the
-			// original casing.
+			// The key lowercases (canonical); the outbound rewrite keeps the original casing.
 			return strings.ToLower(tag)
 		}
 	}
 	return normalizeHeaderValue(value)
 }
 
-// encodingBucket reduces an Accept-Encoding field value (RFC 9110
-// §12.5.3) to the single content coding bouine negotiates with the
-// origin: "zstd", "br", "gzip", or "identity".
-//
-// This is the bucketing docs/architecture.md §3.3 documents. RFC 9111
-// §4.1 permits normalizing a Vary-nominated header "in a way that is
-// known to have identical semantics"; the bucket is the negotiation
-// outcome, not the token set — "gzip, deflate, br" and "br, gzip" both
-// produce "br", so one stored variant serves both request populations.
-//
-// Selection: the highest-weight coding among {br, zstd, gzip} wins
-// (ties broken br > zstd > gzip). A weight
-// of 0 excludes (RFC 9110 §12.5.3). deflate, identity, and unknown
-// tokens contribute nothing: the bucket set is exactly the codings
-// bouine re-serves verbatim, and the origin-bound request carries the
-// canonical token (rewriteOutboundAE), so an origin that cannot
-// produce the coding falls back to identity for the whole bucket —
-// consistent bytes, never a Content-Encoding the bucket cannot honor.
-//
-// Absent, empty, or all-excluded input yields "identity" rather than a
-// 406: bouine is a cache, not a negotiator; operators needing strict
-// 406 semantics can exclude the header from the key instead.
-//
-// Zero-allocation: the value is scanned in place. Malformed weights
-// parse as far as the well-formed prefix and a fully malformed value
-// yields "identity"; parsing never fails outward.
+// encodingBucket reduces an Accept-Encoding value (RFC 9110 §12.5.3) to the single coding bouine
+// negotiates: "zstd", "br", "gzip", or "identity" (docs/architecture.md §3.3; RFC 9111 §4.1
+// normalization). Highest weight wins among {br, zstd, gzip}, ties br > zstd > gzip; q=0 excludes
+// (§12.5.3); deflate/identity/unknown contribute nothing — the bucket is exactly what bouine
+// re-serves (rewriteOutboundAE carries the canonical token, so an origin without the coding falls
+// back to identity for the whole bucket). Absent/empty/all-excluded → "identity", never 406 —
+// bouine is a cache, not a negotiator. Zero-alloc; malformed input never fails outward.
 func encodingBucket(v string) string {
-	// bestRank tracks the winning coding's position in the bucket
-	// order; bestQ is the best weight seen. -1/-1 means nothing
-	// acceptable was found yet, which falls through to "identity".
+	// bestRank/bestQ: the winning coding's rank and weight; -1/-1 → falls through to "identity".
 	bestRank, bestQ := -1, float64(-1)
 	for rest := strings.TrimSpace(v); rest != ""; {
 		var item string
@@ -396,8 +290,7 @@ func encodingBucket(v string) string {
 		if item == "" {
 			continue
 		}
-		// Split "coding[;q=weight]" — the weight parameter is the
-		// only parameter Accept-Encoding defines (RFC 9110 §12.5.3).
+		// q is the only parameter Accept-Encoding defines (RFC 9110 §12.5.3).
 		coding, params, _ := strings.Cut(item, ";")
 		coding = strings.ToLower(strings.TrimSpace(coding))
 		rank, ok := aeRank(coding)
@@ -410,15 +303,11 @@ func encodingBucket(v string) string {
 				q = qv
 			}
 		}
-		// RFC 9110 §12.5.3: a weight of 0 means "not acceptable" —
-		// the coding is excluded from selection entirely, it must not
-		// win on a q=0 > initial -1 comparison.
+		// q=0 = not acceptable (§12.5.3) — excluded; must not win on a q=0 > -1 comparison.
 		if q <= 0 {
 			continue
 		}
-		// Strictly-better wins: higher weight, or equal weight at a
-		// better rank (br > zstd > gzip). Rank ties keep the first
-		// token; any of them names the same bucket, so order is moot.
+		// Strictly-better wins: higher weight, or equal weight at better rank (br > zstd > gzip).
 		if q > bestQ || (q == bestQ && rank > bestRank) {
 			bestRank, bestQ = rank, q
 		}
@@ -435,21 +324,11 @@ func encodingBucket(v string) string {
 	}
 }
 
-// aeRank maps a content-coding token to its position in the bucket
-// order (br > zstd > gzip). ok=false for every other coding — deflate,
-// identity, and unknown tokens do not participate in bucketing; the
-// bucket set is exactly the codings bouine re-serves verbatim.
-//
-// br outranks zstd despite zstd's better compression ratio: the
-// bucket exists to maximize variant sharing, and the two dominant
-// browser spellings ("...br, zstd" and "...br" without zstd) share
-// the br bucket when ties prefer br. Preferring zstd would split the
-// modern-browser population into two variants that fetch identical
-// bodies from any origin that serves both — the one case bucketing
-// exists to collapse. The Varnish builtin VCL makes the same choice
-// for the same reason. An origin that serves only zstd still gets
-// asked for br and falls back to identity for the whole bucket —
-// consistent bytes at the cost of compression on that route.
+// aeRank maps a coding to its bucket rank (br > zstd > gzip); ok=false for everything else —
+// the bucket set is exactly the codings bouine re-serves verbatim. br outranks zstd despite its
+// worse ratio: the two dominant browser spellings share the br bucket; preferring zstd would
+// split the modern-browser population into two variants fetching identical bodies (Varnish's
+// builtin VCL agrees). A zstd-only origin still gets asked for br → identity fallback.
 func aeRank(coding string) (rank int, ok bool) {
 	switch coding {
 	case "br":
@@ -462,9 +341,8 @@ func aeRank(coding string) (rank int, ok bool) {
 	return 0, false
 }
 
-// parseAEWeight extracts the q parameter from an Accept-Encoding item's
-// parameter list (";q=0.5" or "; q=0.5"). ok=false for a missing or
-// malformed weight; the caller keeps the RFC default of 1.
+// parseAEWeight extracts q from ";q=0.5"-style params; ok=false when missing/malformed (RFC
+// 9110 §5.2.1: 0-4 digits "." 0-3 digits), caller keeps the default of 1.
 func parseAEWeight(params string) (float64, bool) {
 	for rest := params; rest != ""; {
 		var p string
@@ -473,7 +351,7 @@ func parseAEWeight(params string) (float64, bool) {
 		if len(p) < 2 || !strings.EqualFold(p[:2], "q=") {
 			continue
 		}
-		// RFC 9110 §5.2.1: weight is 0-4 digits "." 0-3 digits.
+		// RFC 9110 §5.2.1 weight grammar.
 		q, err := strconv.ParseFloat(strings.TrimSpace(p[2:]), 64)
 		if err != nil || q < 0 {
 			return 0, false
@@ -483,49 +361,16 @@ func parseAEWeight(params string) (float64, bool) {
 	return 0, false
 }
 
-// langBucket reduces an Accept-Language field value (RFC 9110 §12.5.4)
-// to the single language tag a conformant origin would select: the
-// highest-weight tag, in the client's original casing (tags are
-// case-insensitive per RFC 9110 §12.5.4; the KEY lowercases it, but
-// the outbound rewrite preserves the conventional casing — origins
-// that string-compare locale lists expect "fr-FR", not "fr-fr").
-// Same negotiation-outcome model as
-// encodingBucket (docs/plans/accept-encoding-bucketing.md §10):
-// "fr-FR,fr;q=0.9,en;q=0.8" and "fr-FR,fr;q=0.9,en-US;q=0.8,en;q=0.7"
-// both produce "fr-fr", so one stored variant serves both chains.
-//
-// Ties resolve lexicographically (smallest tag wins). Unlike AE — a
-// closed four-coding set where ties could be policy-ranked — AL's tag
-// set is open, so the tie rule must be a pure function of the
-// candidate set: otherwise fill and lookup disagree across chain
-// spellings and the cross-variant body-swap bug class returns. The
-// deterministic rule also keeps the suite's order- and
-// case-normalisation tests passing.
-//
-// Wrong-body safety on ties: serving the "de" variant to a client that
-// tied "en, de" serves a language the client declared acceptable at
-// top weight — the behavior the upstream cache-tests
-// vary-normalise-lang-select test (kind: optimal) specifies. Real
-// browsers send distinct q-cascades and never tie.
-//
-// ok=false for absent, empty, or unparseable input and for inputs
-// with no acceptable tag (only "*", or every tag at q=0): the caller
-// falls back to the legacy normalization, which preserves today's
-// keying exactly for those degenerate values. Layer 1 deliberately
-// does NOT collapse subtags or scripts (en-US vs en-GB, zh-CN vs
-// zh-TW) — merging them would serve region-variant bodies from
-// origins that key on subtags; that collapse is the
-// Content-Language-anchored layer 2 (plan §10.5).
-//
-// Zero allocations in langBucket itself (comparisons are allocation-
-// free ASCII folds); the dispatch lowercases the winner once for the
-// key. Versus the legacy sort path's 3-4 allocs on multi-token values.
+// langBucket reduces an Accept-Language value (RFC 9110 §12.5.4) to the tag a conformant origin
+// would select: the highest-weight tag in original casing (the KEY lowercases it; the outbound
+// rewrite preserves conventional casing). Same negotiation-outcome model as encodingBucket (plan
+// §10): both spellings produce one variant. Ties resolve lexicographically — the tag set is open,
+// so the rule must be a pure function of the candidate set or fill and lookup disagree and the
+// cross-variant body-swap bug returns. ok=false for absent/empty/unparseable/no-acceptable-tag
+// input → legacy normalization. Subtags/scripts deliberately NOT collapsed (region-variant
+// origins); that is layer 2 (plan §10.5). Zero-alloc; the winner is lowercased once.
 func langBucket(v string) (bucket string, ok bool) {
-	// The winner's tag is kept in its original casing and lowercased
-	// once at the end — per-item ToLower allocates per tag, which the
-	// gate benchmark caught at 4 allocs/op. All comparisons below are
-	// case-insensitive (language tags are ASCII; strings.EqualFold
-	// and langTagLess do not allocate).
+	// Lowercase the winner once at the end — per-item ToLower allocates per tag (4 allocs/op).
 	best, bestQ := "", float64(-1)
 	rest := strings.TrimSpace(v)
 	for rest != "" {
@@ -534,11 +379,7 @@ func langBucket(v string) (bucket string, ok bool) {
 		tag, params, _ := strings.Cut(strings.TrimSpace(item), ";")
 		tag = strings.TrimSpace(tag)
 		if !isLanguageTag(tag) {
-			// Empty, "*", or malformed tags never participate in
-			// selection. A wildcard matches any language and cannot
-			// name a bucket: a chain with real tags always has a tag
-			// to serve, and a chain without one falls back to the
-			// legacy key (ok=false).
+			// "*" cannot name a bucket; no real tags → legacy key (ok=false).
 			continue
 		}
 		q := 1.0 // absent weight = 1 (RFC 9110 §5.2.1 default)
@@ -547,7 +388,7 @@ func langBucket(v string) (bucket string, ok bool) {
 				q = qv
 			}
 		}
-		// RFC 9110 §12.5.4: a weight of 0 means "not acceptable".
+		// q=0 = not acceptable (§12.5.4).
 		if q <= 0 {
 			continue
 		}
@@ -557,11 +398,7 @@ func langBucket(v string) (bucket string, ok bool) {
 		case q == bestQ && strings.EqualFold(tag, best):
 			// The same tag spelled again.
 		case q == bestQ && langTagLess(tag, best):
-			// Order independence: bestQ only ever increases, so once
-			// the maximum weight is seen, every equal-weight tag
-			// competes by lexicographic minimum and lower weights
-			// never displace it. The winner is therefore a pure
-			// function of the candidate set, not chain order.
+			// The winner is a pure function of the candidate set, not chain order.
 			best = tag
 		}
 	}
@@ -571,8 +408,7 @@ func langBucket(v string) (bucket string, ok bool) {
 	return best, true
 }
 
-// langTagLess reports whether a < b case-insensitively for ASCII
-// language tags (shorter-prefix rule included), without allocating.
+// langTagLess reports a < b case-insensitively for ASCII language tags, without allocating.
 func langTagLess(a, b string) bool {
 	n := min(len(a), len(b))
 	for i := 0; i < n; i++ {
@@ -592,13 +428,9 @@ func foldASCII(c byte) byte {
 	return c
 }
 
-// isLanguageTag reports whether the token is a well-formed BCP 47
-// language tag shape, case-insensitively: an alphanumeric primary
-// subtag (2-8 chars), optionally followed by hyphen-separated
-// alphanumeric subtags. "*" and malformed tokens ("!!!") are rejected;
-// the full BCP 47 grammar (script/region/variant positions, singleton
-// rules) is deliberately not enforced — the check exists to keep
-// garbage out of bucket selection, not to validate i18n data.
+// isLanguageTag reports a well-formed BCP 47 tag shape, case-insensitively (2-8 char alphanumeric
+// subtags). "*" and garbage are rejected; the full grammar is deliberately not enforced — this
+// keeps garbage out of bucket selection, not validates i18n data.
 func isLanguageTag(tag string) bool {
 	if tag == "" || tag == "*" {
 		return false
@@ -625,8 +457,7 @@ func isLanguageTag(tag string) bool {
 	return segs >= 1 && segs <= 8
 }
 
-// isTagChar reports whether c is an alphanumeric tag character
-// (case-insensitive; BCP 47 primaries and subtags).
+// isTagChar reports an alphanumeric tag character (BCP 47 subtags).
 func isTagChar(c byte) bool {
 	switch {
 	case 'a' <= c && c <= 'z', 'A' <= c && c <= 'Z', '0' <= c && c <= '9':

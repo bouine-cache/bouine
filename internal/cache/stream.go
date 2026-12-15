@@ -21,20 +21,16 @@ import (
 	"github.com/valyala/fasthttp"
 )
 
-// streamBufPool reuses bytes.Buffer instances for tee-ing origin response
-// bodies to the cache store during streaming. Buffers larger than 1 MiB
-// are discarded to prevent the pool from pinning oversized buffers.
+// streamBufPool reuses bytes.Buffers for tee-ing origin bodies to the store; buffers over 1 MiB
+// are discarded so the pool never pins oversized ones.
 var streamBufPool = sync.Pool{
 	New: func() any { return new(bytes.Buffer) },
 }
 
 const maxStreamBufRetain = 1 << 20
 
-// streamChunkPool recycles the fixed-size 32 KiB read scratch used by the
-// tee fill and the unbuffered stream copier. Fixed-size, fully overwritten
-// by every Read, so recycling needs no reset. One allocation per fill was
-// pure churn on the rc1 5krps profile: 10.95GB of teeStreamToClient's
-// 30-minute alloc_space was the per-fill chunk + body copy.
+// streamChunkPool recycles the 32 KiB read scratch (fixed-size, fully overwritten per Read — no
+// reset needed). One alloc per fill was pure churn on the rc1 5krps profile (10.95 GB/30 min).
 var streamChunkPool = sync.Pool{
 	New: func() any { return new([streamChunkSize]byte) },
 }
@@ -44,7 +40,7 @@ var streamChunkPool = sync.Pool{
 // When buffered is true, the body is already in resp.Body() (the client
 // doesn't support streaming) and callers should use the buffered path.
 type streamFetchResult struct {
-	resp       *fasthttp.Response // body stream still open (or buffered); nil on the upstream-fallback path
+	resp       *fasthttp.Response // open stream (or buffered); nil on the upstream-fallback path
 	req        *fasthttp.Request  // for release after stream
 	sem        chan struct{}      // semaphore to release after stream
 	span       tracing.Span       // ended by releaseStreamFetch, the funnel every exit path takes
@@ -52,41 +48,27 @@ type streamFetchResult struct {
 	Header     headerLookup
 	StatusCode int
 	buffered   bool // true when resp.BodyStream() is nil (test clients)
-	// Delay is the time from sending the origin request to receiving
-	// the response headers (RFC 9111 §4.2.3 response_delay). It feeds
-	// the corrected initial age of the served and stored response.
-	// Zero on the upstream-fallback path (in-process handler).
+	// Delay: request-send → response-headers (RFC 9111 §4.2.3 response_delay), feeding the
+	// corrected initial age. Zero on the upstream-fallback path.
 	Delay time.Duration
 }
 
-// inflightStream tracks an in-progress streaming fetch so that
-// concurrent requests for the same key (singleflight followers) can
-// wait for the leader's body to be fully buffered and then serve
-// the buffered result instead of issuing a duplicate origin fetch.
+// inflightStream tracks an in-progress streaming fetch so singleflight followers wait for the
+// leader's buffered result instead of a duplicate origin fetch.
 type inflightStream struct {
 	done   chan struct{} // closed when the fetch finished or shed
 	stored chan struct{} // closed when the fill settled in the store (ADR-0066)
 	res    fetchResult   // set by leader before closing done; Err set on failure/shed
-	// stored closes when the fill has settled in the store: after the
-	// leader's store attempt on a cacheable fill, or at the leader's
-	// verdict when nothing will be stored (fetch error, shed, SSE
-	// unshareable, oversize, non-cacheable, incomplete body — client
-	// disconnect or origin mid-body error). Fill-flight followers
-	// (ADR-0066) wait on stored and then re-enter the request pipeline;
-	// byte-handoff followers keep waiting on done only (unchanged).
-	// Every path that closes done also closes stored, exactly once —
-	// pinned by TestFetchAndStore_FillFollowerTerminatesForEachVerdict.
-	// followers counts callers that loaded this stream from the
-	// inflight table (i.e. parked as followers). Written only by
-	// loadOrStore's follower branch (under the shard lock) before the
-	// leader can observe it at publish time; read by the leader after
-	// close-adjacent publication. atomic so the leader's read is
-	// race-detector-clean without holding the shard lock.
+	// stored closes when the fill settled in the store (leader's store attempt, or its verdict
+	// when nothing is stored — error, shed, SSE, oversize, non-cacheable, incomplete). Fill-flight
+	// followers (ADR-0066) wait on stored then re-enter the pipeline; byte-handoff followers keep
+	// waiting on done. Every done-closing path closes stored exactly once (pinned by
+	// TestFetchAndStore_FillFollowerTerminatesForEachVerdict). followers: parked-follower count,
+	// written under the shard lock pre-publication, read atomically by the leader.
 	followers atomic.Int32
 }
 
-// newInflightStream returns a fresh, unpublished inflight stream. The
-// leader paths in stream.go close both channels on every verdict.
+// newInflightStream returns a fresh stream; leader paths close both channels per verdict.
 func newInflightStream() *inflightStream {
 	return &inflightStream{
 		done:   make(chan struct{}),
@@ -94,27 +76,15 @@ func newInflightStream() *inflightStream {
 	}
 }
 
-// doFetchStream starts an origin fetch with response body streaming
-// enabled (resp.StreamBody = true). It reads the response headers but
-// does NOT read the body — the body is read inside a SetBodyStreamWriter
-// callback that runs during ctx.Response.WriteTo(conn).
-//
-// If the client doesn't support body streaming (resp.BodyStream() is
-// nil after Do), the buffered flag is set and resp.Body() contains the
-// full body. In this case, callers should use the buffered path.
-//
-// The semaphore and request/response pools are released inside the
-// stream writer (for streaming mode) or by the caller (for buffered mode).
+// doFetchStream starts an origin fetch with body streaming enabled (StreamBody=true): headers
+// read here, the body inside a SetBodyStreamWriter during WriteTo. Non-streaming clients set
+// buffered. The semaphore and pools are released inside the stream writer (streaming) or by the
+// caller (buffered).
 func (h *Handler) doFetchStream(ctx *fasthttp.RequestCtx) (*streamFetchResult, error) {
 	if h.fastClient == nil {
 		if h.upstream != nil {
-			// Upstream fallback (issue #598): a cached-static-route
-			// handler is wired with Upstream (the staticfile handler)
-			// and no FastClient. The upstream response is fully
-			// buffered in a scratch RequestCtx, so the result carries
-			// the buffered flag and every caller takes the buffered
-			// branch; resp stays nil, which releaseStreamFetch and the
-			// buffered-only call sites tolerate.
+			// Upstream fallback (#598): Upstream (the staticfile handler) wired without FastClient.
+			// fully buffered in a scratch ctx; resp stays nil, tolerated by the buffered branch.
 			res := h.fetchViaUpstream(ctx)
 			if res.Err != nil {
 				return nil, res.Err
@@ -128,9 +98,7 @@ func (h *Handler) doFetchStream(ctx *fasthttp.RequestCtx) (*streamFetchResult, e
 		}
 		return nil, fmt.Errorf("no fast client configured")
 	}
-	// Span context stored by the middleware, never the RequestCtx. The
-	// span rides the result and ends in releaseStreamFetch, which every
-	// exit path funnels through.
+	// Span context from the middleware, never the RequestCtx; the span ends in releaseStreamFetch.
 	spanCtx, span := tracing.StartOriginSpan(
 		tracing.SpanContextFromRequest(ctx),
 		ctx.Method(), ctx.Path(), h.poolName, h.routeName,
@@ -151,22 +119,14 @@ func (h *Handler) doFetchStream(ctx *fasthttp.RequestCtx) (*streamFetchResult, e
 	for k, v := range ctx.Request.Header.All() {
 		req.Header.AddBytesKV(k, v)
 	}
-	// Normalize AE to the bucket token: the tee branch of this fetch
-	// stores via buildObject, so the stored variant must match the
-	// key's bucket claim (see rewriteOutboundAE). The SSE-only branch
-	// never stores; the rewrite is harmless there.
+	// Normalize AE to the bucket token so the stored variant matches the key's bucket claim
+	// (rewriteOutboundAE); harmless on the never-storing SSE-only branch.
 	h.rewriteOutboundAE(&req.Header)
-	// Client-identity headers (request.forwarded, issue #769) on the
-	// outbound copy only — never the ctx, so the cache key, the Vary
-	// variant key, and the stored RequestInfo stay untouched. Covers
-	// miss, bypass, and SSE fetches on this path.
+	// Client-identity headers (#769) on the outbound copy only — never the ctx, so the keys and the
+	// stored RequestInfo stay untouched.
 	h.applyForwardedCtx(&req.Header, ctx)
-	// Forward the request body (POST-style SSE carries the prompt/payload
-	// in the body). The pooled request outlives the handler on streaming
-	// paths (released inside the body-stream writer), so the body is
-	// copied into a request-owned slice instead of aliasing the ctx's
-	// buffer, which the server reuses for the next request on the conn.
-	// GET/HEAD requests carry no body and skip the copy.
+	// The pooled request outlives the handler on streaming paths, so the body is copied into a
+	// request-owned slice — the ctx's buffer is reused for the next request on the conn.
 	if body := ctx.Request.Body(); len(body) > 0 {
 		bodyCopy := make([]byte, len(body))
 		copy(bodyCopy, body)
@@ -174,15 +134,10 @@ func (h *Handler) doFetchStream(ctx *fasthttp.RequestCtx) (*streamFetchResult, e
 	}
 	tracing.InjectFastHTTP(spanCtx, req)
 
-	// Deadline-based fetch via doFastFetch (FastClient.DoDeadline): no
-	// context.WithTimeout, no timer goroutine, and the deadline is
-	// actually enforced on production transports via fasthttp's
-	// kernel-level connection deadlines. The previous context.WithCancel
-	// + time.AfterFunc never reached production transports (WithCancel
-	// has no deadline, so transport.Client.Do fell back to a fixed 60s
-	// DoTimeout) — fetch_timeout was silently ignored in production.
-	// The conn read deadline persists into the body stream, bounding
-	// the total fetch (header + body) per the fetch_timeout contract.
+	// Deadline fetch (FastClient.DoDeadline): enforced on production transports via kernel
+	// via kernel connection deadlines. The old WithCancel + time.AfterFunc never reached production
+	// connection deadlines. The old WithCancel path never reached production transports —
+	// stream, bounding header + body per the fetch_timeout contract.
 	fetchStart := time.Now()
 	if err := h.doFastFetch(req, resp); err != nil {
 		fasthttp.ReleaseRequest(req)
@@ -217,9 +172,8 @@ func (h *Handler) doFetchStream(ctx *fasthttp.RequestCtx) (*streamFetchResult, e
 	return sf, nil
 }
 
-// releaseStreamFetch cleans up pooled resources. For streaming mode,
-// call after the body stream has been fully consumed. For buffered mode,
-// call immediately.
+// releaseStreamFetch cleans up pooled resources: after full body consumption (streaming) or
+// immediately (buffered).
 func releaseStreamFetch(sf *streamFetchResult) {
 	if sf.resp != nil {
 		_ = sf.resp.CloseBodyStream()
@@ -229,22 +183,15 @@ func releaseStreamFetch(sf *streamFetchResult) {
 	if sf.sem != nil {
 		<-sf.sem
 	}
-	// The span ends here for both modes: every caller funnels through
-	// this release. Span.End is idempotent, so an earlier inline End on
-	// an error path is safe; the nil guard covers results that never
-	// started a span.
+	// The span ends here for both modes; End is idempotent, the nil guard covers no-span results.
 	if sf.span != nil {
 		sf.span.End()
 	}
 }
 
-// releaseFetchSlotEarly returns the fetch-semaphore slot while the origin
-// connection stays open for a long-lived stream (SSE). A live stream
-// buffers nothing after the headers, so it no longer needs the memory the
-// slot bounds (concurrency × maxResponseBytes); holding it for the
-// stream's lifetime would let a few dozen concurrent streams starve every
-// other request on the route. releaseStreamFetch skips the already
-// released slot via the nil guard.
+// releaseFetchSlotEarly returns the fetch slot while the origin connection stays open (SSE): a live
+// stream buffers nothing, so holding the slot (concurrency × maxResponseBytes of memory) would let
+// a few dozen streams starve the route. The nil guard makes releaseStreamFetch skip it.
 func (h *Handler) releaseFetchSlotEarly(sf *streamFetchResult) {
 	if sf.sem != nil {
 		<-sf.sem
@@ -252,20 +199,13 @@ func (h *Handler) releaseFetchSlotEarly(sf *streamFetchResult) {
 	}
 }
 
-// streamChunkSize is the copy granularity for unbuffered body streaming.
-// SSE events are small (tens to hundreds of bytes), so each read returns
-// whatever is available and is flushed immediately; the 32 KiB cap only
-// bounds the per-stream scratch allocation.
+// streamChunkSize bounds the per-stream scratch; SSE events are small and flush immediately.
 const streamChunkSize = 32 * 1024
 
-// streamCopyFlush copies r into w in chunks, flushing after every write so
-// each event (or chunk) crosses the SetBodyStreamWriter pipe as soon as it
-// is read. Without the per-write flush, small events accumulate in the
-// 4 KiB bufio pipe buffer and the client sees them in multi-kilobyte
-// batches — or only at stream end.
+// streamCopyFlush copies r into w, flushing after every write so each event crosses the
+// SetBodyStreamWriter pipe immediately — without it the 4 KiB bufio buffer batches them.
 func streamCopyFlush(w *bufio.Writer, r io.Reader) error {
-	// Pooled as an array pointer: Put's interface argument would otherwise
-	// box (and allocate) a slice header on every streamed response.
+	// Pooled as an array pointer: Put would otherwise box (allocate) a slice header per response.
 	cp := streamChunkPool.Get().(*[streamChunkSize]byte)
 	defer streamChunkPool.Put(cp)
 	buf := cp[:]
@@ -288,12 +228,8 @@ func streamCopyFlush(w *bufio.Writer, r io.Reader) error {
 	}
 }
 
-// streamBypass fetches the origin response and streams it directly to
-// the client without buffering. Used for BYPASS path where the response
-// is not cached. A dispatched fetch (success or error) is attributed to
-// the origin; the shed 503 (writeShed503) and the no-client-no-upstream
-// 502 keep the empty source — the origin was never reached — which the
-// metrics layer labels "bouine".
+// streamBypass streams the origin response to the client without buffering (BYPASS). A dispatched
+// fetch is attributed to the origin; the shed 503 and no-client 502 keep the "bouine" source
 func (h *Handler) streamBypass(ctx *fasthttp.RequestCtx, xCacheHeader string) {
 	if h.fastClient == nil {
 		// Upstream fallback (issue #598): a cached-static-route handler
@@ -312,10 +248,8 @@ func (h *Handler) streamBypass(ctx *fasthttp.RequestCtx, xCacheHeader string) {
 			h.applyResponseRewrites(&ctx.Response.Header)
 			return
 		}
-		// ctx.Error resets the response, so the attribution headers are
-		// written after it. No source UserValue: neither a client nor an
-		// upstream is wired, so no fetch was dispatched — the metrics
-		// layer labels this response "bouine", not "origin".
+		// ctx.Error resets the response — attribution headers after. No fetch dispatched, so the
+		// source stays "bouine".
 		ctx.Error("upstream error: no fast client configured", fasthttp.StatusBadGateway)
 		ctx.Response.Header.SetCanonical(header.S2b(header.XCache), header.S2b(xCacheHeader))
 		h.applyResponseRewrites(&ctx.Response.Header)
@@ -334,7 +268,7 @@ func (h *Handler) streamBypass(ctx *fasthttp.RequestCtx, xCacheHeader string) {
 		return
 	}
 
-	// Copy origin response headers, skipping bouine attribution headers.
+	// Copy origin headers, skipping bouine attribution headers.
 	dst := &ctx.Response.Header
 	for k, v := range sf.resp.Header.All() {
 		if bytes.Equal(k, []byte(header.XCache)) || bytes.Equal(k, []byte(header.XCacheSourceLegacy)) {
@@ -365,9 +299,7 @@ func (h *Handler) streamBypass(ctx *fasthttp.RequestCtx, xCacheHeader string) {
 		return
 	}
 
-	// Stream the origin body directly to the client. Flush per chunk so
-	// events (SSE) and small streamed bodies are delivered immediately
-	// instead of batching in the 4 KiB bufio pipe buffer.
+	// Flush per chunk so events and small bodies deliver immediately instead of batching.
 	bodyStream := sf.resp.BodyStream()
 	ctx.Response.SetBodyStreamWriter(func(w *bufio.Writer) {
 		if writeErr := streamCopyFlush(w, bodyStream); writeErr != nil {
@@ -379,9 +311,8 @@ func (h *Handler) streamBypass(ctx *fasthttp.RequestCtx, xCacheHeader string) {
 	})
 }
 
-// streamMiss fetches the origin response, streams it to the client while
-// concurrently buffering for cache storage. Handles singleflight: the
-// leader streams, followers wait for the buffered result.
+// streamMiss fetches the origin response, streaming it to the client while buffering for storage;
+// singleflight: the leader streams, followers wait for the buffered result.
 //
 //nolint:gocyclo,funlen // 16 branches / 51 statements: SSE/unshareable + upstream-fallback cacheability branches mirror the FastClient paths; splitting them would hide the symmetry
 func (h *Handler) streamMiss(
@@ -395,9 +326,8 @@ func (h *Handler) streamMiss(
 		publishInflightErr(inflight, err)
 		if errors.Is(err, ErrFetchShed) {
 			h.writeShed503(ctx, "MISS")
-			// The shed must not be a lost re-warm: schedule the bounded
-			// background refill (the followers just resolved above get
-			// their 503, the store still gets the object).
+			// Not a lost re-warm: schedule the bounded background refill (followers got their 503;
+			// their 503; the store still gets the object).
 			h.triggerShedRefill(ri, primaryKey)
 			return
 		}
@@ -410,57 +340,39 @@ func (h *Handler) streamMiss(
 
 	dst := &ctx.Response.Header
 	sf.Header.CopyToFastHTTP(dst)
-	// Under sync the origin's CDC-family lines never reach a downstream
-	// cache (ADR-0063 I3); the synthesized cap below is authoritative.
+	// Under sync the origin's CDC lines never reach downstream (ADR-0063 I3); the synthesized cap
+	// cap below is authoritative.
 	if h.syncCDC {
 		removeCDCFamily(dst)
 	}
 	dst.SetCanonical(header.S2b(header.XCache), header.S2b("MISS"))
 	ctx.SetUserValue(header.XBouineSource, "origin")
-	// RFC 9111 §4.2.3 / §5.1: a cache generating a response computes Age
-	// from the corrected initial age — the origin's Age plus the
-	// response delay, floored by apparent age from Date skew. Overwrites
-	// any origin Age copied above with the corrected value.
+	// RFC 9111 §4.2.3/§5.1: compute Age from the corrected initial age — overwrites any origin Age.
 	setCorrectedAgeHeader(dst, sf.Header, sf.Delay)
 	ctx.SetStatusCode(sf.StatusCode)
 	h.applyResponseRewrites(dst)
 
 	isHEAD := bytes.Equal(ctx.Method(), []byte("HEAD"))
 
-	// SSE without the request hint (client did not announce Accept:
-	// text/event-stream): stream it unbuffered rather than let the buffered
-	// fallback read an endless body to EOF (which stalls the request until
-	// fetch_timeout). Best-effort — the origin connection's read deadline
-	// was armed before the headers arrived, so these streams remain bounded
-	// by fetch_timeout; the supported configuration is the Accept hint
-	// (ADR-0042).
+	// Non-hinted SSE: stream unbuffered — the buffered fallback would read an endless body to
+	// EOF (stalls until fetch_timeout). Bounded by the pre-armed read deadline (ADR-0042).
 	if !sf.buffered && !isHEAD && header.IsEventStreamContentType(sf.resp.Header.Peek(header.ContentType)) {
-		// Nothing is buffered, so there is no result followers can share:
-		// release them at header time with the unshareable sentinel so each
-		// fetches its own response instead of waiting for this stream to
-		// end and then receiving an empty body (see fetchAndStore).
+		// Nothing buffered → nothing shareable: release followers at header time (unshareable
+		// sentinel so each fetches its own (see fetchAndStore).
 		publishStreamUnshareable(inflight)
 		h.streamMissNoCache(ctx, sf)
 		return
 	}
 
-	// Determine cacheability before streaming — and before building the
-	// header.Map. The pre-check reads the raw fasthttp response headers
-	// (Peek + ParseCacheControlBytes, zero-alloc). Non-cacheable misses
-	// (no-store, private, uncacheable status, oversized) never materialize
-	// the Map at all: every non-cacheable miss saves the FromFastHTTP
-	// conversion plus header-entry interning that only cacheable storage
-	// needs.
-	// The upstream-fallback result (issue #598) has no raw fasthttp
-	// response: cacheability is evaluated over the buffered Map path.
+	// Cacheability before the Map build: the pre-check reads raw fasthttp headers (Peek +
+	// ParseCacheControlBytes, zero-alloc), so non-cacheable misses never materialize the Map. The
+	// upstream-fallback result (#598) evaluates over the buffered Map path.
 	var cacheable bool
 	var resMap header.Map
 	if sf.resp != nil {
 		cacheable = h.isResponseCacheableBytes(sf, ri)
-		// Under sync the fill cap needs resMap even when the operator
-		// storage gates (Set-Cookie, max object size) block storage: the
-		// cap applies to every RFC-cacheable fill, stored or not
-		// (ADR-0063 behavior matrix, Fill / MISS row).
+		// Under sync the fill cap needs resMap even when operator gates block storage (ADR-0063,
+		// to every RFC-cacheable fill (ADR-0063, Fill/MISS row).
 		if cacheable || h.syncCDC {
 			resMap = sf.Header.ToMap()
 		}
@@ -469,26 +381,16 @@ func (h *Handler) streamMiss(
 		cacheable = h.isResponseCacheable(sf, ri, resMap)
 	}
 
-	// Fill-path edge compression (ADR-0075) implies the stored object
-	// varies by Accept-Encoding — bouine produces one variant per AE
-	// bucket even when the origin never sent Vary. Stamp the Vary on the
-	// store map and the client response HERE, before streamMissTee /
-	// streamMissBuffered compute the variant key, so identity-bucket
-	// clients resolve to their own variant instead of the compressed one
-	// (RFC 9111 §4.1; nginx gzip_vary parity). Only on cacheable fills:
-	// an uncacheable response is never keyed at all.
+	// Fill compression (ADR-0075) implies a per-bucket variant even without origin Vary: stamp
+	// Vary on the store map and client HERE, before the variant key is computed, so identity
+	// clients resolve to their own variant (RFC 9111 §4.1; nginx gzip_vary parity).
 	if h.compression != nil && cacheable {
 		stampAEDependentVary(&resMap, dst)
 	}
 
-	// Downstream freshness sync (ADR-0063): the fill cap must be
-	// complete at header-processing time — the streaming paths flush
-	// the head before the body (and the concurrent store) run, so the
-	// final TTL is computed here once (fillFinalTTL) and threaded to
-	// the store path as a buildObject preset: the cap advertised
-	// downstream and the stored clock are the same number.
-	// Uncacheable-to-shared fills never synthesize (no bouine clock
-	// exists; RFC 9111 §5.2.2.5, §5.2.2.7).
+	// Sync (ADR-0063): the fill cap must complete at header time — the final TTL is computed once
+	// (fillFinalTTL) and threaded to the store as a preset, so cap and stored clock match.
+	// Uncacheable-to-shared fills never synthesize (RFC 9111 §5.2.2.5, §5.2.2.7).
 	var fillTTL *time.Duration
 	if h.syncCDC {
 		parsed := newParsedResponse(sf.StatusCode, ri.Header, resMap)
@@ -506,14 +408,9 @@ func (h *Handler) streamMiss(
 		return
 	}
 
-	// Fall back to synchronous buffering when total streaming buffer
-	// memory already exceeds the cap. This catches staggered arrivals
-	// (new misses after earlier streams have accumulated buffer bytes).
-	// Under a simultaneous burst (the slow-origin OOMKill scenario), all
-	// 32 slots pass this check because no buffer has started growing yet;
-	// the in-loop check inside teeStreamToClient is the primary defense
-	// in that case. The buffered path reads the body synchronously and
-	// releases it before the handler returns, preventing accumulation.
+	// Fall back to synchronous buffering when the total streaming buffer exceeds the cap (staggered
+	// arrivals). Under a simultaneous burst (slow-origin OOMKill), the in-loop check inside
+	// teeStreamToClient is the primary defense; the buffered path reads and releases first.
 	if h.maxStreamingBufferBytes > 0 && h.streamingBufferBytes.Load() >= h.maxStreamingBufferBytes {
 		if h.StreamingFallbackInc != nil {
 			h.StreamingFallbackInc.Inc()
@@ -525,7 +422,7 @@ func (h *Handler) streamMiss(
 	h.streamMissTee(ctx, sf, inflight, primaryKey, ri, resMap, fillTTL)
 }
 
-// isResponseCacheable checks whether the origin response should be cached.
+// isResponseCacheable checks whether the origin response should be cached (Map path).
 func (h *Handler) isResponseCacheable(sf *streamFetchResult, ri RequestInfo, resMap header.Map) bool {
 	parsed := newParsedResponse(sf.StatusCode, ri.Header, resMap)
 	cacheable := parsed.isCacheableWithDefault(h.fp.neg, h.fp.defaultTTL)
@@ -540,39 +437,25 @@ func (h *Handler) isResponseCacheable(sf *streamFetchResult, ri RequestInfo, res
 	return cacheable
 }
 
-// isResponseCacheableBytes is isResponseCacheable over the raw fasthttp
-// response headers, without building a header.Map first. It mirrors the
-// Map-based path exactly: CDN-Cache-Control precedence (RFC 9213), the
-// blocking directives (no-store, private, Vary:*, Pragma, Set-Cookie,
-// request Authorization), explicit freshness (max-age/s-maxage/Expires),
-// heuristic freshness (Last-Modified on heuristically-cacheable status),
-// negative caching, and the operator default-TTL fallback. Every check
-// reads via Peek/ParseCacheControlBytes — zero allocations.
-//
-// The one deliberate difference from the Map-based path: request-side
-// headers (Authorization) are checked via ri.Header, exactly as before —
-// ri.Header is already materialized on the miss path.
+// isResponseCacheableBytes is isResponseCacheable over raw fasthttp headers, Map-free: mirrors the
+// Map path exactly — CDN-CC (RFC 9213), blocking directives, explicit/heuristic freshness,
+// negative caching, default-TTL fallback — all via Peek/ParseCacheControlBytes, zero-alloc. Request
+// headers (Authorization) still read ri.Header, already materialized on the miss path.
 func (h *Handler) isResponseCacheableBytes(sf *streamFetchResult, ri RequestInfo) bool {
 	hdr := &sf.resp.Header
 	status := sf.StatusCode
 
-	// A 304 is only ever valid in reply to a conditional request (RFC
-	// 9110 §15.4.5) and carries no body — never storable from a miss
-	// fill; mirrors IsCacheable's guard.
+	// A 304 answers a conditional, carries no body (RFC 9110 §15.4.5) — never storable from a miss.
 	if status == fasthttp.StatusNotModified {
 		return false
 	}
 
-	// CDN-Cache-Control overrides Cache-Control for shared caches
-	// (RFC 9213). Reuse the Map path when present: merging multiple
-	// values and validating token characters needs the joined value,
-	// and CDN-CC is rare enough that the Map build is acceptable.
+	// CDN-CC (RFC 9213) needs the joined value — rare, so the Map build is acceptable.
 	if cdn := hdr.Peek(header.CDNCacheControl); len(cdn) > 0 {
 		return h.isResponseCacheable(sf, ri, sf.Header.ToMap())
 	}
 
-	// Multiple Cache-Control field lines combine per RFC 9110 §5.2;
-	// the joined value lives in a stack buffer when it fits.
+	// Multiple CC lines combine per RFC 9110 §5.2; the joined value lives in a stack buffer.
 	var ccBuf [512]byte
 	ccVal := joinedCacheControlBytes(hdr, &ccBuf)
 	respCC := ParseCacheControlBytes(ccVal)
@@ -582,8 +465,7 @@ func (h *Handler) isResponseCacheableBytes(sf *streamFetchResult, ri RequestInfo
 	if !h.hasBytesFreshness(hdr, respCC, status) {
 		return false
 	}
-	// Set-Cookie with explicit freshness is cacheable per the Map path's
-	// handler gate only when allowSetCookie is set — handled above.
+	// Set-Cookie + explicit freshness is gated by allowSetCookie — handled above.
 	if h.maxObjectSize > 0 {
 		if cl := hdr.ContentLength(); cl > 0 && int64(cl) > h.maxObjectSize {
 			return false
@@ -592,17 +474,13 @@ func (h *Handler) isResponseCacheableBytes(sf *streamFetchResult, ri RequestInfo
 	return true
 }
 
-// isBytesBlocked mirrors isCacheBlocked over raw header bytes: no-store
-// without must-understand, private, Vary:*, the client-state handler
-// gate (Set-Cookie / Set-Login), request Authorization without
-// shared-cache opt-in, and Pragma: no-cache
-// without explicit freshness.
+// isBytesBlocked mirrors isCacheBlocked over raw bytes: no-store without must-understand, private,
+// Vary:*, client-state gate, request Authorization without opt-in, Pragma without freshness.
 func (h *Handler) isBytesBlocked(hdr *fasthttp.ResponseHeader, respCC Directives, ri RequestInfo, status int) bool {
 	if h.isBlockedByDirectives(hdr, respCC, status) {
 		return true
 	}
-	// Request Authorization without explicit shared-cache opt-in
-	// (mirrors isCacheBlocked's request-side check).
+	// Request Authorization without shared-cache opt-in (mirrors isCacheBlocked).
 	if ri.Header.Get(header.Authorization) != "" {
 		if !respCC.Public && !respCC.MustRevalidate && !respCC.SMaxAgeSet {
 			return true
@@ -611,9 +489,8 @@ func (h *Handler) isBytesBlocked(hdr *fasthttp.ResponseHeader, respCC Directives
 	return isBlockedByPragmaBytes(hdr, respCC)
 }
 
-// isBlockedByDirectives covers the response-side blocking directives:
-// no-store without must-understand, private, Vary:*, and the handler's
-// client-state gate (Set-Cookie / Set-Login).
+// isBlockedByDirectives covers response-side blocking: no-store without must-understand, private,
+// Vary:*, and the handler's client-state gate (Set-Cookie/Set-Login).
 func (h *Handler) isBlockedByDirectives(hdr *fasthttp.ResponseHeader, respCC Directives, status int) bool {
 	if respCC.NoStore {
 		if !respCC.MustUnderstand || !isUnderstoodStatus(status) {
@@ -623,25 +500,18 @@ func (h *Handler) isBlockedByDirectives(hdr *fasthttp.ResponseHeader, respCC Dir
 	if respCC.Private {
 		return true
 	}
-	// Vary: * — "always fails to match" (RFC 9111 §4.1); bouine refuses
-	// to store such responses. Multiple Vary field lines combine per
-	// RFC 9110 §5.2, so a "*" on any line must be visible.
+	// Vary:* "always fails to match" (RFC 9111 §4.1) — refused; lines combine (RFC 9110 §5.2).
 	var varyBuf [512]byte
 	if varyContainsStarBytes(joinedVaryBytes(hdr, &varyBuf)) {
 		return true
 	}
-	// Client-state headers (Set-Cookie, Set-Login): the handler gate is
-	// stricter than isBlockedByClientState — when allowSetCookie is
-	// false (default), ANY response carrying them is not stored, even
-	// with explicit freshness (matches the Map-based handler gate in
-	// isResponseCacheable, which overrides the MAY-store reading in
-	// isBlockedByClientState). ADR-0012 / ADR-0067.
+	// Client-state: the handler gate is stricter than isBlockedByClientState — allowSetCookie=false
+	// (default) refuses ANY such response, even explicitly fresh (ADR-0012 / ADR-0067).
 	return !h.allowSetCookie && clientStateInFastHTTP(hdr)
 }
 
-// isBlockedByPragmaBytes mirrors isBlockedByPragma over raw header bytes:
-// Pragma: no-cache blocks when there is no explicit freshness signal
-// (skipped under CDN-CC per RFC 9213).
+// isBlockedByPragmaBytes mirrors isBlockedByPragma over raw bytes: Pragma: no-cache blocks only
+// without explicit freshness (skipped under CDN-CC, RFC 9213).
 func isBlockedByPragmaBytes(hdr *fasthttp.ResponseHeader, respCC Directives) bool {
 	if !bytes.Equal(hdr.Peek(header.Pragma), []byte("no-cache")) {
 		return false
@@ -651,12 +521,9 @@ func isBlockedByPragmaBytes(hdr *fasthttp.ResponseHeader, respCC Directives) boo
 		len(hdr.Peek(header.LastModified)) == 0
 }
 
-// hasBytesFreshness mirrors the freshness half of
-// parsedResponse.isCacheableWithDefault over raw header bytes: explicit
-// freshness (max-age/s-maxage/valid Expires), heuristic freshness
-// (Last-Modified on heuristically-cacheable status or CC public), negative
-// caching, and the operator default-TTL fallback for heuristically-cacheable
-// statuses.
+// hasBytesFreshness mirrors isCacheableWithDefault's freshness half over raw bytes: explicit
+// freshness, heuristics (RFC 9111 §4.2.2), no-cache+validator (§5.2.2.4/§3), negative caching,
+// and the default-TTL fallback for heuristically-cacheable statuses.
 func (h *Handler) hasBytesFreshness(hdr *fasthttp.ResponseHeader, respCC Directives, status int) bool {
 	if respCC.MaxAgeSet || respCC.SMaxAgeSet {
 		return true
@@ -664,34 +531,24 @@ func (h *Handler) hasBytesFreshness(hdr *fasthttp.ResponseHeader, respCC Directi
 	if exp := hdr.Peek(header.Expires); len(exp) > 0 && !parseHTTPDate(string(exp)).IsZero() {
 		return true
 	}
-	// Heuristic freshness: Last-Modified AND heuristically-cacheable
-	// status (or CC public) — RFC 9111 §4.2.2.
+	// Heuristic: Last-Modified + cacheable status (or CC public) — RFC 9111 §4.2.2.
 	if len(hdr.Peek(header.LastModified)) > 0 &&
 		(isHeuristicStatus(status) || respCC.Public) {
 		return true
 	}
-	// Validator-bearing no-cache responses are storable with zero
-	// freshness — mirrors the Map path's branch in parsedResponse.
-	// isCacheable (RFC 9111 §5.2.2.4 forbids reuse without validation,
-	// §3 permits storing).
+	// Validator-bearing no-cache storable at zero freshness (RFC 9111 §5.2.2.4 reuse, §3 storage).
 	if respCC.NoCache && len(hdr.Peek(header.ETag)) > 0 && isHeuristicStatus(status) {
 		return true
 	}
 	if h.fp.neg.Cacheable(status) {
 		return true
 	}
-	// Operator default-TTL fallback: only heuristically-cacheable
-	// statuses qualify (mirrors isCacheableWithDefault).
+	// Default-TTL fallback: heuristically-cacheable statuses only (mirrors isCacheableWithDefault).
 	return h.fp.defaultTTL > 0 && isHeuristicStatus(status)
 }
 
-// joinedCacheControlBytes returns the effective Cache-Control value from
-// a raw response header: all Cache-Control field lines joined with ", "
-// per RFC 9110 §5.2 (multiple field lines are equivalent to a single
-// comma-separated list). The common single-line case returns fasthttp's
-// zero-copy Peek; multi-line headers append into the caller's buffer —
-// stack-backed while the joined value fits 512 bytes, growing to the
-// heap past that (rare; headers are capped at 8 KiB per line).
+// joinedCacheControlBytes returns the effective CC value: all lines joined ", " per RFC 9110 §5.2.
+// Single line = zero-copy Peek; multi-line appends into the caller's buffer (stack ≤ 512 B).
 func joinedCacheControlBytes(hdr *fasthttp.ResponseHeader, buf *[512]byte) []byte {
 	all := hdr.PeekAll(header.CacheControl)
 	switch len(all) {
@@ -700,9 +557,7 @@ func joinedCacheControlBytes(hdr *fasthttp.ResponseHeader, buf *[512]byte) []byt
 	case 1:
 		return all[0]
 	}
-	// RFC 9110 §5.2: multiple field lines combine into one list. The
-	// first line may be empty (e.g. "Cache-Control:" followed by a
-	// second line); it still contributes a (empty) list element.
+	// The first line may be empty and still contributes a list element (RFC 9110 §5.2).
 	joined := buf[:0]
 	joined = append(joined, all[0]...)
 	for _, v := range all[1:] {
@@ -712,11 +567,8 @@ func joinedCacheControlBytes(hdr *fasthttp.ResponseHeader, buf *[512]byte) []byt
 	return joined
 }
 
-// joinedVaryBytes returns the effective Vary value from a raw response
-// header: all Vary field lines joined with ", " per RFC 9110 §5.2, so a
-// "Vary: *" on any line is visible to varyContainsStarBytes. Single-line
-// Vary (the common case) is the zero-copy Peek; multi-line joins append
-// into the caller's buffer, spilling to the heap past 512 bytes.
+// joinedVaryBytes returns the effective Vary: all lines joined ", " (RFC 9110 §5.2) so a "*"
+// any line is visible; single line = Peek, multi-line joins into the caller's buffer.
 func joinedVaryBytes(hdr *fasthttp.ResponseHeader, buf *[512]byte) []byte {
 	all := hdr.PeekAll(header.Vary)
 	switch len(all) {
@@ -725,9 +577,7 @@ func joinedVaryBytes(hdr *fasthttp.ResponseHeader, buf *[512]byte) []byte {
 	case 1:
 		return all[0]
 	}
-	// RFC 9110 §5.2 join; the first line may be empty ("Vary:" then a
-	// second line carrying the real tokens) and must not short-circuit
-	// the join.
+	// The first line may be empty and must not short-circuit the join (RFC 9110 §5.2).
 	joined := buf[:0]
 	joined = append(joined, all[0]...)
 	for _, v := range all[1:] {
@@ -737,9 +587,8 @@ func joinedVaryBytes(hdr *fasthttp.ResponseHeader, buf *[512]byte) []byte {
 	return joined
 }
 
-// varyContainsStarBytes reports whether a raw Vary header value contains
-// the "*" token (RFC 9111 §4.1). Byte-level mirror of varyContainsStar:
-// split on commas, trim whitespace, compare to "*".
+// varyContainsStarBytes reports a "*" token in a raw Vary value (RFC 9111 §4.1) — byte mirror of
+// varyContainsStar: split on commas, trim OWS, compare "*".
 func varyContainsStarBytes(vary []byte) bool {
 	for len(vary) > 0 {
 		// Find the end of this comma-separated field.
@@ -766,63 +615,28 @@ func varyContainsStarBytes(vary []byte) bool {
 	return false
 }
 
-// joinedVary returns the effective Vary header value from the stored
-// header.Map: all Vary field lines joined with ", " per RFC 9110 §5.2.
-// Vary is a list-based field, so a Vary split across multiple field
-// lines is equivalent to one comma-joined value. The variant key and
-// the refresh registry must see every field name — Get (first line
-// only) silently dropped the later lines and collapsed distinct
-// variants (e.g. "Vary: Accept-Encoding" + "Vary: X-Region" stored a
-// key that ignored X-Region, serving one market's body to another).
-// Single-line Vary returns the stored value directly.
+// joinedVary returns the stored Map's joined Vary (RFC 9110 §5.2): list-based, so split lines
+// are one value. Get (first line only) once dropped later lines and collapsed distinct variants,
+// serving one market's body to another. Single line returns the stored value directly.
 func joinedVary(h header.Map) string {
 	return h.GetAll(header.Vary)
 }
 
-// effectiveVary returns the Vary value the variant key is built from:
-// the response's joined Vary field lines, unioned with the route's
-// include_headers allow-list (cache.key.include_headers). An include
-// header participates in the variant key exactly as if the origin had
-// listed it in Vary — the union is never a replacement. The value is
-// stored as VaryValue/VaryKey, so the hit path, the fast path, and
-// every peer gate (which read the stored value) need no changes, and
-// an include-listed header inherits the value normalization each
-// variant-key construction site already applies to Vary fields.
-//
-// A nil policy or empty include list returns the joined value
-// unchanged — the zero-allocation passthrough that keeps the
-// include-free miss path on its alloc budget (Handler_CacheMiss_
-// Cacheable). An absent response Vary with a non-empty include list
-// yields the include list itself: the variant key then selects
-// variants by those request headers, and a request header that is
-// absent hashes as an empty value (one variant), matching RFC 9111
-// Vary semantics.
-//
-// On the store paths it can never emit "*": config validation rejects
-// "*" in include_headers, and responses carrying "Vary: *" are refused
-// storage by isCacheBlocked, so their value never reaches the union.
-// The 304-revalidation path is the one exception — a 304 runs before
-// any cacheability gate, and MergeHeaders304 copies its Vary lines
-// into the stored header wholesale, so a "Vary: *" 304 can produce a
-// union containing "*". That is fail-safe downstream (every
-// variant-key constructor returns the primary key on varyContainsStar,
-// and refreshFrom304 blanks VaryKey for a "*" union), so the damage
-// is failed hits until the object is re-fetched, never a wrong body.
+// effectiveVary returns the Vary the variant key is built from: the response's joined Vary unioned
+// with the route's include_headers (an include header keys variants exactly as if origin-listed —
+// never a replacement). Stored as VaryValue/VaryKey — hit path, fast path, and peer gates need no
+// changes. Nil policy / empty list = zero-alloc passthrough. Absent response Vary + non-empty
+// include list = the list itself (absent header hashes empty, RFC 9111 Vary semantics). Store
+// paths never emit "*" (validation rejects it; isCacheBlocked refuses Vary:*) — except the 304
+// path, which runs pre-gate and MergeHeaders304 copies Vary wholesale: a "*" union is fail-safe
+// downstream (every constructor returns primary; refreshFrom304 blanks VaryKey) — failed hits
+// until re-fetch, never a wrong body. Synthetic cookie fields (#768, #870) union the same way.
 func effectiveVary(h header.Map, policy *KeyPolicy) string {
 	joined := joinedVary(h)
 	if (policy == nil || len(policy.includeHeaders) == 0) && !policy.hasCookieKeying() {
 		return joined
 	}
-	// Union into a lowercase, trimmed, deduplicated, sorted field list
-	// joined with ", " per RFC 9110 §5.2. Sorting makes the result
-	// deterministic regardless of the origin's field order, so
-	// VaryValue/VaryKey stay byte-identical across the store sites and
-	// across cluster nodes; dedup collapses a field the origin also
-	// lists in Vary (NewKeyPolicy already dedupes the include side).
-	// The synthetic cookie fields (issues #768, #870) union in the
-	// same way: their hash contributions are computed by the
-	// variant-key builders (presence bits / reduced value pairs —
-	// values only ever exist inside the transient hash input).
+	// Sorted/deduped so VaryValue/VaryKey stay byte-identical across store sites and cluster nodes;
 	fields := make([]string, 0, strings.Count(joined, ",")+1+len(policy.includeHeaders)+2)
 	if joined != "" {
 		for f := range strings.SplitSeq(joined, ",") {
@@ -846,9 +660,8 @@ func effectiveVary(h header.Map, policy *KeyPolicy) string {
 	return strings.Join(uniq, ", ")
 }
 
-// streamMissBuffered handles the non-streaming fallback: the client
-// doesn't support body streaming, the request is HEAD, or the response
-// is not cacheable. The body is already in resp.Body().
+// streamMissBuffered handles the non-streaming fallback: no client body streaming, HEAD, or a
+// non-cacheable response. The body is already in resp.Body().
 //
 //nolint:gocyclo,funlen // 16 branches / 85 lines: Vary-variant storage branches mirror the store path; splitting would hide the ownership rules
 func (h *Handler) streamMissBuffered(
@@ -1008,32 +821,12 @@ func (h *Handler) streamMissBuffered(
 	}
 }
 
-// takeResponseBody transfers ownership of resp's body into an
-// independently-owned []byte and leaves resp empty, so the pooled
-// response can be released immediately without invalidating the
-// returned slice. The returned slice must be treated as immutable:
-// it may be shared by the client response and singleflight
-// followers, which only read it. It must NOT be stored in the
-// cache — SwapBody returns fasthttp's pooled buffer with its
-// doubling-growth slack, which the hot tier would pin for the
-// object's lifetime (see TestFetchStoresRightSizedBody).
-//
-// fasthttp's client read path represents the body as either a pooled
-// bytebufferpool buffer (buffered fetches) or a stream (StreamBody).
-// SwapBody returns the former directly and drains the latter into a
-// fresh buffer first — either way the body is handed over with no
-// copy by the caller. The response returns to fasthttp's pool with an
-// empty body, halving peak in-flight body memory for transient
-// bodies and removing the full-body memcpy the defensive copy did.
-//
-// Steady-state allocation count is unchanged: the buffer fasthttp
-// would have reused is taken, so the next read through that pool slot
-// allocates a fresh one. What disappears is one full-body memcpy per
-// transient fetch.
-//
-// Precondition: resp's body was produced by fasthttp's client read
-// path. SwapBody discards a body set via SetBodyRaw; no FastClient in
-// this codebase returns SetBodyRaw responses.
+// takeResponseBody takes ownership of resp's body (SwapBody) leaving resp empty for immediate pool
+// release. The returned slice is immutable-shared (client + followers only read) and must NOT be
+// stored: SwapBody returns fasthttp's pooled buffer with doubling-growth slack, which the hot tier
+// would pin for the object's lifetime (TestFetchStoresRightSizedBody). Halves peak in-flight body
+// memory for transient bodies and removes a full-body memcpy; steady-state allocs unchanged.
+// Precondition: fasthttp's client read path produced the body (SwapBody drops SetBodyRaw bodies).
 func takeResponseBody(resp *fasthttp.Response) []byte {
 	if resp == nil {
 		return nil
@@ -1041,19 +834,12 @@ func takeResponseBody(resp *fasthttp.Response) []byte {
 	return resp.SwapBody(nil)
 }
 
-// compressBufferedFill applies fill-path edge compression on the buffered
-// miss path (docs/plans/edge-compression.md). res.Body holds the full
-// identity-encoded origin body; when every gate passes, res.Body is
-// replaced by the compressed bytes, resMap gains Content-Encoding and a
-// corrected Content-Length, and the client response header mirrors both,
-// so the client serve and the store see the same compressed variant under
-// the existing variant key. Returns true when compression was applied.
-//
-// Gates (all checked before any compression work): origin response is
-// identity-encoded; no client-state headers and no request Authorization
-// (BREACH, T25); not SSE; Content-Type on the allow-list; negotiated AE
-// bucket compressible and allowed by the route; raw size within
-// [minSize, maxSize]; compression actually shrinks the body.
+// compressBufferedFill applies edge compression on the buffered miss path (edge-compression.md):
+// when every gate passes, res.Body becomes compressed, resMap gains Content-Encoding and a
+// corrected Content-Length, and the client header mirrors both — serve and store see the same
+// compressed variant under the existing variant key. Gates (all before any work): identity-encoded;
+// no client-state/Authorization (BREACH, T25); not SSE; allow-listed Content-Type; compressible
+// and allowed bucket; size within [minSize, maxSize]; actually shrinks.
 func (h *Handler) compressBufferedFill(
 	ctx *fasthttp.RequestCtx,
 	ri RequestInfo,
@@ -1091,11 +877,8 @@ func (h *Handler) compressBufferedFill(
 	}
 	res.Body = compressed
 	res.bodyOwned = true
-	// Mutate a DETACHED clone of resMap: res.Header already wraps resMap
-	// by value (a Map is two slice headers), so inserting entries into
-	// resMap in place leaves res.Header holding the pre-insert lengths
-	// and its next Get reads out of range. The caller adopts the new map
-	// from res.Header after this returns true.
+	// Mutate a DETACHED clone: res.Header wraps resMap by value — in-place insertion would leave it
+	// pre-insert lengths (out-of-range reads). The caller adopts the new map from res.Header.
 	m := resMap.Clone()
 	m.Set(header.ContentEncoding, bucket)
 	var clBuf [16]byte
@@ -1107,8 +890,8 @@ func (h *Handler) compressBufferedFill(
 	return true
 }
 
-// streamMissTee handles the streaming cacheable path: tee origin body
-// to client + buffer for cache storage using SetBodyStreamWriter.
+// streamMissTee: the streaming cacheable path — tee the origin body to client + store buffer
+// SetBodyStreamWriter.
 func (h *Handler) streamMissTee(
 	ctx *fasthttp.RequestCtx,
 	sf *streamFetchResult,
@@ -1121,9 +904,7 @@ func (h *Handler) streamMissTee(
 		storeKey = VariantKey(primaryKey, vary, ri.Header, h.policy)
 		if storeKey != primaryKey {
 			if !h.reserveVariantSlot(ctx, primaryKey, storeKey) {
-				// Variant overflow: the response streams unbuffered, so there is
-				// no buffered result to share with singleflight followers —
-				// release them at header time to fetch their own response.
+				// Variant overflow: nothing buffered — release followers at header time.
 				publishStreamUnshareable(inflight)
 				h.streamMissNoCache(ctx, sf)
 				return
@@ -1131,14 +912,9 @@ func (h *Handler) streamMissTee(
 		}
 	}
 
-	// Fill-path edge compression (docs/plans/edge-compression.md):
-	// decided once at header time — the origin response is
-	// identity-encoded, the route allows compression, the negotiated AE
-	// bucket is a compressible coding, and the Content-Type is on the
-	// allow-list. The size gates (min/max) are enforced against the
-	// running raw total in the tee loop and at settle time. When active,
-	// the client response carries Content-Encoding and no Content-Length
-	// (chunked), and the store buffer receives the compressed bytes.
+	// Fill compression: decided once at header time (identity, route allows, compressible bucket,
+	// Content-Type); min/max gates enforce against the running raw total in the loop and at settle.
+	// and at settle. When active the client gets Content-Encoding, no Content-Length (chunked).
 	var fc *fillCompressor
 	if h.compression != nil {
 		fc = h.maybeStartFillCompression(&ctx.Response.Header, sf, ri)
@@ -1146,12 +922,8 @@ func (h *Handler) streamMissTee(
 
 	finalStoreKey := storeKey
 	bodyStream := sf.resp.BodyStream()
-	// buf is the pooled tee buffer. When fill compression is active the
-	// store bytes live in the compressor's own buffer (fc.buf) instead —
-	// the compressed copy is the only buffered one, the raw body never
-	// sits next to it — so the tee is pointed at fc.buf and buf stays
-	// empty for the pool return. teeStreamToClientCompress receives buf
-	// and switches it to fc.buf on its fc != nil branch.
+	// With compression the store bytes live in fc.buf (the compressed copy is the only buffered
+	// one); the tee is pointed there and buf stays empty for the pool return.
 	buf := streamBufPool.Get().(*bytes.Buffer)
 	buf.Reset()
 
@@ -1160,21 +932,16 @@ func (h *Handler) streamMissTee(
 	})
 }
 
-// maybeStartFillCompression decides, at response-header time on a
-// streaming fill, whether this fill compresses. It mutates dst (the
-// client response header) to carry Content-Encoding and drop
-// Content-Length when it returns non-nil. Returns nil when the route is
-// not configured, the origin already encoded the body, the request or
-// response carries client-state markers, SSE, or the negotiated bucket /
-// Content-Type is ineligible.
+// maybeStartFillCompression decides at header time on a streaming fill; mutates dst to carry
+// Content-Encoding and drop Content-Length when active. nil when unconfigured, already encoded,
+// client-state/authorized (BREACH, T25), SSE, or ineligible bucket/Content-Type.
 func (h *Handler) maybeStartFillCompression(dst *fasthttp.ResponseHeader, sf *streamFetchResult, ri RequestInfo) *fillCompressor {
 	p := h.compression
 	// Origin already encoded: passthrough stays passthrough.
 	if len(sf.resp.Header.Peek(header.ContentEncoding)) > 0 {
 		return nil
 	}
-	// Client-state / authorized responses are never compressed
-	// (BREACH-class oracle, threat T25).
+	// Client-state / authorized responses are never compressed (BREACH-class oracle, T25).
 	if carriesClientState(fromFastHTTPHeader(&sf.resp.Header)) || ri.Header.Has(header.Authorization) {
 		return nil
 	}
@@ -1186,9 +953,8 @@ func (h *Handler) maybeStartFillCompression(dst *fasthttp.ResponseHeader, sf *st
 	if !p.allowsContentType(ct) {
 		return nil
 	}
-	// Bucket from the request's Accept-Encoding — the same function the
-	// variant key uses, so the stored encoding always matches the bucket
-	// the key claims (ADR-0061 pairing).
+	// Bucket via the same function the variant key uses — stored encoding matches the key's claim
+	// (ADR-0061 pairing).
 	bucket := "identity"
 	if h.policy == nil || !h.policy.verbatimEncoding() {
 		bucket = encodingBucket(ri.Header.Get(header.AcceptEncoding))
@@ -1196,10 +962,7 @@ func (h *Handler) maybeStartFillCompression(dst *fasthttp.ResponseHeader, sf *st
 	if bucket == "identity" || !p.allowsCoding(bucket) {
 		return nil
 	}
-	// The encoder writes into a small scratch buffer (out, pooled); the
-	// drained compressed bytes accumulate in the store buffer (storeBuf,
-	// also pooled). The two must be distinct: drain does
-	// storeBuf.Write(out.Bytes()) then out.Reset().
+	// Encoder scratch and store buffer must be distinct: drain does storeBuf.Write, then Reset().
 	out := streamBufPool.Get().(*bytes.Buffer)
 	storeBuf := streamBufPool.Get().(*bytes.Buffer)
 	sc := acquireCompressor(bucket, out, storeBuf)
@@ -1209,32 +972,17 @@ func (h *Handler) maybeStartFillCompression(dst *fasthttp.ResponseHeader, sf *st
 		return nil
 	}
 	dst.SetCanonical(header.S2b(header.ContentEncoding), header.S2b(bucket))
-	// Negative content-length makes fasthttp emit chunked framing; the
-	// body now streams through SetBodyStreamWriter, whose compressed
-	// length is unknown up front.
+	// Negative content-length = chunked framing; the compressed length is unknown up front.
 	dst.SetContentLength(-1)
 	return &fillCompressor{sc: sc, buf: storeBuf, out: out}
 }
 
-// teeStreamToClient reads from the origin body stream, writes to both
-// the client (w) and a buffer for cache storage. Called from inside
-// SetBodyStreamWriter.
-//
-// Memory safety: the global streamingBufferBytes counter is updated
-// incrementally as the tee buffer grows, and a closure-based defer
-// subtracts the final value on exit. An in-loop check against
-// maxStreamingBufferBytes stops buffering (but continues streaming to
-// the client) once the global cap is exceeded, bounding concurrent tee
-// buffers under slow-origin conditions. Note that bytes.Buffer grows by
-// doubling, so actual allocated memory can be up to 2x the tracked
-// Len(); the global cap is set at 50% of the theoretical worst case to
-// account for this.
-//
-// The fetch-semaphore slot and the pooled origin response are released
-// at origin-body-complete — before the settle/store tail — so the store
-// admission (shard lock, inline SIEVE eviction, stored-object build)
-// never extends the fetch-queue wait. Buffers that outlive the hold stay
-// bounded by the global streaming cap and the per-response cap.
+// teeStreamToClient reads the origin body, writing to the client (w) and the store buffer (called
+// inside SetBodyStreamWriter). Memory safety: streamingBufferBytes is updated incrementally; an
+// in-loop check against maxStreamingBufferBytes stops buffering (never streaming) once exceeded —
+// bytes.Buffer doubles, so the cap is set at 50% of the theoretical worst case. The fetch slot and
+// pooled response are released at body-complete, before the settle/store tail — store admission
+// (shard lock, SIEVE, object build) never extends the fetch-queue wait.
 func (h *Handler) teeStreamToClient(
 	w *bufio.Writer,
 	bodyStream io.Reader,
@@ -1247,11 +995,9 @@ func (h *Handler) teeStreamToClient(
 	h.teeStreamToClientCompress(w, bodyStream, buf, sf, inflight, storeKey, primaryKey, ri, resMap, fillTTL, nil)
 }
 
-// teeStreamToClientCompress is teeStreamToClient with an optional fill
-// compressor (fc != nil): each origin chunk is fed through the compressor
-// and the compressed bytes go to both the client writer w and the store
-// buffer buf, replacing the raw tee. fc == nil is the exact passthrough
-// behavior — the loop body is identical except for the write target.
+// teeStreamToClientCompress is teeStreamToClient with an optional fill compressor (fc != nil):
+// each chunk is fed through the compressor to the client (w) and store buffer; fc == nil is exact
+// passthrough — the loop differs only in the write target.
 //
 //nolint:gocyclo,funlen // the compressed-fill branch duplicates the raw tee's cap checks; a shared helper would hide the fc==nil fast path
 func (h *Handler) teeStreamToClientCompress(
@@ -1264,24 +1010,16 @@ func (h *Handler) teeStreamToClientCompress(
 	ri RequestInfo, resMap header.Map, fillTTL *time.Duration,
 	fc *fillCompressor,
 ) {
-	// poolBuf is the pooled tee buffer the caller acquired; buf is the
-	// working store buffer. When fill compression is active the store
-	// bytes are the compressor's output accumulated in fc.buf — the
-	// compressed copy is the only buffered one, the raw body never sits
-	// next to it — so buf aliases fc.buf and poolBuf stays empty and is
-	// the one returned to the pool at the end.
+	// With compression the store bytes are fc.buf's output (the raw body never sits beside it):
+	// it): buf aliases fc.buf and poolBuf stays empty for the pool return.
 	poolBuf := buf
 	if fc != nil {
 		buf = fc.buf
 	}
 	var totalBytes int64
 	cacheExceeded := false
-	// bodyComplete reports whether the origin body was read to a clean
-	// EOF. A write error (the leader's client hung up) breaks the loop
-	// mid-body and leaves it false; a non-EOF read error (the origin
-	// connection broke mid-body) sets it false explicitly. Either way
-	// the buffered copy is a prefix, not a response — see the publish
-	// below.
+	// bodyComplete: clean EOF. A client write error (leader hung up) or non-EOF read error (origin
+	// broke) leaves it false — the buffered copy is a prefix, not a response (see the publish).
 	bodyComplete := false
 
 	bufCap := h.maxResponseBytes
@@ -1303,25 +1041,19 @@ func (h *Handler) teeStreamToClientCompress(
 			totalBytes += int64(n)
 
 			if fc != nil {
-				// Compressed fill: the origin chunk goes through the
-				// compressor; its output is written to the client and
-				// appended to the store buffer. A client write error
-				// aborts the loop exactly like the raw path.
+				// Compressed fill: the chunk goes through the compressor to client + store;
+				// write error aborts exactly like the raw path.
 				if wErr := fc.writeChunk(w, chunk[:n]); wErr != nil {
 					break
 				}
 				_ = w.Flush()
-				// Size gates are evaluated on the RAW total: min/max
-				// describe the identity body. Once totalBytes passes
-				// maxSize the response keeps streaming compressed to the
-				// client but stops buffering for storage.
+				// Size gates evaluate the RAW total (min/max describe the identity body);
+				// client keeps streaming but storage stops.
 				if !cacheExceeded && h.compression.maxSize > 0 && totalBytes > h.compression.maxSize {
 					cacheExceeded = true
 				}
 				if !cacheExceeded {
-					// The store buffer (buf == fc.buf here) holds
-					// COMPRESSED bytes, so the cap accounting tracks
-					// the actual buffer growth, not the raw chunk size.
+					// The store buffer holds COMPRESSED bytes — cap accounting tracks real growth.
 					cacheExceeded = h.shouldStopBuffering(buf, 0, totalBytes, bufCap)
 					if !cacheExceeded && buf.Len() > lastReported {
 						h.streamingBufferBytes.Add(int64(buf.Len() - lastReported))
@@ -1331,9 +1063,8 @@ func (h *Handler) teeStreamToClientCompress(
 			} else {
 				_, wErr := w.Write(chunk[:n])
 				if wErr != nil {
-					// The leader's client hung up mid-body: stop streaming
-					// and buffering. The partial copy must never reach a
-					// sharing surface — the publish below makes it unshareable.
+					// Leader hung up mid-body: the partial copy must never reach a sharing
+					// the publish below makes it unshareable.
 					break
 				}
 				_ = w.Flush()
@@ -1356,44 +1087,29 @@ func (h *Handler) teeStreamToClientCompress(
 		}
 	}
 
-	// Finalize the compressor: closes the stream (trailer/checksum),
-	// drains the last compressed bytes to client + store buffer, and
-	// reports the compressed size. Store-vs-skip is decided from the raw
-	// total vs compressed size (expansion guard) plus minSize and a
-	// clean body; when skipped, the client has already received valid
-	// compressed bytes but nothing is stored.
+	// Finalize the compressor: trailer/checksum, last bytes to client + store, size reported.
+	// reported. Store-vs-skip: raw vs compressed (expansion guard), minSize, clean body.
+	// the client already got valid compressed bytes, nothing is stored.
 	if fc != nil {
 		fc.finalizeTeeFill(w, &resMap, bodyComplete, cacheExceeded, totalBytes, h.compression.minSize, h.compression.maxSize)
-		// Account the compressed tail drained by finish() into the
-		// global streaming-bytes counter (buf already aliases fc.buf).
+		// Account finish()'s drained tail into the global streaming counter (buf aliases fc.buf).
 		if buf.Len() > lastReported {
 			h.streamingBufferBytes.Add(int64(buf.Len() - lastReported))
 			lastReported = buf.Len()
 		}
 	}
 
-	// Copy the tee buffer into an exact-size slice. Stealing the buffer's
-	// backing array instead (buf.Bytes()) would persist the doubling-growth
-	// slack in the stored cache object — the hot tier pins that slack for
-	// the object's lifetime. The copy keeps stored bodies right-sized — and,
-	// being cache-owned, it is handed to the store below
-	// (fetchResult.bodyOwned) instead of being cloned a second time.
+	// Exact-size copy: stealing the backing array would persist doubling-growth slack in the stored
+	// object's lifetime (TestFetchStoresRightSizedBody). Cache-owned (bodyOwned) — the store
+	// takes it without a second clone.
 	bodyCopy := make([]byte, buf.Len())
 	copy(bodyCopy, buf.Bytes())
 
-	// Followers read inflight.res.Header after close(inflight.done),
-	// concurrently with our releaseStreamFetch(sf) below, which returns
-	// the pooled *fasthttp.Response to its sync.Pool (where another
-	// goroutine may Reset it). Publishing sf.Header — a live pointer
-	// into that pooled response — raced with the pool release. Convert
-	// to an owned header.Map before publishing so followers never touch
-	// the pooled object. The conversion cost is miss-path only.
-	//
-	// When compression ran, finalizeTeeFill already stamped
-	// Content-Encoding (and dropped Content-Length) on resMap, so the
-	// published verdict pairs the compressed body with the matching
-	// headers — a byte-handoff follower then serves exactly what the
-	// leader streamed.
+	// Followers read res.Header after close(done), concurrently with releaseStreamFetch
+	// pooled response to its sync.Pool — publishing sf.Header (a live pointer into it) raced.
+	// Convert to an owned Map before publishing; miss-path cost only. With compression,
+	// finalizeTeeFill already stamped Content-Encoding on resMap, so the verdict pairs the
+	// a follower serves exactly what the leader streamed.
 	res := fetchResult{
 		StatusCode: sf.StatusCode,
 		Header:     fromHeaderMap(resMap),
@@ -1402,15 +1118,10 @@ func (h *Handler) teeStreamToClientCompress(
 		bodyOwned:  true,
 	}
 
-	// The origin fetch is complete: the pooled response, request, and
-	// fetch-semaphore slot go back now — BEFORE the settle/store tail.
-	// Holding the slot through the store admission (shard lock, inline
-	// SIEVE eviction, stored-object build) stretches the fetch-queue wait
-	// exactly when TTL-expiry waves saturate the semaphore and GC churns
-	// on the fill heap; queued fetches shed to 503 after fetchWaitTimeout.
-	// res owns everything the settle needs — the header conversion above
-	// detached the pooled response's headers — so the early release is
-	// race-free.
+	// Release the pooled response/request/slot BEFORE the settle/store tail: holding the slot
+	// store admission stretches the fetch-queue wait exactly when TTL waves saturate the semaphore
+	// (queued fetches shed to 503 after fetchWaitTimeout). res owns everything the settle needs;
+	// header conversion detached the pooled headers, so the early release is race-free.
 	releaseStreamFetch(sf)
 
 	if fc != nil {
@@ -1428,11 +1139,8 @@ func (h *Handler) teeStreamToClientCompress(
 
 	h.settleTeeFill(inflight, res, storeKey, primaryKey, ri, resMap, fillTTL, bodyComplete, cacheExceeded, totalBytes)
 
-	// Return the pooled tee buffer. When compression ran, buf aliases
-	// fc.buf (the store buffer) — that one and the encoder's scratch
-	// buffer (fc.out) go back to the pool here; poolBuf is the pooled tee
-	// buffer the caller acquired, which stayed empty on the compressed
-	// path and is the one returned when fc == nil.
+	// Return the pooled buffers: with compression fc.buf and fc.out go back (poolBuf empty);
+	// otherwise poolBuf returns.
 	if fc != nil {
 		if fc.buf != nil && fc.buf.Cap() <= maxStreamBufRetain {
 			fc.buf.Reset()
@@ -1448,21 +1156,13 @@ func (h *Handler) teeStreamToClientCompress(
 	}
 }
 
-// settleTeeFill publishes the tee fill's verdict to the flight and
-// performs the store attempt on the shareable path. A body that did
-// not complete cleanly — the leader's client hung up mid-stream, or
-// the origin connection broke mid-body — leaves a buffered copy that
-// is a prefix, or at best a full body the origin never confirmed:
-// publishing it would hand a byte-handoff follower a truncated 200
-// (the leader's headers claim Content-Length N, the body carries
-// M < N bytes), and storing it would replay that truncation to every
-// later request. The leader's own truncation is inherent to streaming
-// — its head was already sent — but no follower inherits it and
-// nothing is stored: the unshareable sentinel releases every follower
-// to its own fetch (ADR-0042) and closes both settlement channels
-// (ADR-0066). On the shareable path stored closes at settle exit:
-// after the store attempt (skipped on cacheExceeded / maxObjectSize —
-// the settlement verdict is then already final).
+// settleTeeFill publishes the tee fill's verdict and stores on the shareable path. A body that did
+// not complete cleanly (leader hung up, origin broke) is a prefix or unconfirmed full body:
+// publishing it would hand a follower a truncated 200 (headers claim N, body M<N) and storing it
+// would replay the truncation. The leader's own truncation is inherent (head already sent), but no
+// follower inherits it, nothing stored: the unshareable sentinel releases every follower
+// own fetch (ADR-0042) and closes both channels (ADR-0066). On the shareable path stored closes at
+// settle exit — after the store attempt (skipped on cacheExceeded/maxObjectSize: verdict final).
 func (h *Handler) settleTeeFill(
 	inflight *inflightStream,
 	res fetchResult,
@@ -1477,8 +1177,7 @@ func (h *Handler) settleTeeFill(
 		publishStreamUnshareable(inflight)
 		return
 	}
-	// res.Header is the owned conversion built before the pooled response
-	// was released — the client-state gate must not read pooled state.
+	// res.Header is the owned conversion — the client-state gate must not read pooled state.
 	publishFillVerdict(inflight, res, res.Header)
 	defer close(inflight.stored)
 	if cacheExceeded || (h.maxObjectSize > 0 && totalBytes > h.maxObjectSize) {
@@ -1487,45 +1186,31 @@ func (h *Handler) settleTeeFill(
 	bgCtx := context.Background()
 	obj := h.storeStreamedObject(bgCtx, storeKey, primaryKey, ri, res, resMap, fillTTL)
 	if storeKey != primaryKey {
-		// The primary-key entry is the metadata-only Vary resolver
-		// (ADR-0068, #824) — buildResolver blanks the VaryKey the
-		// previous ad-hoc clone left set here.
+		// The primary-key entry is the metadata-only Vary resolver (ADR-0068, #824) — buildResolver
+		// blanks the VaryKey the previous ad-hoc clone left set here.
 		primaryObj := buildResolver(obj, primaryKey)
 		h.storeObject(bgCtx, primaryKey, primaryObj, ri, false, 0, false)
 		h.forwardToOwnerIfRemote(bgCtx, primaryObj)
 	}
 }
 
-// publishStreamUnshareable resolves singleflight followers for a
-// response that is streamed to the leader unbuffered (non-hinted SSE,
-// Vary variant overflow) or whose body did not complete cleanly
-// (teeStreamToClient: leader client disconnect, origin mid-body
-// error): no complete body was ever buffered, so there is no result to
-// hand over. Followers are released at header time — not stream end —
-// and fetch their own response via fetchAndStore's ErrStreamUnshareable
-// branch; a live stream is per-connection by
-// design (ADR-0042). Nothing will be stored from such a stream, so
-// closing stored here is the settlement verdict (ADR-0066).
+// publishStreamUnshareable resolves followers for a response streamed unbuffered (non-hinted SSE,
+// variant overflow) or whose body did not complete cleanly: no complete body was ever buffered, so
+// there is no result to hand over. Followers release at header time and fetch their own via
+// fetchAndStore's ErrStreamUnshareable branch (a live stream is per-connection, ADR-0042); closing
+// stored here is the settlement verdict (ADR-0066).
 func publishStreamUnshareable(inflight *inflightStream) {
 	inflight.res = fetchResult{Err: ErrStreamUnshareable}
 	close(inflight.done)
 	close(inflight.stored)
 }
 
-// publishFillVerdict publishes a completed buffered/tee fill's verdict
-// to the flight's followers (ADR-0066/ADR-0067). A response carrying
-// client-state headers (Set-Cookie / Set-Login) is minted for THIS
-// caller's session and its bytes are never handed to another caller:
-// the flight publishes the unshareable sentinel, byte-handoff followers
-// are released at header time and fetch their own
-// (fetchAndStore's ErrStreamUnshareable branch). Only the published
-// verdict changes, never the settlement lifecycle — the CALLER closes
-// stored after its store attempt, so fill followers re-enter the
-// pipeline after the fill settled: under the default client-state gate
-// nothing is stored and the follower fetches its own, and under
-// allow_set_cookie it serves the stripped stored copy. The leader
-// always keeps serving its own response and stores the stripped object
-// when the gates allow.
+// publishFillVerdict publishes a completed fill's verdict (ADR-0066/ADR-0067). A client-state
+// response (Set-Cookie/Set-Login) is minted for THIS caller's session — never handed to
+// another caller: the unshareable sentinel releases byte-handoff followers to their own.
+// the verdict changes, never the settlement lifecycle — the CALLER closes stored after its store
+// attempt (under the default gate nothing is stored and the follower fetches its own; under
+// allow_set_cookie it serves the stripped stored copy). The leader always keeps serving its own
 func publishFillVerdict(inflight *inflightStream, res fetchResult, hl headerLookup) {
 	if carriesClientState(hl) || res.StatusCode == fasthttp.StatusPartialContent {
 		inflight.res = fetchResult{Err: ErrStreamUnshareable}
@@ -1535,23 +1220,17 @@ func publishFillVerdict(inflight *inflightStream, res fetchResult, hl headerLook
 	close(inflight.done)
 }
 
-// publishInflightErr resolves the leader's inflight stream with a
-// fetch verdict: the error is published and both settlement channels
-// close (done for byte-handoff followers, stored for fill-flight
-// followers, ADR-0066). Nothing will be stored after an error
-// verdict, so closing stored here is the settlement.
+// publishInflightErr resolves the stream with a fetch verdict: error published, channels
+// (done for byte-handoff, stored for fill followers, ADR-0066) — nothing will be stored.
 func publishInflightErr(inflight *inflightStream, err error) {
 	inflight.res = fetchResult{Err: err}
 	close(inflight.done)
 	close(inflight.stored)
 }
 
-// streamMissNoCache streams the origin response to the client without
-// buffering for cache storage. Used when variant cap is exceeded and for
-// uncacheable-by-nature streams (SSE). The body copy flushes per chunk so
-// events reach the client as they arrive. Nothing is buffered, so callers
-// must resolve singleflight followers themselves (publishStreamUnshareable)
-// before calling — there is no shareable result to publish.
+// streamMissNoCache streams to the client unbuffered (variant cap exceeded, uncacheable
+// Flushes per chunk so events arrive as they come. Nothing buffered: callers must resolve followers
+// (publishStreamUnshareable) before calling — no shareable result exists.
 func (h *Handler) streamMissNoCache(ctx *fasthttp.RequestCtx, sf *streamFetchResult) {
 	bodyStream := sf.resp.BodyStream()
 	ctx.Response.SetBodyStreamWriter(func(w *bufio.Writer) {
@@ -1564,10 +1243,9 @@ func (h *Handler) streamMissNoCache(ctx *fasthttp.RequestCtx, sf *streamFetchRes
 	})
 }
 
-// shouldStopBuffering checks per-stream, total-body, and global caps
-// before buffering the next chunk. Returns true if buffering should
-// stop (the response will still be streamed to the client, just not
-// cached). Increments the fallback counter when the global cap triggers.
+// shouldStopBuffering checks the per-stream, total-body, and global caps before buffering the next
+// chunk; true = stop buffering (still stream to the client). Increments the fallback counter on the
+// global cap.
 func (h *Handler) shouldStopBuffering(buf *bytes.Buffer, chunkLen int64, totalBytes, bufCap int64) bool {
 	switch {
 	case int64(buf.Len())+chunkLen > bufCap:
@@ -1583,8 +1261,8 @@ func (h *Handler) shouldStopBuffering(buf *bytes.Buffer, chunkLen int64, totalBy
 	return false
 }
 
-// storeStreamedObject builds and stores a cache object from a fetchResult.
-// Returns the built object so callers can clone it for primary key storage.
+// storeStreamedObject builds and stores an object from a fetchResult, returning it for
+// it for primary-key storage.
 func (h *Handler) storeStreamedObject(
 	ctx context.Context,
 	key api.Key,
@@ -1594,15 +1272,12 @@ func (h *Handler) storeStreamedObject(
 	resMap header.Map,
 	fillTTL *time.Duration,
 ) *api.Object {
-	// fillTTL: preset by the sync-mode fill cap at header-processing
-	// time (ADR-0063) so the stored clock equals the advertised cap;
+	// fillTTL: preset by the sync-mode fill cap (ADR-0063) — stored clock equals the cap;
 	// nil (passthrough) computes the TTL in buildObject as before.
 	obj := h.buildObject(key, ri, res, resMap, fillTTL, time.Now())
 	if key != primaryKey {
-		// ADR-0068: the variant carries its primary key so a node
-		// storing it via the write-to-owner RPC can register it in the
-		// primary's variant set (cluster-wide purge reachability).
-		// Plain objects keep a zero PairedKey.
+		// ADR-0068: the variant carries its primary key so the write-to-owner RPC registers it
+		// primary's variant set (cluster-wide purge reachability). Plain objects: zero PairedKey.
 		obj.PairedKey = primaryKey
 	}
 	h.storeObject(ctx, key, obj, ri, false, 0, res.bodyOwned)

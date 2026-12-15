@@ -1,16 +1,5 @@
-// sse.go handles requests that announce SSE intent (Accept:
-// text/event-stream, the WHATWG §9.2.2 client contract). Such requests are
-// served as a live stream: never cached, never singleflight-collapsed,
-// and never buffered, because an event stream is per-connection by design —
-// two clients cannot share one origin stream.
-//
-// Responses that ARE text/event-stream but arrive without the request hint
-// (non-hinted) are handled best-effort on the normal miss path: routed to
-// the unbuffered streamMissNoCache path instead of the fully-buffered
-// fallback. Those streams remain bounded by fetch_timeout because the
-// origin connection's read deadline was armed before the response headers
-// arrived (see ADR-0042); the Accept hint is the supported configuration.
-
+// sse.go: SSE-intent requests (Accept: text/event-stream, WHATWG §9.2.2) are live streams — never
+// cached, collapsed, or buffered; non-hinted streams take the unbuffered miss path (ADR-0042).
 package cache
 
 import (
@@ -23,37 +12,11 @@ import (
 	"github.com/valyala/fasthttp"
 )
 
-// handleSSE serves a request whose client announced SSE intent. It mirrors
-// streamBypass (no caching, no storage) with two differences:
-//
-//   - The body copy flushes after every chunk, so each event is delivered
-//     to the client immediately instead of accumulating in the 4 KiB
-//     bufio pipe buffer.
-//   - The fetch-semaphore slot is released once the response headers are
-//     in hand: an SSE stream buffers nothing on this path, so holding one
-//     of the (default 32) fetch slots for the stream's lifetime would let
-//     a few dozen concurrent streams starve every other request on the
-//     route.
-//
-// BYPASS responses record api.SourceOrigin on the XBouineSource
-// UserValue on every branch that dispatched a fetch (success or
-// fetch-error 502/504). The no-client 502 below, like the shed 503,
-// keeps the empty source — the origin was never reached — which the
-// metrics layer labels "bouine".
-//
-// Cache-invalidation semantics for POST/PUT/DELETE are preserved: on a
-// 2xx/3xx response the affected keys are purged as soon as the status is
-// known (at header time — waiting for an endless body would delay
-// invalidation indefinitely).
+// handleSSE serves an SSE-intent request: like streamBypass but flushing after every chunk, and
+// releasing the fetch slot at header time (dozens of live streams would starve the route's slots).
 func (h *Handler) handleSSE(ctx *fasthttp.RequestCtx) {
 	if h.fastClient == nil {
-		// ctx.Error resets the response (fasthttp RequestCtx.Error),
-		// wiping every header written before it, so it must run first
-		// and the attribution headers after — the same order as the
-		// sibling 50x branches (handleBypassFast, streamBypass,
-		// handleCacheMiss). No source UserValue: no fetch was ever
-		// dispatched, so the metrics layer labels this response
-		// "bouine", not "origin".
+		// ctx.Error wipes headers: attribution goes after; no fetch, source stays "bouine".
 		ctx.Error("upstream error: no fast client configured", fasthttp.StatusBadGateway)
 		ctx.Response.Header.SetCanonical(header.S2b(header.XCache), header.S2b("BYPASS"))
 		h.applyResponseRewrites(&ctx.Response.Header)
@@ -73,8 +36,7 @@ func (h *Handler) handleSSE(ctx *fasthttp.RequestCtx) {
 		return
 	}
 
-	// Copy origin response headers, skipping bouine attribution headers
-	// (same anti-spoofing rule as streamBypass).
+	// Skip bouine attribution headers (anti-spoofing, same rule as streamBypass).
 	dst := &ctx.Response.Header
 	for k, v := range sf.resp.Header.All() {
 		if bytes.Equal(k, []byte(header.XCache)) || bytes.Equal(k, []byte(header.XCacheSourceLegacy)) {
@@ -87,9 +49,7 @@ func (h *Handler) handleSSE(ctx *fasthttp.RequestCtx) {
 	ctx.SetStatusCode(sf.StatusCode)
 	h.applyResponseRewrites(dst)
 
-	// Preserve POST/PUT/DELETE invalidation semantics: purge the affected
-	// keys as soon as success is known from the status code, instead of
-	// after the (possibly endless) body completes.
+	// Purge at header time — waiting for an endless body would delay invalidation forever.
 	if isInvalidatingBytes(ctx.Method()) && sf.StatusCode >= 200 && sf.StatusCode < 400 {
 		h.purgeAfterSSEProxy(ctx, sf)
 	}
@@ -102,20 +62,16 @@ func (h *Handler) handleSSE(ctx *fasthttp.RequestCtx) {
 	}
 
 	if sf.buffered {
-		// Test clients and other non-streaming fetchers materialize the
-		// body up front; serve it directly (finite by construction).
+		// Non-streaming fetchers (tests) materialize the body up front; serve it directly.
 		ctx.Response.SetBodyRaw(takeResponseBody(sf.resp))
 		releaseStreamFetch(sf)
 		return
 	}
 
-	// The fetch is no longer a bounded "fetch" — it is a long-lived stream
-	// that buffers nothing. Release the fetch slot before streaming so
-	// concurrent SSE streams cannot exhaust the route's fetch concurrency.
+	// Release the fetch slot before streaming: concurrent SSE streams must not exhaust route slots.
 	h.releaseFetchSlotEarly(sf)
 
-	// Stream the origin body to the client, flushing after every chunk so
-	// each event crosses the pipe as soon as it arrives.
+	// Flush after every chunk so each event crosses the pipe as soon as it arrives.
 	bodyStream := sf.resp.BodyStream()
 	ctx.Response.SetBodyStreamWriter(func(w *bufio.Writer) {
 		err := streamCopyFlush(w, bodyStream)
@@ -128,12 +84,8 @@ func (h *Handler) handleSSE(ctx *fasthttp.RequestCtx) {
 	})
 }
 
-// purgeAfterSSEProxy invalidates cached entries for an invalidating-method
-// request served through the SSE stream path. It mirrors the key purge of
-// invalidateAfterProxyFast (RFC 9111 §4.4 Location/Content-Location
-// eviction) minus the POST-response storage, which never applies to
-// hinted requests: an event stream cannot be stored, and a finite response
-// on a client-announced stream URL has no stable representation to cache.
+// purgeAfterSSEProxy invalidates cached entries for an invalidating-method request served via SSE:
+// invalidateAfterProxyFast's key purge (RFC 9111 §4.4) minus POST storage — streams aren't stored.
 func (h *Handler) purgeAfterSSEProxy(ctx *fasthttp.RequestCtx, sf *streamFetchResult) {
 	getRI := requestInfoFromCtx(ctx)
 	getRI.Method = "GET"

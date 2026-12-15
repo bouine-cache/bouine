@@ -8,8 +8,7 @@ import (
 	"github.com/bouine-cache/bouine/pkg/header"
 )
 
-// headerLookup provides a uniform read interface over response headers
-// from either a header.Map or a *fasthttp.ResponseHeader.
+// headerLookup is a uniform read interface over a header.Map or a *fasthttp.ResponseHeader.
 type headerLookup struct {
 	fastHdr *fasthttp.ResponseHeader
 	hdr     header.Map
@@ -19,16 +18,8 @@ func fromHeaderMap(h header.Map) headerLookup {
 	return headerLookup{hdr: h}
 }
 
-// fromFastHTTPHeader creates a headerLookup backed directly by a
-// *fasthttp.ResponseHeader. This enables CopyToFastHTTP to use
-// ResponseHeader.CopyTo (bulk struct copy) instead of per-header
-// SetCanonical, and defers the FromFastHTTP conversion to ToMap()
-// until buildObject actually needs the header.Map.
-//
-// The wrapped header is LIVE: fasthttp's connection machinery may still
-// be streaming the body and touching the header concurrently, so this
-// lookup must not mutate it (not even fasthttp's no-default-content-type
-// flag — see FromFastHTTPFetched for why the fetch sites set it instead).
+// fromFastHTTPHeader backs the lookup with a live *fasthttp.ResponseHeader for bulk CopyToFastHTTP;
+// ToMap() defers the FromFastHTTP conversion. The header is LIVE — never mutate it here.
 func fromFastHTTPHeader(h *fasthttp.ResponseHeader) headerLookup {
 	return headerLookup{fastHdr: h}
 }
@@ -89,12 +80,8 @@ func (h headerLookup) ToMap() header.Map {
 	return h.hdr
 }
 
-// ownedClone returns a lookup over a private copy of the header.Map.
-// Used by the singleflight helpers: they share one fetchResult across
-// all concurrent callers, and callers mutate the Map (buildObject adds
-// attribution headers), so every caller must own a detached copy. The
-// string values themselves are immutable and shared — only the entry
-// slices are copied.
+// ownedClone returns a lookup over a private copy of the header.Map: singleflight callers share one
+// fetchResult and mutate the Map (buildObject adds attribution), so each must own a detached copy.
 func (h headerLookup) ownedClone() headerLookup {
 	if h.fastHdr != nil {
 		return headerLookup{hdr: header.FromFastHTTP(h.fastHdr)}
@@ -102,10 +89,7 @@ func (h headerLookup) ownedClone() headerLookup {
 	return headerLookup{hdr: h.hdr.Clone()}
 }
 
-// CopyToFastHTTP copies all headers to dst using the fastest available
-// method. When the underlying source is a *fasthttp.ResponseHeader, it
-// uses CopyTo (a bulk struct copy without per-header normalization).
-// Otherwise it falls back to WriteToFastHTTP (per-header SetCanonical).
+// CopyToFastHTTP copies all headers to dst: bulk CopyTo from fasthttp, else WriteToFastHTTP.
 func (h headerLookup) CopyToFastHTTP(dst *fasthttp.ResponseHeader) {
 	if h.fastHdr != nil {
 		h.fastHdr.CopyTo(dst)

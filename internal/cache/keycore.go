@@ -8,16 +8,9 @@ import (
 	"github.com/bouine-cache/bouine/pkg/api"
 )
 
-// buildKey assembles the canonical primary key
-// scheme|host|path|query|method from the four request fields every
-// representation already produces as strings. This is the single
-// primary-key builder: the three serving paths previously
-// hand-mirrored this assembly; their parity tests now pin the field
-// extraction at the wrappers, not a second decision.
-//
-// Zero-alloc on the hit path: 512-byte stack buffer; heap only when
-// the canonical key overflows it (rare — the project caps URLs at
-// 8 KiB), redoing every segment from the same inputs.
+// buildKey assembles the canonical primary key scheme|host|path|query|method — the single
+// primary-key builder (serving paths only extract fields). Zero-alloc: 512-byte stack buffer,
+// heap only on overflow (URLs are capped at 8 KiB).
 func buildKey(scheme, host, path, rawQuery, method string, policy *KeyPolicy) api.Key {
 	var buf [512]byte
 	n := appendKeySegs(buf[:], scheme, host, path, rawQuery, method, policy)
@@ -29,8 +22,7 @@ func buildKey(scheme, host, path, rawQuery, method string, policy *KeyPolicy) ap
 	return NewKey(heap[:n])
 }
 
-// schemeFromTLS resolves the key scheme from the transport flag the
-// header.Map and fasthttp sources carry.
+// schemeFromTLS resolves the key scheme from the transport flag.
 func schemeFromTLS(tls bool) string {
 	if tls {
 		return "https"
@@ -38,11 +30,8 @@ func schemeFromTLS(tls bool) string {
 	return "http"
 }
 
-// appendKeySegs writes the canonical segments into dst and returns
-// the true canonical length (which may exceed len(dst) so callers
-// can detect overflow). include_host: false emits the empty segment
-// so the canonical form stays unambiguous against paths carrying
-// '|' and the overflow-length arithmetic is unchanged.
+// appendKeySegs writes the canonical segments into dst, returning the true length (may exceed
+// len(dst) — overflow detection). include_host: false emits an empty segment to stay unambiguous.
 func appendKeySegs(dst []byte, scheme, host, path, rawQuery, method string, policy *KeyPolicy) (n int) {
 	n += copyOverflow(dst, n, scheme)
 	n = appendByte(dst, n, '|')
@@ -60,10 +49,8 @@ func appendKeySegs(dst []byte, scheme, host, path, rawQuery, method string, poli
 	return n + copyOverflow(dst, n, method)
 }
 
-// appendCanonicalQueryString canonicalizes a query string (sorted
-// params, optional stripping). p == nil means no policy: the strip
-// and dedup decisions are nil-safe, so the segments fall through
-// unchanged — no separate no-policy twin to keep in sync.
+// appendCanonicalQueryString canonicalizes a query string (sorted params, optional stripping);
+// nil policy is nil-safe — no no-policy twin to keep in sync.
 func appendCanonicalQueryString(buf []byte, n int, raw string, p *KeyPolicy) int {
 	if raw == "" {
 		return n
@@ -83,14 +70,9 @@ func appendCanonicalQueryString(buf []byte, n int, raw string, p *KeyPolicy) int
 	return writeSortedPairs(buf, n, stackPairs[:np])
 }
 
-// scanRawQuery records the pairs that survive the policy into pairs
-// (a stack slice, capacity 8) and returns the count. It reports
-// false when the query must fall through to the decoded branch:
-// percent-encoding anywhere, or more pairs surviving than fit. The
-// per-name rules compose inline in the decoded branch's order —
-// name gates, then strip-empty, then dedup over the survivors — and
-// the overflow bail runs after the gates, so gate-stripped segments
-// neither consume a slot nor force the decline.
+// scanRawQuery records surviving pairs into a stack slice (cap 8); simple=false on percent-
+// encoding or overflow → fall to the decoded branch. Gates run in its order (name, strip-empty,
+// dedup), and the overflow bail runs after the gates.
 func scanRawQuery(pairs []kvPair, raw string, p *KeyPolicy, stripEmptyOn, dedupOn bool) (np int, simple bool) {
 	simple = true
 	for s := raw; s != ""; {
@@ -122,9 +104,7 @@ func scanRawQuery(pairs []kvPair, raw string, p *KeyPolicy, stripEmptyOn, dedupO
 	return np, simple
 }
 
-// seenName reports whether the recorded pairs already carry k.
-// Dedup over survivors: under strip-empty, empty values are dropped
-// before recording, so they never mark a name as seen.
+// seenName reports whether the recorded pairs already carry k (dedup over survivors).
 func seenName(pairs []kvPair, k string) bool {
 	for i := range pairs {
 		if pairs[i].k == k {
@@ -134,12 +114,8 @@ func seenName(pairs []kvPair, k string) bool {
 	return false
 }
 
-// appendCanonicalQuerySlowString handles complex query strings:
-// url.ParseQuery for percent-decoding, then the canonical encoding
-// (url.QueryEscape'd sorted pairs) with name stripping, the
-// strip-empty filter, and dedup (first surviving value). p == nil
-// means no policy: every decision is nil-safe, so the pairs fall
-// through unchanged — no separate no-policy twin to keep in sync.
+// appendCanonicalQuerySlowString handles complex queries: url.ParseQuery decoding, then
+// canonical sorted pairs with stripping/strip-empty/dedup. Nil policy is nil-safe.
 func appendCanonicalQuerySlowString(buf []byte, n int, raw string, p *KeyPolicy) int {
 	params, _ := url.ParseQuery(raw)
 	keys := make([]string, 0, len(params))
@@ -153,8 +129,7 @@ func appendCanonicalQuerySlowString(buf []byte, n int, raw string, p *KeyPolicy)
 	first := true
 	for _, k := range keys {
 		vals := params[k]
-		// strip-empty before dedup: "a=&a=1" keys as "a=1" — the
-		// key never loses a value the origin sees.
+		// strip-empty before dedup: "a=&a=1" keys as "a=1" — never lose an origin-seen value.
 		if p != nil && p.stripEmpty && p.keepParams == nil {
 			filtered := vals[:0]
 			for _, v := range vals {
@@ -185,8 +160,7 @@ func appendCanonicalQuerySlowString(buf []byte, n int, raw string, p *KeyPolicy)
 	return n
 }
 
-// appendCanonicalHost lowercases the host and strips a trailing
-// default port (:80, :443).
+// appendCanonicalHost lowercases the host and strips a default port (:80, :443).
 func appendCanonicalHost(dst []byte, n int, host string) int {
 	for i := range len(host) {
 		c := host[i]
@@ -207,7 +181,7 @@ func appendCanonicalHost(dst []byte, n int, host string) int {
 	return n
 }
 
-// appendCanonicalPath collapses duplicate slashes, "" → "/".
+// appendCanonicalPath collapses duplicate slashes; "" → "/".
 func appendCanonicalPath(dst []byte, n int, p string) int {
 	if p == "" {
 		if n < len(dst) {

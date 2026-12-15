@@ -6,41 +6,26 @@ import (
 	"github.com/bouine-cache/bouine/pkg/header"
 )
 
-// The RFC 9111 §5.2 Cache-Control tokenizer moved to pkg/header
-// (header.ParseCacheControl) so internal/storage can re-derive an
-// Object's transient gate flags at decode time without importing this
-// package — L2 may not import L3 (see ADR-0053). The aliases below keep
-// this package's public API unchanged.
-
-// Directives holds the parsed Cache-Control directives from either a
-// request or a response. Zero values mean the directive was absent.
+// Directives holds parsed Cache-Control directives from a request or response; zero values mean
+// absent. The tokenizer lives in pkg/header so L2 can use it without importing L3 (ADR-0053).
 type Directives = header.Directives
 
-// ParseCacheControl parses a Cache-Control header value into
-// Directives. Zero-alloc: scans the header bytes in place without
-// allocating slices or substrings.
+// ParseCacheControl parses a Cache-Control value into Directives; zero-alloc, in-place scan.
 func ParseCacheControl(headerValue string) Directives {
 	return header.ParseCacheControl(headerValue)
 }
 
-// ParseCacheControlBytes parses a Cache-Control header value from a
-// []byte without converting to string first. Used on the bypass path
-// where the header value comes from fasthttp's Peek (zero-copy []byte).
+// ParseCacheControlBytes is ParseCacheControl over fasthttp's zero-copy Peek []byte.
 func ParseCacheControlBytes(cc []byte) Directives {
 	return header.ParseCacheControlBytes(cc)
 }
 
-// parseIntNoAlloc parses a non-negative decimal integer without
-// allocating. Implementation shared with the tokenizer in pkg/header;
-// used here by parseOriginAge and other header-value parsing sites.
+// parseIntNoAlloc parses a non-negative decimal, no allocs; shared with pkg/header.
 var parseIntNoAlloc = header.ParseIntNoAlloc
 
-// FreshnessLifetime computes the freshness lifetime of a response
-// per RFC 9111 §4.2.1. When CDN-Cache-Control is present it takes
-// precedence over Cache-Control for shared-cache TTL decisions
-// (RFC 9213).
+// FreshnessLifetime computes a response's freshness lifetime per RFC 9111 §4.2.1; when
+// CDN-Cache-Control is present it takes precedence for shared-cache TTLs (RFC 9213).
 func FreshnessLifetime(respCC Directives, getHdr func(string) string) (time.Duration, bool) {
-	// CDN-Cache-Control takes precedence when present.
 	if cdnCC := getHdr(header.CDNCacheControl); cdnCC != "" {
 		cdnD := ParseCacheControl(cdnCC)
 		if cdnD.MaxAgeSet {
@@ -61,8 +46,7 @@ func FreshnessLifetime(respCC Directives, getHdr func(string) string) (time.Dura
 	if exp := getHdr(header.Expires); exp != "" {
 		expTime := parseHTTPDate(exp)
 		if expTime.IsZero() {
-			// Invalid Expires → treat as no freshness information,
-			// not as explicitly expired, so heuristic can still apply.
+			// Invalid Expires → no freshness info, not expired, so heuristics can still apply.
 			return 0, false
 		}
 		dateStr := getHdr(header.Date)
@@ -75,11 +59,9 @@ func FreshnessLifetime(respCC Directives, getHdr func(string) string) (time.Dura
 	return 0, false
 }
 
-// FreshnessLifetimeH is like FreshnessLifetime but takes header.Map
-// directly so it can detect multiple Expires headers (which are
-// invalid per RFC 9110 §5.3) and read CDN-Cache-Control.
+// FreshnessLifetimeH is FreshnessLifetime over a header.Map, so it can detect multiple Expires
+// (invalid per RFC 9110 §5.3) and read CDN-Cache-Control.
 func FreshnessLifetimeH(respCC Directives, h header.Map) (time.Duration, bool) {
-	// CDN-Cache-Control takes precedence when present (RFC 9213).
 	if cdnCC := h.GetAll(header.CDNCacheControl); cdnCC != "" {
 		cdnD := ParseCacheControl(cdnCC)
 		if cdnD.MaxAgeSet {
@@ -102,16 +84,13 @@ func FreshnessLifetimeH(respCC Directives, h header.Map) (time.Duration, bool) {
 	}
 	expTime := parseHTTPDate(expiresVal)
 	if expTime.IsZero() {
-		// Syntactically invalid Expires → treat as no freshness info
-		// (RFC 9111 §4.2.1: don't use invalid Expires in calculations).
+		// Invalid Expires → no freshness info, not expired (RFC 9111 §4.2.1).
 		return 0, false
 	}
 	dateStr := h.Get(header.Date)
 	dateTime := parseHTTPDate(dateStr)
 	if dateTime.IsZero() {
-		// RFC 9111 §4.2.1: if Date is absent or invalid, use the current
-		// time as a proxy for the response date so Expires-based freshness
-		// can still be computed.
+		// Absent/invalid Date → use now as the response-date proxy (RFC 9111 §4.2.1).
 		dateTime = time.Now()
 	}
 	return expTime.Sub(dateTime), true

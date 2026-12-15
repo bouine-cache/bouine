@@ -938,11 +938,7 @@ func (m *DataPlaneMetrics) FastHTTPMiddleware(next fasthttp.RequestHandler) fast
 		default:
 			// Empty or unknown: empty counts as MISS, anything else as
 			// UNKNOWN (closed label set, see normaliseCacheResult).
-			if len(xCacheBytes) == 0 {
-				cacheResult = "MISS"
-			} else {
-				cacheResult = "UNKNOWN"
-			}
+			cacheResult = unknownCacheResult(xCacheBytes)
 		}
 		// The source rides the XBouineSource UserValue the cache layer
 		// sets, never a response header, so a client or origin cannot
@@ -973,22 +969,37 @@ func (m *DataPlaneMetrics) FastHTTPMiddleware(next fasthttp.RequestHandler) fast
 		m.recordFastHTTPRings(cacheResult, cacheResultIdx, statusCode, route, ctx.Path(), elapsed, &ctx.Response.Header, len(ctx.Request.Header.Peek(header.Cookie)) > 0)
 
 		if m.accessLog != nil {
-			// Sampling gate FIRST: buildFastHTTPAccessLogAttrs allocates a
-			// 20-element []any (with string conversions for method/host/
-			// path/remote) per request — building it before the 1:100
-			// sampling check paid that cost on 99% of requests that were
-			// then dropped. Non-200s always log, so they keep the attrs.
-			keyVal := ctx.UserValue("cacheKey")
-			var key api.Key
-			if k, ok := keyVal.(api.Key); ok {
-				key = k
-			}
-			if statusCode != fasthttp.StatusOK || m.shouldLogAccess(key) {
-				msg := accessLogMessage(cacheResult, statusCode)
-				attrs := m.buildFastHTTPAccessLogAttrs(ctx, cacheResult, class, elapsed, statusCode)
-				m.accessLog.Info(msg, attrs...)
-			}
+			m.logFastHTTPAccess(ctx, cacheResult, class, elapsed, statusCode)
 		}
+	}
+}
+
+// unknownCacheResult classifies the empty or unrecognised X-Cache header
+// bytes: empty collapses to MISS, anything else to UNKNOWN.
+func unknownCacheResult(xCache []byte) string {
+	if len(xCache) == 0 {
+		return "MISS"
+	}
+	return "UNKNOWN"
+}
+
+// logFastHTTPAccess applies the access-log sampling gate (non-200s always
+// log) and emits the structured access-log line for one finished request.
+func (m *DataPlaneMetrics) logFastHTTPAccess(ctx *fasthttp.RequestCtx, cacheResult, class string, elapsed time.Duration, statusCode int) {
+	// Sampling gate FIRST: buildFastHTTPAccessLogAttrs allocates a
+	// 20-element []any (with string conversions for method/host/
+	// path/remote) per request — building it before the 1:100
+	// sampling check paid that cost on 99% of requests that were
+	// then dropped. Non-200s always log, so they keep the attrs.
+	keyVal := ctx.UserValue("cacheKey")
+	var key api.Key
+	if k, ok := keyVal.(api.Key); ok {
+		key = k
+	}
+	if statusCode != fasthttp.StatusOK || m.shouldLogAccess(key) {
+		msg := accessLogMessage(cacheResult, statusCode)
+		attrs := m.buildFastHTTPAccessLogAttrs(ctx, cacheResult, class, elapsed, statusCode)
+		m.accessLog.Info(msg, attrs...)
 	}
 }
 

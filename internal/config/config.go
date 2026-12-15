@@ -11,6 +11,8 @@ import "time"
 // Config is the root of the bouine configuration tree.
 //
 // Stable.
+//
+//nolint:govet // fieldalignment: field order is wire-stable: declaration order drives the canonical YAML/JSON marshal that resolvedConfigSHA256 hashes (rolling-upgrade hash stability)
 type Config struct {
 	// GOGC controls the Go GC trigger percentage. nil defers to the
 	// GOGC env var (Go default 100). A value of -1 disables the
@@ -1490,6 +1492,8 @@ type RouteResponse struct {
 }
 
 // CloudflareConfig configures Cloudflare Cache API invalidation propagation.
+//
+//nolint:govet // fieldalignment: field order is wire-stable: declaration order drives the canonical YAML/JSON marshal that resolvedConfigSHA256 hashes (rolling-upgrade hash stability)
 type CloudflareConfig struct {
 	// Async controls whether CF propagation blocks the admin response.
 	// Defaults to true when omitted: the /v1/purge|ban|refresh response

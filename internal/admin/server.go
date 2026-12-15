@@ -611,6 +611,18 @@ func (s *Server) handleDataRoutes(ctx *fasthttp.RequestCtx, p, m string) bool {
 			s.hotKnobs(ctx)
 			return true
 		}
+	}
+	if s.handleKeyRoutes(ctx, p) {
+		return true
+	}
+	return s.handleInspectionRoutes(ctx, p)
+}
+
+// handleKeyRoutes serves the read-only /v1/keys/* endpoints (find, top,
+// recent); split from handleDataRoutes so the /v1 route table stays under
+// the complexity budget, mirroring handleInspectionRoutes.
+func (s *Server) handleKeyRoutes(ctx *fasthttp.RequestCtx, p string) bool {
+	switch p {
 	case "/v1/keys/find":
 		if s.cfg.KeysFindFn != nil {
 			s.keysFind(ctx)
@@ -627,7 +639,7 @@ func (s *Server) handleDataRoutes(ctx *fasthttp.RequestCtx, p, m string) bool {
 			return true
 		}
 	}
-	return s.handleInspectionRoutes(ctx, p)
+	return false
 }
 
 // handleInspectionRoutes serves the read-only inspection endpoints:

@@ -4,7 +4,6 @@ package wal
 
 import "os"
 
-// syncFlag is O_SYNC on non-Linux platforms (macOS, BSD). O_SYNC flushes
-// data + metadata on every Write(). O_DSYNC (data-only) is not available
-// on macOS, so we accept the metadata flush overhead for portability.
+// syncFlag is O_SYNC off Linux (macOS, BSD): flushes data + metadata per Write(); O_DSYNC is
+// unavailable on macOS, so the metadata overhead is accepted for portability.
 const syncFlag = os.O_SYNC

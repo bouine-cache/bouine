@@ -1,12 +1,7 @@
-// Package wal implements an append-only write-ahead log for the
-// storage index. It records which keys are stored in which warm-tier
-// segment at which offset, so the index can be rebuilt after a crash
-// without scanning all segments.
-//
-// Record layout (little-endian). v3: all records use 128-bit (16-byte)
-// keys. There is no v1/v2 decode path — a clean break with no backward
-// compat (nothing runs in production). Existing WAL files are deleted
-// on upgrade.
+// Package wal implements an append-only write-ahead log for the storage index — which keys
+// live in which warm-tier segment at which offset, so the index can be rebuilt after a crash
+// without scanning segments. v3 uses 128-bit keys with no v1/v2 decode path (clean break;
+// existing WAL files are deleted on upgrade). Record layout (little-endian):
 //
 // v3 base (33 bytes, op=1 PUT / op=2 DELETE):
 //
@@ -25,28 +20,14 @@
 //	[8]  size      int64 (on-disk record size: HeaderLen + body + FooterLen)
 //	[4]  crc32c    checksum of the preceding 37 bytes
 //
-// The +size record eliminates the need for RecomputeStats after WAL
-// replay because the record size is persisted. Replay auto-detects the
-// two widths by checking the op byte: opPutV2 (3) records are 41 bytes,
-// all others are 33 bytes. This avoids a format header or magic number.
+// +size records persist the record size so WAL replay skips RecomputeStats; replay auto-detects
+// the two widths by the op byte (no format header). The WAL is truncated after a checkpoint.
 //
-// The WAL is truncated after a successful checkpoint (when the warm
-// tier and hot tier indices are known-good).
-//
-// # Async mode
-//
-// OpenAsync starts a background goroutine (walSyncLoop) that batches
-// channel-enqueued entries and writes them to the O_DSYNC/O_SYNC file
-// descriptor once per syncInterval (default 100 ms). This eliminates
-// the goroutine serialization caused by holding l.mu across f.Sync()
-// on every Append call (issue #220). With O_DSYNC, each Write() is
-// already durable — the sync loop's role is to drain the channel and
-// update lastSyncTime. Callers use Enqueue/EnqueueBatch (non-blocking,
-// drop-on-full) instead of Append/AppendBatch. rebuildIndexFromScan is
-// the durability backstop.
-//
-// Open stays synchronous for tests and rewriteWAL tmp files.
-// Enqueue on a sync-only log (syncCh == nil) falls back to Append.
+// Async mode: OpenAsync starts walSyncLoop, which batches channel-enqueued entries and writes
+// them to the O_DSYNC/O_SYNC descriptor once per syncInterval (default 100 ms) — eliminating the
+// serialization of holding l.mu across f.Sync() per Append (issue #220). Enqueue/EnqueueBatch
+// are non-blocking, drop-on-full; rebuildIndexFromScan is the durability backstop. Open stays
+// synchronous for tests and rewriteWAL tmp files.
 package wal
 
 import (
@@ -72,23 +53,18 @@ const (
 	crcLen        = 29                     // bytes covered by CRC in v3 base
 	crcLenV2      = 37                     // bytes covered by CRC in v3 +size
 
-	// syncChSize is the bounded channel for async WAL entries.
-	// Matches existing tombstoneQueue / warmEvictQueue patterns.
-	// At 2000 req/s with 100 ms sync interval, ~200 entries/cycle
-	// arrive — well within the 4096 buffer.
+	// syncChSize bounds the async entry channel (matches tombstoneQueue/warmEvictQueue patterns);
+	// ~200 entries/cycle at 2000 req/s and 100 ms sync — well within 4096.
 	syncChSize = 4096
 
-	// DefaultSyncInterval is the default WAL fsync batching interval
-	// for async mode (ADR-0024).
+	// DefaultSyncInterval is the async fsync batching interval (ADR-0024).
 	DefaultSyncInterval = 100 * time.Millisecond
 )
 
 var crcTable = crc32.MakeTable(crc32.Castagnoli)
 
-// entryBufPool pools 41-byte encode buffers (v3 +size max) to avoid
-// allocation on the Enqueue path. Base entries use the first 33 bytes and
-// return a sub-slice. Stores *[recLenV2]byte (pointer to fixed-size array),
-// matching the recordHdrPool / recordFootPool pattern in warm.go.
+// entryBufPool pools 41-byte encode buffers for the Enqueue path; base entries use the first
+// 33 bytes as a sub-slice. Reslicing to full capacity on Get keeps +size writes panic-free.
 var entryBufPool = sync.Pool{
 	New: func() any {
 		buf := make([]byte, recLenV2)
@@ -105,26 +81,20 @@ type Entry struct {
 	Size   int64 // +size variant only: on-disk record size (0 for base entries)
 }
 
-// Log is an append-only WAL file opened with O_DSYNC (Linux) or O_SYNC
-// (other platforms), so every Write() is durable without explicit fsync.
-//
-// In synchronous mode (opened with Open), every Append/AppendBatch
-// write is immediately durable. In async mode (opened with OpenAsync),
-// the walSyncLoop goroutine batches Enqueue'd entries and writes them
-// once per syncInterval.
+// Log is an append-only WAL opened with O_DSYNC (Linux) or O_SYNC (others) — every Write()
+// is durable without explicit fsync. Sync mode (Open) is durable per write; async (OpenAsync)
+// batches Enqueue'd entries once per syncInterval.
 type Log struct {
 	f *os.File
 	// Async-mode fields. nil/zero when opened with Open (sync mode).
 	syncCh  chan []byte        // buffered 4096; carries encoded entries
 	flushCh chan chan struct{} // per-caller done channels for Sync()
 	stopCh  chan struct{}
-	// metrics holds Prometheus collectors for WAL write operations.
-	// Nil when metrics are not registered (tests, sync-only mode).
+	// metrics holds Prometheus collectors; nil when unregistered (tests, sync-only).
 	metrics *Metrics
 	path    string
-	// writeBuf coalesces one drain batch into a single Write. Owned by
-	// the sync loop, grown under mu to syncChSize*recLenV2 (~168 KiB)
-	// and reused across cycles; zero-length in sync mode.
+	// writeBuf coalesces one drain batch into a single Write; owned by the sync loop, grown
+	// under mu to syncChSize*recLenV2 (~168 KiB) and reused. Zero-length in sync mode.
 	writeBuf     []byte
 	syncWg       sync.WaitGroup
 	syncInterval time.Duration
@@ -133,9 +103,7 @@ type Log struct {
 	mu           sync.Mutex
 }
 
-// Open opens or creates a WAL file at path in synchronous mode.
-// Every Append/AppendBatch write is flushed to disk via O_DSYNC (Linux)
-// or O_SYNC (other platforms) — no explicit fsync is needed.
+// Open opens or creates a synchronous-mode WAL; writes are durable via O_DSYNC/O_SYNC.
 func Open(path string) (*Log, error) {
 	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR|os.O_APPEND|syncFlag, 0o600) //nolint:gosec // operator-configured path
 	if err != nil {
@@ -144,13 +112,9 @@ func Open(path string) (*Log, error) {
 	return &Log{f: f, path: path}, nil
 }
 
-// OpenAsync opens or creates a WAL file at path in async mode and starts
-// the walSyncLoop goroutine. Enqueue'd entries are batched and written
-// with O_DSYNC/O_SYNC, so every Write() is durable without explicit fsync.
-// The sync loop still updates lastSyncTime and handles flush requests.
-//
-// syncInterval <= 0 selects synchronous mode: Enqueue falls back to
-// Append (same as Open). The sync loop is not started.
+// OpenAsync opens an async-mode WAL and starts walSyncLoop: batched writes to the O_DSYNC/O_SYNC
+// descriptor (each Write durable); the loop updates lastSyncTime and handles flush requests.
+// syncInterval <= 0 selects sync mode — Enqueue falls back to Append, no loop started.
 func OpenAsync(path string, syncInterval time.Duration) (*Log, error) {
 	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR|os.O_APPEND|syncFlag, 0o600) //nolint:gosec // operator-configured path
 	if err != nil {
@@ -173,11 +137,9 @@ func OpenAsync(path string, syncInterval time.Duration) (*Log, error) {
 	return l, nil
 }
 
-// encodeEntry encodes an Entry into a pooled buffer. +size entries
-// (opPutV2) produce a 41-byte buffer; base entries produce a 33-byte
-// sub-slice. The pool stores 41-byte buffers; reslicing to full capacity
-// on Get ensures +size writes never panic even after a base sub-slice
-// was returned.
+// encodeEntry encodes an Entry into a pooled buffer — 41 bytes for +size (opPutV2), a 33-byte
+// sub-slice for base. The pool stores 41-byte buffers; reslicing to full capacity on Get keeps
+// +size writes panic-free even after a base sub-slice was returned.
 func encodeEntry(e Entry) []byte {
 	bufp := entryBufPool.Get().(*[]byte)
 	buf := (*bufp)[:cap(*bufp)] // reslice to full capacity (always recLenV2)
@@ -196,10 +158,8 @@ func encodeEntry(e Entry) []byte {
 	return buf[:recLen]
 }
 
-// Append writes a single entry to the WAL. The write is durable via
-// O_DSYNC/O_SYNC on the file descriptor — no explicit fsync needed.
-// Use for synchronous logs (opened with Open). Handles both v1 (25-byte)
-// and v2 (33-byte) formats based on the entry's Op.
+// Append writes one entry to the WAL, durable via O_DSYNC/O_SYNC (no explicit fsync). Use for
+// synchronous logs (opened with Open); handles both record widths.
 func (l *Log) Append(e Entry) error {
 	buf := encodeEntry(e)
 	defer entryBufPool.Put(&buf)
@@ -213,13 +173,9 @@ func (l *Log) Append(e Entry) error {
 	return nil
 }
 
-// Enqueue encodes and enqueues a single entry for async fsync.
-// Non-blocking: if the channel is full, the entry is dropped (counter
-// incremented) and nil is returned — rebuildIndexFromScan is the
-// durability backstop.
-//
-// On a sync-only log (syncCh == nil, opened with Open or
-// syncInterval <= 0), falls back to synchronous Append.
+// Enqueue encodes and enqueues one entry for async fsync; non-blocking — a full channel drops
+// the entry (counter incremented); rebuildIndexFromScan is the durability backstop. Sync-only
+// log (syncCh == nil): falls back to synchronous Append.
 func (l *Log) Enqueue(e Entry) error {
 	if l.syncCh == nil {
 		return l.Append(e)
@@ -235,13 +191,8 @@ func (l *Log) Enqueue(e Entry) error {
 	return nil
 }
 
-// EnqueueBatch enqueues multiple entries for async fsync. Each entry is
-// sent individually with non-blocking sends. If the channel fills
-// mid-batch, the remaining entries are dropped (counter incremented)
-// and their buffers returned to the pool.
-//
-// On a sync-only log (syncCh == nil), falls back to synchronous
-// AppendBatch.
+// EnqueueBatch enqueues entries individually with non-blocking sends; a channel that fills
+// mid-batch drops the remainder (counted) and returns their buffers. Sync-only log: AppendBatch.
 func (l *Log) EnqueueBatch(entries []Entry) {
 	if l.syncCh == nil {
 		_ = l.AppendBatch(entries)
@@ -259,13 +210,9 @@ func (l *Log) EnqueueBatch(entries []Entry) {
 	}
 }
 
-// walSyncLoop drains the sync channel, writes all pending entries to
-// the file under l.mu, and fsyncs once per cycle. Triggered by:
-//   - tick.C  — periodic batching (every syncInterval)
-//   - flushCh — immediate flush requested by Sync() (carries a
-//     per-caller done channel that is closed once the flush completes)
-//   - stopCh  — Close() signals shutdown; loop drains + fsyncs, closes
-//     any pending flush done channels, then exits.
+// walSyncLoop drains the sync channel, writes pending entries under l.mu, and fsyncs once per
+// cycle. Triggers: tick.C (periodic batching), flushCh (immediate flush from Sync(), carrying a
+// per-caller done channel), stopCh (Close: drain, close pending flush channels, then exit).
 func (l *Log) walSyncLoop() {
 	defer l.syncWg.Done()
 	ticker := time.NewTicker(l.syncInterval)
@@ -278,8 +225,7 @@ func (l *Log) walSyncLoop() {
 			l.drainAndSync(done)
 		case <-l.stopCh:
 			l.drainAndSync(nil)
-			// Close any flush requests that arrived during shutdown
-			// so Sync() callers blocked on <-done don't deadlock.
+			// Close flush requests that arrived during shutdown so Sync() callers don't deadlock.
 			for {
 				select {
 				case done := <-l.flushCh:
@@ -292,14 +238,9 @@ func (l *Log) walSyncLoop() {
 	}
 }
 
-// drainAndSync drains all pending entries from syncCh and writes them
-// to the file in a single batched Write under l.mu. The file is opened
-// with O_DSYNC/O_SYNC, so that one Write is durable — one synchronous
-// syscall per drain cycle instead of one per entry (a full channel is
-// 4096 entries; per-entry writes made Close-time drains slow enough to
-// stall on saturated disks). If done is non-nil it is closed after the
-// flush completes (or after the channel is found empty) so the
-// requesting Sync() caller unblocks.
+// drainAndSync drains syncCh and writes everything in one batched Write under l.mu — one
+// synchronous syscall per cycle instead of one per entry (per-entry writes made Close-time
+// drains stall on saturated disks). A non-nil done is closed after the flush (or an empty drain).
 func (l *Log) drainAndSync(done chan struct{}) {
 	var batch [][]byte
 	for {
@@ -328,9 +269,7 @@ write:
 	if writeErr == nil {
 		l.lastSync.Store(time.Now().UnixNano())
 	} else {
-		// The batched Write is all-or-nothing from os.File.Write's
-		// contract (a short write returns an error), so count the
-		// whole batch as dropped.
+		// os.File.Write is all-or-nothing on error — count the whole batch as dropped.
 		l.dropped.Add(int64(len(batch)))
 	}
 	l.mu.Unlock()
@@ -340,16 +279,10 @@ write:
 	}
 }
 
-// Sync triggers an immediate flush of pending entries and waits for
-// the sync loop to complete the drain. With O_DSYNC/O_SYNC on the file
-// descriptor, each Write() is already durable — Sync() ensures all
-// channel-enqueued entries have been written and updates lastSyncTime.
-// Blocks until the sync loop closes the per-call done channel. Safe to
-// call concurrently; callers are serialized by the buffered flushCh.
-// Returns nil if the sync loop has already exited (Close in progress).
-//
-// On a sync-only log (syncCh == nil), this is a no-op (Append writes
-// are already durable via the sync flag).
+// Sync triggers an immediate drain and waits for the sync loop to complete it. Writes are
+// already durable via O_DSYNC/O_SYNC — Sync() ensures enqueued entries are written and updates
+// lastSyncTime. Concurrent-safe (serialized by flushCh); returns nil once Close is in progress.
+// Sync-only log: no-op (Append writes are already durable).
 func (l *Log) Sync() error {
 	if l.syncCh == nil {
 		return nil
@@ -368,15 +301,12 @@ func (l *Log) Sync() error {
 	}
 }
 
-// SetMetrics injects Prometheus collectors for WAL write operations.
-// Must be called before the first Enqueue/EnqueueBatch. Nil is safe
-// (all metric methods are no-ops on a nil Metrics).
+// SetMetrics injects collectors before the first Enqueue; nil is safe (no-op methods).
 func (l *Log) SetMetrics(m *Metrics) {
 	l.metrics = m
 }
 
-// QueueDepth returns the current number of entries buffered in the
-// async sync channel. Returns 0 for sync-only logs.
+// QueueDepth returns entries buffered in the async channel; 0 for sync-only logs.
 func (l *Log) QueueDepth() int {
 	if l.syncCh == nil {
 		return 0
@@ -384,16 +314,13 @@ func (l *Log) QueueDepth() int {
 	return len(l.syncCh)
 }
 
-// DroppedEntries returns the number of WAL entries dropped because the
-// async channel was full, and resets the counter to zero (caller owns
-// the delta). Use for Prometheus metric export.
+// DroppedEntries returns entries dropped on a full channel, resetting the counter (delta owned
+// by the caller); use for Prometheus export.
 func (l *Log) DroppedEntries() int64 {
 	return l.dropped.Swap(0)
 }
 
-// LastSyncTime returns the Unix nanosecond timestamp of the last
-// successful WAL fsync. Returns 0 if the sync loop has never completed
-// a cycle.
+// LastSyncTime returns the last successful sync; zero if the loop never completed a cycle.
 func (l *Log) LastSyncTime() time.Time {
 	ns := l.lastSync.Load()
 	if ns == 0 {
@@ -402,11 +329,8 @@ func (l *Log) LastSyncTime() time.Time {
 	return time.Unix(0, ns)
 }
 
-// Replay reads all valid entries from the WAL and calls fn for each.
-// Corrupt trailing records (partial writes) are silently skipped —
-// the WAL is append-only and a partial last record means a crash
-// interrupted the write. Auto-detects the two v3 widths by checking the
-// op byte: opPutV2 (3) records are 41 bytes, all others are 33 bytes.
+// Replay reads all valid entries and calls fn for each; corrupt trailing records (partial
+// writes from a crash) are silently skipped. Widths auto-detected by the op byte (opPutV2 = 41).
 func Replay(path string, fn func(Entry) error) error {
 	f, err := os.Open(path) //nolint:gosec // operator-configured path
 	if err != nil {
@@ -427,7 +351,7 @@ func Replay(path string, fn func(Entry) error) error {
 		}
 
 		if buf[0] == opPutV2 {
-			// +size record: read 8 more bytes for size field
+			// +size record: read 8 more bytes for the size field.
 			if _, err := io.ReadFull(f, buf[recLen:]); err != nil {
 				if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
 					return nil
@@ -452,7 +376,7 @@ func Replay(path string, fn func(Entry) error) error {
 				return err
 			}
 		} else {
-			// base record: 33 bytes already read
+			// base record: 33 bytes already read.
 			crc := crc32.Checksum(buf[:crcLen], crcTable)
 			stored := binary.LittleEndian.Uint32(buf[29:33])
 			if crc != stored {
@@ -473,14 +397,9 @@ func Replay(path string, fn func(Entry) error) error {
 	}
 }
 
-// AppendBatch writes multiple entries to the WAL and syncs once. Use
-// for batch writes where per-entry durability is not required — the
-// batch is flushed with a single fsync after all writes. On partial
-// failure (Write error on entry N), entries 0..N-1 may already be in
-// the file buffer and the file is not truncated; callers that need
-// all-or-nothing semantics must use a temp file + rename. Existing
-// callers that need per-entry durability continue to use Append (which
-// syncs per entry).
+// AppendBatch writes entries and syncs once — for batches without per-entry durability. On a
+// partial failure entries 0..N-1 may already be in the file buffer; callers needing all-or-
+// nothing must use a temp file + rename. Per-entry durability: Append.
 func (l *Log) AppendBatch(entries []Entry) error {
 	if len(entries) == 0 {
 		return nil
@@ -511,9 +430,7 @@ func (l *Log) Truncate() error {
 	return l.f.Sync()
 }
 
-// Close stops the sync loop (if running), flushes pending entries, and
-// closes the WAL file. In async mode, the sync loop drains remaining
-// entries and fsyncs before exiting.
+// Close stops the sync loop (draining + final fsync), then closes the WAL file.
 func (l *Log) Close() error {
 	if l.syncCh != nil {
 		// Stop the sync loop: close stopCh, wait for drain + final fsync.
@@ -525,26 +442,21 @@ func (l *Log) Close() error {
 	return l.f.Close()
 }
 
-// IsPut returns true if the entry is a PUT (v1 or v2).
+// IsPut returns true if the entry is a PUT (base or +size).
 func (e Entry) IsPut() bool { return e.Op == opPut || e.Op == opPutV2 }
 
 // IsDelete returns true if the entry is a DELETE.
 func (e Entry) IsDelete() bool { return e.Op == opDelete }
 
-// HasSize reports whether this entry carries a v2 record size. v1
-// entries have Size == 0 and must fall back to RecomputeStats for size
-// backfill after replay.
+// HasSize reports whether the entry carries a record size; Size==0 entries need RecomputeStats.
 func (e Entry) HasSize() bool { return e.Op == opPutV2 }
 
-// PutEntry creates a base PUT WAL entry (no record size). Maintained for
-// callers that don't have the size; replay backfills size via RecomputeStats.
+// PutEntry creates a base PUT entry (no size); replay backfills size via RecomputeStats.
 func PutEntry(key api.Key, segID int32, offset int64) Entry {
 	return Entry{Op: opPut, Key: key, SegID: segID, Offset: offset}
 }
 
-// PutEntryWithSize creates a +size PUT WAL entry that includes the on-disk
-// record size. Replay can set the index size directly, avoiding a full
-// segment scan (RecomputeStats) on startup.
+// PutEntryWithSize creates a +size PUT entry so replay can set index size directly (no scan).
 func PutEntryWithSize(key api.Key, segID int32, offset, size int64) Entry {
 	return Entry{Op: opPutV2, Key: key, SegID: segID, Offset: offset, Size: size}
 }

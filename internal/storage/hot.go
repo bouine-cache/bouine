@@ -23,82 +23,47 @@ import (
 	"github.com/bouine-cache/bouine/pkg/header"
 )
 
-// inlineEvictCap is the maximum number of entries evicted synchronously
-// inside Put while holding the shard write lock. Additional over-budget
-// bytes are reclaimed asynchronously by the background sweeper (Phase 2b).
-// This bounds the worst-case lock hold time on the Put path.
+// inlineEvictCap bounds inline evictions in Put under the shard write lock; remaining overshoot
+// goes to the background sweeper (Phase 2b), bounding worst-case lock hold time.
 const inlineEvictCap = 4
 
-// defaultReaperInterval is how often the TTL reaper scans shards for
-// expired entries. Overridable via HotConfig.ReaperInterval.
+// defaultReaperInterval is how often the TTL reaper scans; overridable via HotConfig.
 const defaultReaperInterval = 30 * time.Second
 
-// reaperShardBudget caps the wall-clock time spent holding the write
-// lock on a single shard during a TTL reaper pass.
+// reaperShardBudget caps the write-lock hold time on one shard per reaper pass.
 const reaperShardBudget = 10 * time.Millisecond
 
-// HotStore is the sharded in-memory (L0) cache tier. It implements
-// the Store interface using a fixed number of shards, each protected
-// by its own mutex, with SIEVE eviction.
-//
-// Background eviction: Put performs at most inlineEvictCap evictions
-// inline, then signals a per-store sweeper goroutine to drain any
-// remaining overshoot asynchronously. The cache may transiently exceed
-// maxBytes by at most one Put's object size until the sweeper runs.
-//
-// Stable.
+// HotStore is the sharded in-memory (L0) tier implementing Store with SIEVE eviction; Put evicts
+// at most inlineEvictCap inline, then signals the sweeper — overshoot: one Put's object. Stable.
 type HotStore struct {
 	logger observability.Logger
 	// done is closed by Close() to stop all background goroutines.
 	done chan struct{}
-	// evictSignal receives shard indices that need further eviction after
-	// the inline cap was reached. Buffered to len(shards); non-blocking
-	// sends coalesce burst signals.
+	// evictSignal receives shards needing post-inline-cap eviction; buffered, sends coalesce.
 	evictSignal chan int
-	// onEvict is called when a backed entry is removed by a non-SIEVE
-	// path. Set via HotConfig.OnEvict. See HotConfig.OnEvict for the
-	// constraint.
+	// onEvict fires for backed entries removed by non-SIEVE paths; tombstone the backup copy.
 	onEvict func(key api.Key)
-	// onEntryRemoved is called when ANY entry (backed or not) leaves
-	// the shard, whatever the reason (SIEVE, reaper, ban, Delete,
-	// Put-overwrite). It receives the evicted object so admin-path
-	// reverse indexes (e.g. a surrogate→keys map) can drop the key.
-	// Called under the shard write lock like onEvict: must only
-	// enqueue, never block or call back into HotStore.
+	// onEntryRemoved fires when ANY entry leaves the shard (SIEVE, reaper, ban, Delete, overwrite),
+	// with the object for admin reverse indexes; under the shard lock — enqueue only, never block.
 	onEntryRemoved func(key api.Key, obj *api.Object)
-	// surrIdx is the surrogate→keys reverse index consulted by the
-	// admin-path KeysBySurrogate. Maintained inline on Put/removal via
-	// the same shard-lock critical sections (no extra locking on the
-	// hit path beyond a single RWMutex per operation, which is
-	// admin-path only for reads). nil disables indexing; lookups then
-	// always scan.
+	// surrIdx is the surrogate→keys reverse index for admin KeysBySurrogate, maintained inline on
+	// Put/removal; nil disables indexing and lookups always scan.
 	surrIdx *surrogateIndex
-	// onEvictDemoted is called when a backed entry is SIEVE-evicted.
-	// Set via HotConfig.OnEvictDemoted. The TieredStore uses it to
-	// Unprotect (not Delete) the warm copy — demoting it to
-	// SIEVE-managed without destroying it (#484).
+	// onEvictDemoted fires instead of onEvict on SIEVE eviction: Unprotect the warm copy (#484).
 	onEvictDemoted func(key api.Key)
-	// mayReap gates the TTL reaper for expired KeepGrace entries
-	// (ADR-0051). Set via HotConfig.MayReap; nil reaps everything.
+	// mayReap gates reaping expired KeepGrace entries (ADR-0051); nil reaps everything.
 	mayReap func(obj *api.Object) bool
-	// slab allocates body bytes from mmap'd regions to reduce GC
-	// pressure. nil means use Go heap (default, backward compatible).
-	slab *SlabAllocator
-	// lastBanScan is the wall-clock time the last eager ban scan
-	// completed. Ban uses it to coalesce scans within
-	// banScanCoalesceWindow so a ban storm costs one scan instead of
-	// one per ban. Accessed atomically; stored as int64 nanoseconds
-	// (UnixNano) to keep the fast path lock-free.
+	// slab allocates body bytes from mmap'd regions (less GC pressure); nil means Go heap.
+	slab   *SlabAllocator
 	shards []shard
-	// bans is the lazy ban state: the ordered activeBan list (source
-	// snapshot without locks or allocation. Objects stored AFTER a
-	// ban's CreatedAt are not subject to it — RFC 9111 §4.4 invalidation
-	// only removes responses that existed at invalidation time;
-	// the TTL reaper prunes expired bans each tick.
+	// bans is the lazy ban list state; objects stored AFTER a ban's CreatedAt are exempt
+	// (RFC 9111 §4.4) and the TTL reaper prunes expired bans each tick.
 	bans  banListState
 	stats hotStats
 	wg    sync.WaitGroup
 
+	// lastBanScan is when the last eager ban scan completed (UnixNano, atomic so Ban stays
+	// lock-free); Ban coalesces scans within banScanCoalesceWindow so a storm costs one scan.
 	lastBanScan    atomic.Int64
 	maxBytes       int64
 	mask           uint64
@@ -106,43 +71,26 @@ type HotStore struct {
 	banTTL         time.Duration
 }
 
-// activeBan is a compiled, time-stamped ban predicate in the lazy list.
-// Bans are heap-allocated and shared by pointer between the ordered
-// list, the pattern index, and (for surrogate-only bans) the lock-free
-// surrogate set, so a refresh updates every view in place.
+// activeBan is a compiled, time-stamped ban predicate, shared by pointer between the list, the
+// pattern index, and (surrogate-only bans) the lock-free set, so a refresh updates every view.
 type activeBan struct {
 	pred banPredicate
-	// created is the ban's TTL anchor. Written and read only under
-	// banListState.mu.
+	// created is the ban's TTL anchor; written and read only under banListState.mu.
 	created time.Time
-	// expr records the pattern fields of the api.BanExpr the predicate
-	// was compiled from (CreatedAt excluded). BanExpr patterns are
-	// strings, so this is comparable and used to dedup identical
-	// re-issued bans: re-registering the same pattern refreshes the
-	// existing entry instead of growing the list (a storm of 10k
-	// identical bans must not leave 10k list entries that every
-	// subsequent cache hit walks).
+	// pattern records the comparable pattern fields (CreatedAt excluded) used to dedup re-issued
+	// bans: re-registering refreshes in place instead of growing the list.
 	pattern banPattern
-	// exemptNanos is the ban's exemption instant (see exemptAfter) as
-	// UnixNano, noExemption meaning the zero time. It mirrors the exemption check
-	// inside pred: objects stored after this instant are not subject to
-	// the ban (RFC 9111 §4.4 invalidation only removes responses that
-	// existed at invalidation time). Atomic because the surrogate set
-	// reads it on the hit path without the list mutex while a refresh
-	// may rewrite it.
+	// exemptNanos is the exemption instant as UnixNano (noExemption = zero time): objects stored
+	// after it are not subject (RFC 9111 §4.4). Atomic — the surrogate set reads it lock-free.
 	exemptNanos atomic.Int64
-	// surrogate marks a surrogate-key-only ban: it lives in the
-	// surrogate set, not in the compiled snapshot. Immutable.
+	// surrogate marks a surrogate-key-only ban (surrogate set, not the snapshot). Immutable.
 	surrogate bool
 }
 
-// noExemption encodes the zero exemption instant in
-// activeBan.exemptNanos. math.MinInt64 rather than 0, so an exemption at
-// exactly the Unix epoch stays representable.
+// noExemption encodes zero exemption; MinInt64, not 0, so epoch exemptions stay representable.
 const noExemption = math.MinInt64
 
-// exemptAfter returns the ban's exemption instant (zero = no
-// exemption: every object is subject).
+// exemptAfter returns the exemption instant (zero = no exemption: all objects subject).
 func (b *activeBan) exemptAfter() time.Time {
 	n := b.exemptNanos.Load()
 	if n == noExemption {
@@ -160,8 +108,7 @@ func (b *activeBan) setExemptAfter(t time.Time) {
 	b.exemptNanos.Store(t.UnixNano())
 }
 
-// banPattern holds the comparable pattern fields of a BanExpr. Two
-// bans with equal patterns are the same ban.
+// banPattern holds the comparable pattern fields of a BanExpr; equal patterns are the same ban.
 type banPattern struct {
 	hostRegex    string
 	pathRegex    string
@@ -177,42 +124,16 @@ func patternOf(expr api.BanExpr) banPattern {
 	}
 }
 
-// DefaultBanTTL is how long a lazy ban stays in the active list by
-// default. Bans older than this cannot match any live object: objects
-// stored after the ban are exempt (StoredAt > ban.created), and objects
-// stored before it have either been re-cached or expired by now. This is
-// a bouine policy constant, not an RFC requirement; operators bound the
-// blast radius of an over-broad ban (a typo currently poisons the hit
-// ratio for the full window) via config invalidation.ban_ttl. The
-// reaper + TTL expiry reclaim pre-ban copies and refills are exempt, so
-// a minutes-scale window is sufficient for external invalidation surrogate
-// invalidations — the default stays conservative (24h) for behavioral
-// compatibility (ADR-0045).
-//
-// Exported because the hot-config knob surface (bouine config
-// get/set/diff) reports it as the value a restart restores when the
-// boot config leaves ban_ttl at zero. Unstable.
+// DefaultBanTTL bounds lazy-ban lifetime (bouine policy, not RFC; ADR-0045) — older bans can
+// match nothing live. Exported for the hot-config knob surface. Unstable.
 const DefaultBanTTL = 24 * time.Hour
 
-// banListCap is the default bound on the lazy ban list. When the cap
-// is hit, the oldest bans are dropped first — they are the least likely
-// to match anything still cached (their matching entries have had the
-// longest time to be evicted lazily or reclaimed by the reaper).
-//
-// Registration and eviction are O(1) amortized and the hit-path check
-// does not walk the list, so the cap is a memory bound (a few hundred
-// bytes per ban), not a per-hit or per-registration cost: what the
-// cap really bounds is retention — how long a distinct ban survives at
-// a given invalidation rate before eviction forgets it.
+// banListCap bounds the lazy ban list; the oldest bans drop first (least likely to match anything
+// still cached). Registration and the hit-path check are O(1) amortized — it bounds retention.
 const banListCap = 4096
 
-// banScanCoalesceWindow bounds how eagerly Ban rescans the hot tier.
-// The eager scan is the expensive half of Ban — a full O(entries) walk
-// under each shard's write lock. During a ban storm, rescanning per ban
-// multiplies CPU linearly with storm length and stalls hot-path reads.
-// Within the window, a prior eager scan is deemed sufficient: entries
-// that were missed are still caught lazily by matchesActiveBan on the
-// next lookup and reclaimed by the TTL reaper if never looked up again.
+// banScanCoalesceWindow bounds Ban's eager rescans (the expensive O(entries) half). Within the
+// window a prior scan suffices; missed entries are caught lazily or by the reaper.
 const banScanCoalesceWindow = 50 * time.Millisecond
 
 type shard struct {
@@ -226,33 +147,21 @@ type shard struct {
 type hotEntry struct {
 	obj   *api.Object
 	entry *evictor.Entry[api.Key]
-	// hasBackup is true when the object also exists in a slower tier.
-	// Eviction prefers these entries because they can be recovered
-	// from disk.
+	// hasBackup: the object also exists in a slower tier; eviction prefers these (recoverable).
 	hasBackup bool
-	// windowHits is a per-TTL-window hit counter, incremented on every
-	// Get (both fast and slow paths). Unlike Object.Hits (which only
-	// increments on the SIEVE slow path), this is a true access count.
-	// Reset to 0 on every Put (new hotEntry created). Used by the cache
-	// layer's refresh popularity gate.
+	// windowHits is a per-TTL-window access count on every Get (unlike Object.Hits, which only
+	// counts the SIEVE slow path); reset on Put; feeds the refresh popularity gate.
 	windowHits atomic.Int64
 }
 
-// hotEntryPool reuses hotEntry structs across Put/Delete cycles to avoid
-// per-Put allocation. Reset on acquire; not returned to pool if the
-// entry's windowHits counter is non-zero (shouldn't happen since Delete
-// clears it, but defensive).
+// hotEntryPool reuses hotEntry structs across Put/Delete cycles. Reset on acquire; not returned
+// when windowHits is non-zero (Delete clears it, but defensive).
 var hotEntryPool = sync.Pool{
 	New: func() any { return new(hotEntry) },
 }
 
-// newEvictList builds a per-shard eviction list from the HotConfig's
-// algorithm selection. SIEVE is the default (zero-value config). When
-// HotEvictionAlgorithm == EvictionCachaner the list is a cachaner list that
-// uses a 3-bit freq counter packed into ioBits to give hot objects up
-// to 7 second chances (vs SIEVE's 1). Both implementations satisfy the
-// evictor.List interface so the rest of the hot tier is agnostic to the
-// active policy. The warm tier has an identical dispatch function.
+// newEvictList builds the per-shard eviction list from HotConfig: SIEVE default; cachaner (3-bit
+// freq counter, up to 7 second chances) when EvictionCachaner. The warm tier has a twin dispatch.
 func newEvictList(cfg HotConfig) evictor.List[api.Key] {
 	if cfg.HotEvictionAlgorithm == config.EvictionCachaner {
 		return cachaner.NewList[api.Key]()
@@ -260,13 +169,8 @@ func newEvictList(cfg HotConfig) evictor.List[api.Key] {
 	return sieve.NewList[api.Key]()
 }
 
-// evictionLog is a deferred log record collected under the shard lock
-// and flushed after the lock is released. Only unbacked evictions are
-// recorded — backed evictions are benign (the warm tier retains the
-// data) and are already counted by the hot_store_evictions_total
-// metric, so logging them wastes ~80% of the eviction-log allocation
-// budget for no operational value. Unbacked evictions signal potential
-// data loss and are always logged at Warn.
+// evictionLog is a deferred log record collected under the shard lock, flushed after release.
+// Only unbacked evictions are recorded — backed ones are benign and already counted by metrics.
 type evictionLog struct {
 	varyKey string
 	reason  string
@@ -308,9 +212,7 @@ type hotStats struct {
 	graceSkips atomic.Int64
 }
 
-// evictReason classifies the caller of notifyEvict so the OnEvict
-// callback can be suppressed for SIEVE-eviction-only paths (Fix A
-// for #484) while remaining active for reaper/ban/Delete paths.
+// evictReason classifies notifyEvict callers; OnEvict is suppressed for SIEVE paths (Fix A, #484).
 type evictReason int
 
 const (
@@ -322,92 +224,31 @@ const (
 
 // HotConfig configures the hot store.
 type HotConfig struct {
-	// Logger receives eviction records. Defaults to a SampledLogger
-	// wrapping slog.Default().
+	// Logger receives eviction records; defaults to a SampledLogger wrapping slog.Default().
 	Logger observability.Logger
-	// OnEvict is called when a backed entry (hasBackup == true) is
-	// removed from the hot tier by a non-SIEVE path (reaper, ban,
-	// Delete, Put-overwrite). The key should be tombstoned in the
-	// backup tier so stale objects are not served after the hot tier
-	// drops them.
-	//
-	// OnEvict is NOT called for evictReasonSIEVE — instead
-	// OnEvictDemoted is called so the TieredStore can Unprotect (not
-	// Delete) the warm copy, keeping it live and SIEVE-evictable (#484).
-	//
-	// CONSTRAINT: This callback is invoked while the shard write lock
-	// is held. It MUST NOT block, perform I/O, or call back into
-	// HotStore. It may only enqueue the key for async processing.
-	// Violating this constraint stalls all readers and writers on the
-	// shard.
+	// OnEvict fires for backed entries removed by non-SIEVE paths; tombstone the backup copy.
 	OnEvict func(key api.Key)
-	// OnEvictDemoted is called when a backed entry is SIEVE-evicted
-	// from the hot tier. Instead of tombstoning the warm copy
-	// (OnEvict), the TieredStore uses this callback to Unprotect the
-	// warm copy — demoting it to SIEVE-managed without deleting it
-	// (#484).
-	//
-	// CONSTRAINT: Same as OnEvict — invoked under the shard write lock.
-	// Must only enqueue for async processing (the TieredStore enqueues
-	// to a warmUnprotectQueue drained outside the hot lock to avoid a
-	// lock-ordering cycle with warm.idxMu).
+	// OnEvictDemoted fires instead of OnEvict on SIEVE eviction: Unprotect the warm copy (#484).
 	OnEvictDemoted func(key api.Key)
-	// OnEntryRemoved is called when ANY entry leaves the shard whatever
-	// the reason (SIEVE, reaper, ban, Delete, Put-overwrite), with the
-	// evicted object so admin-path reverse indexes (e.g. a surrogate
-	// key → keys map) can drop the key. Unlike OnEvict it fires for
-	// non-backed entries and for SIEVE evictions too.
-	//
-	// CONSTRAINT: Same as OnEvict — invoked under the shard write lock,
-	// must only enqueue, never block, do I/O, or call back into
-	// HotStore.
+	// OnEntryRemoved fires for ANY entry leaving the shard, with the object, for reverse indexes.
 	OnEntryRemoved func(key api.Key, obj *api.Object)
-	// MayReap gates the TTL reaper for expired entries whose object
-	// requested grace retention (KeepGrace, set by stayin_alive routes
-	// at fill time). Returning false holds the entry for the next
-	// reaper pass; true reaps it on the normal schedule. Only consulted
-	// for expired KeepGrace entries; non-graced entries are reaped
-	// without a callback. Nil keeps the historical behavior: every
-	// expired entry is reaped — grace cannot engage without wiring.
-	//
-	// CONSTRAINT: invoked while the shard write lock is held. It must
-	// be O(1), non-blocking, no I/O, no calls back into HotStore —
-	// same constraint family as OnEvict.
+	// MayReap gates reaping expired KeepGrace entries (ADR-0051); nil reaps everything.
 	MayReap func(obj *api.Object) bool
-	// HotEvictionAlgorithm selects the eviction policy for the hot tier.
-	// See the config.EvictionAlgorithm doc for the supported values and
-	// their semantics; "" means the documented default (EvictionSieve).
-	//
-	// This is the resolved per-tier value: builders copy either
-	// config.Storage.HotEvictionAlgorithm (when set) or the shared
-	// config.Storage.EvictionAlgorithm into this field. The distinct
-	// name from the shared config field keeps `grep EvictionAlgorithm`
-	// unambiguous.
+	// HotEvictionAlgorithm selects the hot policy (see config.EvictionAlgorithm); "" = SIEVE.
 	HotEvictionAlgorithm config.EvictionAlgorithm
 	// MaxBytes is the total memory budget across all shards.
 	MaxBytes int64
-	// NumShards overrides the default shard count. Zero means
-	// min(runtime.NumCPU(), 64).
+	// NumShards overrides the shard count; zero means min(NumCPU, 64).
 	NumShards int
-	// ReaperInterval controls how often the background TTL reaper scans
-	// shards for entries past TTL + SWR + SIE. Zero means use the
-	// default (30 s). A negative value disables background reaping
-	// entirely (lazy expiry on Get remains).
+	// ReaperInterval sets the TTL reaper period; 0 = default 30s, negative = lazy expiry only.
 	ReaperInterval time.Duration
-	// BanTTL is how long a lazy ban stays in the active list before the
-	// reaper prunes it. Zero applies the built-in default (24 h). A
-	// shorter window bounds the blast radius of an over-broad ban: the
-	// reaper + TTL expiry reclaim pre-ban copies and refills are exempt,
-	// so external invalidation surrogate invalidations need only minutes.
+	// BanTTL bounds lazy-ban lifetime; zero = 24h default (see DefaultBanTTL, ADR-0045).
 	BanTTL time.Duration
-	// Slab enables the mmap'd slab allocator for body bytes. When
-	// true, bodies are allocated from mmap'd regions instead of Go
-	// heap, reducing GC pressure. Default false (Go heap).
+	// Slab enables the mmap'd slab allocator for bodies (less GC pressure); default Go heap.
 	Slab bool
 }
 
-// NewHotStore creates a sharded in-memory store and starts the
-// background eviction sweeper.
+// NewHotStore creates the sharded in-memory store and starts the sweeper.
 func NewHotStore(cfg HotConfig) *HotStore {
 	cfg.Logger = observability.ResolveLogger(cfg.Logger)
 	n := cfg.NumShards
@@ -447,8 +288,7 @@ func NewHotStore(cfg HotConfig) *HotStore {
 		onEvictDemoted: cfg.OnEvictDemoted,
 		surrIdx:        newSurrogateIndex(),
 	}
-	// The built-in reverse index is maintained inline via onEntryRemoved;
-	// compose with any caller-supplied callback.
+	// Maintain the built-in reverse index inline via onEntryRemoved; compose with caller callbacks.
 	removeFromIdx := func(key api.Key, obj *api.Object) {
 		h.surrIdx.remove(key, obj)
 	}
@@ -485,19 +325,12 @@ func (h *HotStore) shard(key api.Key) *shard {
 	return &h.shards[key.Hash64()&h.mask]
 }
 
-// Get looks up key in the hot tier. Returns the object and api.SourceHot
-// on a hit, or nil + empty source on a miss (a miss is not an error —
-// it is a normal control-flow outcome). Bans are checked lazily.
-//
-// Fast path (visited bit already set): acquires only a read lock,
-// avoiding write-lock contention under concurrent read-heavy workloads.
-// Slow path (visited=false, i.e. first access after eviction hand sweep):
-// upgrades to a write lock to set the bit.
+// Get looks up key; a miss returns nil + empty source, not an error. Bans are checked lazily.
+// Fast path (visited set): read lock only; slow path upgrades to a write lock to set the bit.
 func (h *HotStore) Get(_ context.Context, key api.Key) (*api.Object, api.Source, error) {
 	s := h.shard(key)
 
-	// Fast path: read lock. If the entry exists and its visited bit is
-	// already set, no write is needed — just return the object.
+	// Fast path: read lock; a visited entry needs no write.
 	s.mu.RLock()
 	e := s.entries[key]
 	if e != nil && e.entry.Visited() {
@@ -520,8 +353,7 @@ func (h *HotStore) Get(_ context.Context, key api.Key) (*api.Object, api.Source,
 		return nil, "", nil
 	}
 
-	// Slow path: visited bit is false. Upgrade to write lock, re-check
-	// (entry may have been evicted between RUnlock and Lock), then set it.
+	// Slow path: upgrade to write lock; re-check (may have been evicted between RUnlock and Lock).
 	s.mu.Lock()
 	e = s.entries[key]
 	var stored *api.Object
@@ -529,11 +361,8 @@ func (h *HotStore) Get(_ context.Context, key api.Key) (*api.Object, api.Source,
 		s.evict.Access(key, func(k api.Key) *evictor.Entry[api.Key] {
 			return e.entry
 		})
-		// Atomic increment: the warm-tier encoder reads Hits outside
-		// the shard lock (tiered.writeHotOnlyToWarm → encodeObject),
-		// so the read/write pair must not race (issue #218). The lock
-		// already serializes writers; the atomic store pairs with the
-		// encoder's atomic load.
+		// Atomic increment: the warm-tier encoder reads Hits outside the shard lock (#218); the
+		// lock serializes writers, the atomic store pairs with the encoder's atomic load.
 		atomic.AddUint64(&e.obj.Hits, 1)
 		e.windowHits.Add(1)
 		stored = e.obj
@@ -557,21 +386,8 @@ func (h *HotStore) Get(_ context.Context, key api.Key) (*api.Object, api.Source,
 	return ret, api.SourceHot, nil
 }
 
-// detachBody returns an object whose Body the caller can safely alias
-// from an in-flight hit writev after the shard lock is released. When
-// slab is disabled (the default), it returns obj as-is — zero
-// allocations on the hit path, and safe because Put stores a
-// cache-owned clone (CloneForStorage): the stored body is
-// immutable-after-store and GC-pinned for as long as a hit holds it,
-// so eviction and Put-overwrite cannot change the bytes mid-write.
-// When slab is enabled, it copies Body to the heap and returns a new
-// Object to avoid use-after-free: the stored entry's slab-backed Body
-// is returned to the slab free list by concurrent eviction after the
-// lock is released and can be overwritten by the next Alloc.
-//
-// MUST be called while holding at least a read lock on the shard —
-// the body copy reads slab memory that eviction (which holds the write
-// lock) could otherwise free mid-copy.
+// detachBody returns a body safe to alias after unlock — as-is without slab (an immutable
+// cache-owned clone), heap-copied with slab (eviction can free it). MUST hold a read lock.
 func (h *HotStore) detachBody(obj *api.Object) *api.Object {
 	if h.slab == nil || len(obj.Body) == 0 {
 		return obj
@@ -581,31 +397,22 @@ func (h *HotStore) detachBody(obj *api.Object) *api.Object {
 	return obj.CloneForReturn(heapBody)
 }
 
-// notifyEvict fires the OnEvict callback for a backed entry being
-// evicted. Called while the shard write lock is held — the callback
-// MUST NOT block or perform I/O. slabFrees collects slab-allocated
-// bodies that must be returned to the free list after the shard lock
-// is released (slab.Free takes a per-region mutex and must not be
-// called under the shard lock).
+// notifyEvict fires the OnEvict callback for a backed entry being evicted, under the shard write
+// lock — the callback MUST NOT block or do I/O. slabFrees collects bodies freed after unlock.
 func (h *HotStore) notifyEvict(key api.Key, entry *hotEntry, slabFrees *[][]byte, reason evictReason) {
 	if h.slab != nil && entry.obj != nil {
 		*slabFrees = append(*slabFrees, entry.obj.Body)
 	}
-	// Reverse-index maintenance fires for every removal, whatever the
-	// reason and whether or not the entry had a warm backup. It runs
-	// before the hasBackup early-return so the index can never keep a
-	// dead key.
+	// Reverse-index maintenance fires for every removal, before the hasBackup early-return, so
+	// the index can never keep a dead key.
 	if h.onEntryRemoved != nil {
 		h.onEntryRemoved(key, entry.obj)
 	}
 	if !entry.hasBackup {
 		return
 	}
-	// SIEVE evictions demote the warm copy (Unprotect) instead of
-	// tombstoning it, so the warm entry stays live and SIEVE-evictable
-	// under warm pressure. Non-SIEVE removals (reaper, ban, Delete,
-	// Put-overwrite) still tombstone — see tiered.go's
-	// warmUnprotectQueue drain path (#484).
+	// SIEVE evictions demote (Unprotect) the warm copy so it stays live and SIEVE-evictable; other
+	// removals tombstone — see tiered.go's warmUnprotectQueue drain (#484).
 	if reason == evictReasonSIEVE {
 		if h.onEvictDemoted != nil {
 			h.onEvictDemoted(key)
@@ -624,9 +431,7 @@ func (h *HotStore) flushSlabFrees(bodies [][]byte) {
 	h.slab.FreeBatch(bodies)
 }
 
-// evictBanned removes a ban-matching entry from the shard. It re-checks
-// that the current entry is still the same object pointer to avoid
-// evicting a replacement that arrived between the unlock and re-lock.
+// evictBanned removes a ban-matching entry; re-checks the pointer so a replacement isn't evicted.
 func (h *HotStore) evictBanned(s *shard, key api.Key, obj *api.Object) {
 	var slabFrees [][]byte
 	s.mu.Lock()
@@ -646,26 +451,12 @@ func (h *HotStore) evictBanned(s *shard, key api.Key, obj *api.Object) {
 	h.flushSlabFrees(slabFrees)
 }
 
-// Put stores an object. If the shard is over budget, SIEVE eviction
-// runs inline for up to inlineEvictCap victims, then signals the
-// background sweeper for any remaining overshoot. Entries with a backup
-// are evicted first (cheap: recoverable from disk). Fill paths whose
-// body is already an exact-size, cache-owned copy should call PutOwned
-// instead — see its doc for the ownership contract.
+// Put stores an object: up to inlineEvictCap inline evictions when over budget, then the
+// sweeper; backed entries evict first. An already cache-owned, exact-size body? Use PutOwned.
 func (h *HotStore) Put(_ context.Context, key api.Key, obj *api.Object) error {
-	// Move the body off the Go heap before acquiring the shard lock so
-	// the per-region mutex in slab.Alloc doesn't extend shard lock hold
-	// time. A nil slab (disabled by default, or unavailable) or a failed
-	// Alloc falls back to a heap-copied body — no crash, just no GC
-	// optimization.
-	//
-	// The stored object is always a cache-owned clone (body and headers)
-	// so the caller cannot mutate what the cache serves after Put
-	// returns: the caller (TieredStore.Put, revalidation, peer promote)
-	// may still read obj.Body for warm-tier encoding, and origin paths
-	// commonly reuse their response buffers. The fast-path hit writev
-	// zero-copy aliases the stored body, so any post-Put aliasing would
-	// serve the caller's reused bytes to in-flight clients.
+	// Slab alloc before the shard lock (its per-region mutex must not extend lock hold time); a
+	// failed Alloc falls back to a heap body. Always store a cache-owned clone: callers reuse
+	// response buffers and hit writevs alias the stored body zero-copy.
 	var ownedBody []byte // nil → CloneForStorage heap-copies obj.Body
 	if h.slab != nil && len(obj.Body) > 0 {
 		if slabBuf := h.slab.Alloc(len(obj.Body)); slabBuf != nil {
@@ -676,23 +467,9 @@ func (h *HotStore) Put(_ context.Context, key api.Key, obj *api.Object) error {
 	return h.putStored(key, obj.CloneForStorage(ownedBody))
 }
 
-// PutOwned is Put for callers that hand over obj.Body: the body is
-// already cache-owned, exact-size, and immutable after the call, so the
-// stored entry aliases it instead of heap-copying it a second time. The
-// fill paths build an exact-size body copy for the singleflight flight
-// anyway; cloning that copy again inside Put doubled the fill path's
-// body allocations (84.7% of inuse heap — 479.86MB — was held by
-// CloneForStorage copies on the rc1 5krps profile). The header map is
-// still deep-cloned: the serialized head served on every hit is built
-// from stored headers, so a caller mutating its map after the call must
-// never change what the cache serves.
-//
-// The slab path still copies into slab memory — moving the body off the
-// Go heap is the point of the slab. An Alloc failure keeps the
-// transferred body: the caller already promised immutability, so
-// aliasing the heap slice is exactly as safe as the slab-off case.
-// Callers must treat obj.Body as immutable after PutOwned returns: hit
-// writevs and flight followers alias the same bytes.
+// PutOwned is Put for callers handing over obj.Body — cache-owned, exact-size, immutable after
+// the call; aliasing it avoids a second clone (84.7% of inuse heap on the rc1 5krps profile).
+// Headers are still deep-cloned; slab still copies; an Alloc failure keeps the transferred body.
 func (h *HotStore) PutOwned(_ context.Context, key api.Key, obj *api.Object) error {
 	ownedBody := obj.Body
 	if h.slab != nil && len(obj.Body) > 0 {
@@ -744,8 +521,7 @@ func (h *HotStore) putStored(key api.Key, stored *api.Object) error {
 		h.notifyEvict(key, old, &slabFrees, evictReasonDelete)
 		s.bytes -= objSize(old.obj)
 		s.evict.Remove(old.entry)
-		// An overwrite replaces the surrogate tags: drop the old
-		// object's index entries before the new ones are added below.
+		// An overwrite replaces the surrogate tags: drop the old index entries first.
 		if h.surrIdx != nil && old.obj != nil {
 			h.surrIdx.remove(key, old.obj)
 		}
@@ -775,9 +551,7 @@ func (h *HotStore) putStored(key api.Key, stored *api.Object) error {
 	h.flushEvictionLogs(logs)
 	h.flushSlabFrees(slabFrees)
 
-	// Signal the sweeper if the shard is still over budget after the
-	// inline cap. Non-blocking: a full channel means a signal is already
-	// pending for this shard.
+	// Signal the sweeper if still over budget; non-blocking — a full channel means a signal pends.
 	if stillOver {
 		select {
 		case h.evictSignal <- shardIdx:
@@ -787,9 +561,7 @@ func (h *HotStore) putStored(key api.Key, stored *api.Object) error {
 	return nil
 }
 
-// reaperLoop periodically scans all shards for entries that have
-// exceeded TTL + SWR + SIE and removes them. This prevents dead entries
-// from accumulating indefinitely when they are never accessed again.
+// reaperLoop periodically removes entries past TTL + SWR + SIE so dead entries never accumulate.
 func (h *HotStore) reaperLoop() {
 	defer h.wg.Done()
 	ticker := time.NewTicker(h.reaperInterval)
@@ -804,9 +576,7 @@ func (h *HotStore) reaperLoop() {
 	}
 }
 
-// reapExpired scans all shards and removes entries whose TTL + SWR + SIE
-// has elapsed. Each shard is locked individually and for at most
-// reaperShardBudget to avoid blocking readers.
+// reapExpired scans all shards for expired entries; each shard locked ≤ reaperShardBudget.
 func (h *HotStore) reapExpired(now time.Time) {
 	h.bans.pruneExpired(now)
 	for i := range h.shards {
@@ -814,10 +584,7 @@ func (h *HotStore) reapExpired(now time.Time) {
 	}
 }
 
-// ReapForTest drives one reaper pass synchronously. It exists so wiring
-// tests (handler + store + pool health gate, issue #936) can exercise the
-// grace gate without waiting out the 30 s reaper interval; production
-// code uses the reaperLoop ticker only.
+// ReapForTest drives one reaper pass synchronously for wiring tests (#936); prod uses the ticker.
 func (h *HotStore) ReapForTest(now time.Time) { h.reapExpired(now) }
 
 func (h *HotStore) reapShard(idx int, now time.Time) {
@@ -833,14 +600,9 @@ func (h *HotStore) reapShard(idx int, now time.Time) {
 		}
 		expiry := e.obj.StoredAt.Add(e.obj.TTL + e.obj.StaleWhileRevalidate + e.obj.StaleIfError)
 		if now.After(expiry) {
-			// Grace-gated reaping (ADR-0051): a stayin_alive object is
-			// held while its origin pool cannot refill a miss — deleting
-			// it would break the route's serve-stale-while-outage
-			// contract. The gate is only consulted for expired KeepGrace
-			// entries; nil (unwired) keeps the historical reap so a
-			// bare HotStore never pins memory. Capacity eviction
-			// (SIEVE, warm budget) is NOT gated — bounded resources
-			// always win.
+			// Grace-gated reaping (ADR-0051): a stayin_alive object is held while its origin pool
+			// cannot refill a miss. Nil mayReap keeps the historical reap (a bare HotStore never pins
+			// memory); capacity eviction is NOT gated — bounded resources always win.
 			if e.obj.KeepGrace && h.mayReap != nil && !h.mayReap(e.obj) {
 				h.stats.graceHolds.Add(1)
 				continue
@@ -863,8 +625,7 @@ func (h *HotStore) reapShard(idx int, now time.Time) {
 	h.flushSlabFrees(slabFrees)
 }
 
-// sweeper is the background goroutine that drains overshoot evictions
-// signalled by Put. It terminates when Close() is called.
+// sweeper drains overshoot evictions signalled by Put; terminates on Close().
 func (h *HotStore) sweeper() {
 	defer h.wg.Done()
 	perShardMax := h.maxBytes / int64(len(h.shards))
@@ -902,9 +663,7 @@ func (h *HotStore) sweeper() {
 	}
 }
 
-// Has reports whether key is present in the hot tier, without side
-// effects. Unlike Get, it does not increment hit counters, mark SIEVE
-// entries as visited, or touch windowHits.
+// Has reports whether key is present in the hot tier; no counters, SIEVE visit, or windowHits.
 func (h *HotStore) Has(key api.Key) bool {
 	s := h.shard(key)
 	s.mu.RLock()
@@ -934,51 +693,27 @@ func (h *HotStore) Delete(_ context.Context, key api.Key) error {
 	return nil
 }
 
-// Ban performs an eager scan of the hot tier, deleting all entries
-// whose stored object matches the ban predicate. After the eager
-// scan, the predicate is registered in the lazy ban list so objects
-// filled after this scan are also checked on next lookup (RFC 9111
-// §4.4 invalidation, applied lazily). This handles the common case of
-// host/path/surrogate-key invalidation on administrative APIs.
-//
-// Scan coalescing: the eager scan is O(entries) under each shard's
-// write lock. During a ban storm (an invalidation spike), rescanning
-// per ban multiplies CPU linearly with storm length and stalls the
-// hot path. Within banScanCoalesceWindow of the last completed scan,
-// the eager pass is skipped and correctness rests on the lazy ban
-// list — every lookup of a matching object still evicts it, and the
-// TTL reaper reclaims entries that are never looked up again. The
-// predicate is always registered in the lazy list regardless.
+// Ban eagerly scans the hot tier deleting matching entries, then registers the predicate in the
+// lazy list so post-scan fills are caught on lookup (RFC 9111 §4.4, applied lazily). Scans
+// coalesce within banScanCoalesceWindow; pure surrogate bans never scan (O(1) lazy enforcement).
 func (h *HotStore) Ban(_ context.Context, expr api.BanExpr) (int, error) {
 	pred, err := compileBanPredicate(expr)
 	if err != nil {
 		return 0, err
 	}
 
-	// Register in the lazy ban list FIRST so objects filled during
-	// (and after) the eager scan are also checked on next lookup
-	// (RFC 9111 §4.4 invalidation, applied lazily).
+	// Register FIRST so objects filled during and after the eager scan are also checked on next
+	// lookup (RFC 9111 §4.4 invalidation, applied lazily).
 	now := h.registerBan(expr, pred)
 
-	// Pure surrogate-key bans never need an eager scan: the lock-free
-	// surrogate set enforces them in O(1) on every lookup
-	// (evictBanned reclaims the entry then), and the TTL reaper
-	// collects entries that are never accessed again. The eager scan
-	// would walk every shard under a write lock only to find the few
-	// tagged entries — all of that work is redundant with the lazy
-	// check, and its lock holds stall the hit path during ban storms
-	// (measured: ~2.7 ms per scan over ~500K entries, shard write
-	// lock held throughout). external invalidation traffic are 100%
-	// surrogate-key bans, so this skips the scan for the entire
-	// production storm workload. Host/path bans and multi-condition
-	// (opaque) bans keep the coalesced scan below.
+	// Pure surrogate-key bans never scan: the lock-free set enforces them in O(1) on every lookup
+	// (evictBanned reclaims then, the reaper collects the rest), and the scan's shard write locks
+	// stall the hit path during storms (~2.7 ms per scan over ~500K entries).
 	if isSurrogateOnlyBan(expr) {
 		return 0, nil
 	}
 
-	// Coalesce the eager scan: at most one full-store walk per
-	// banScanCoalesceWindow. A zero lastBanScan means no scan has
-	// run yet (store construction), so the first ban always scans.
+	// Coalesce: at most one full-store walk per window; zero lastBanScan means no scan has run yet.
 	nowNano := now.UnixNano()
 	last := h.lastBanScan.Load()
 	if last != 0 && nowNano-last < int64(banScanCoalesceWindow) {
@@ -1001,30 +736,19 @@ func (h *HotStore) Ban(_ context.Context, expr api.BanExpr) (int, error) {
 	if err := g.Wait(); err != nil {
 		return 0, err
 	}
-	// Anchor the coalesce window at scan completion, not registration:
-	// the window must not be eaten by the scan's own duration, or a
-	// slow scan (large store, CPU contention) leaves bans that arrive
-	// right after it paying a full eager pass — exactly the storm
-	// amplification the window exists to prevent.
+	// Anchor the window at scan completion, not registration — a slow scan must not eat the
+	// window and re-amplify the storm it exists to prevent.
 	h.lastBanScan.Store(time.Now().UnixNano())
 	return int(total.Load()), nil
 }
 
-// isSurrogateOnlyBan reports whether expr is a pure surrogate-key ban:
-// no host or path patterns, so the compiled snapshot classifies it as
-// banClassLiteralSurrogate and the O(1) surrogates set check enforces
-// it on every lookup. Multi-condition bans carrying a surrogate key
-// plus patterns are NOT surrogate-only (they classify opaque and need
-// the scan for immediate reclaim of matching entries).
+// isSurrogateOnlyBan reports whether expr is a pure surrogate ban (no host/path patterns) that
+// the O(1) surrogate set enforces; multi-condition bans are not surrogate-only.
 func isSurrogateOnlyBan(expr api.BanExpr) bool {
 	return expr.SurrogateKey != "" && expr.HostRegex == "" && expr.PathRegex == ""
 }
 
-// registerBan appends (or refreshes) expr's predicate in the lazy ban
-// list and returns the registration wall-clock time. Identical
-// re-issued patterns refresh in place instead of duplicating; the
-// list is capped at banListCap with the oldest bans dropped first.
-// Registration is O(1) amortized; see banListState.register.
+// registerBan registers (or refreshes) the predicate; returns the registration time.
 func (h *HotStore) registerBan(expr api.BanExpr, pred banPredicate) time.Time {
 	createdAt := expr.CreatedAt
 	if createdAt.IsZero() {
@@ -1035,12 +759,8 @@ func (h *HotStore) registerBan(expr api.BanExpr, pred banPredicate) time.Time {
 	return now
 }
 
-// banShard locks one shard, evicts all entries matching pred, and
-// returns the count. Each worker scans exactly one shard — no
-// cross-shard lock ordering, no deadlock risk. Fires notifyEvict for
-// each evicted entry, matching the inline eviction and reaper paths.
-// The error return is always nil today but is plumbed through
-// errgroup so future fallible operations propagate correctly.
+// banShard evicts all matching entries in one shard — one shard per worker, so no cross-shard
+// lock ordering. The error return is plumbed through errgroup for future fallible ops.
 func (h *HotStore) banShard(idx int, pred banPredicate) (int, error) { //nolint:unparam // error return reserved for future fallible ops
 	s := &h.shards[idx]
 	n := 0
@@ -1066,21 +786,12 @@ func (h *HotStore) banShard(idx int, pred banPredicate) (int, error) { //nolint:
 	return n, nil
 }
 
-// banPredicate is a compiled function that returns true when an Object
-// should be evicted by a ban expression.
+// banPredicate reports whether an Object should be evicted by a ban expression.
 type banPredicate func(*api.Object) bool
 
-// compileBanPredicate pre-compiles the regexps in expr and returns a
-// closure that evaluates the full predicate against a single Object.
-//
-// Literal fast-path: expressions whose host/path pattern contains no
-// regexp metacharacters ("example.com", "/api/v1") match by plain
-// string equality instead of a *regexp.Regexp. Most administrative
-// bans are literals, and the predicate runs both in the eager scan
-// (per stored entry) and in matchesActiveBan (per cache hit) —
-// replacing regexp.MatchString with == removes the dominant CPU and
-// allocation cost on both paths while preserving semantics for
-// anchors ("^/foo") which the regexp engine evaluates identically.
+// compileBanPredicate pre-compiles the regexps and returns the closure. Literal fast-path: patterns
+// with no metachars match by == instead of regexp — most bans are literals; the predicate
+// runs per entry in scans and per hit in matchesActiveBan.
 func compileBanPredicate(expr api.BanExpr) (banPredicate, error) {
 	hostRE, hostLit, err := compileBanPattern(expr.HostRegex)
 	if err != nil {
@@ -1091,9 +802,7 @@ func compileBanPredicate(expr api.BanExpr) (banPredicate, error) {
 		return nil, fmt.Errorf("ban: invalid path_regex: %w", err)
 	}
 	return func(obj *api.Object) bool {
-		// Skip objects stored after the ban was issued. Checked
-		// first: it is a single comparison and exempts the vast
-		// majority of post-ban traffic from every other check.
+		// Stored after the ban was issued: skip — one comparison exempts most post-ban traffic.
 		if !expr.CreatedAt.IsZero() && obj.StoredAt.After(expr.CreatedAt) {
 			return false
 		}
@@ -1116,17 +825,13 @@ func compileBanPredicate(expr api.BanExpr) (banPredicate, error) {
 	}, nil
 }
 
-// hasSurrogateKey reports whether keys contains key. Surrogate-key
-// lists are tiny (typically 0-3 entries), so a linear scan beats a map.
+// hasSurrogateKey reports membership; surrogate lists are tiny (0-3), so a scan beats a map.
 func hasSurrogateKey(keys []string, key string) bool {
 	return slices.Contains(keys, key)
 }
 
-// compileBanPattern compiles one host/path ban pattern. When the
-// pattern is regexp-metacharacter-free it returns a literal to
-// compare with == (re nil, lit non-empty); otherwise it compiles and
-// returns the regexp (re non-nil, lit ""). An empty pattern matches
-// everything and returns both zero values.
+// compileBanPattern compiles one pattern: metachar-free → literal for == (re nil, lit non-empty);
+// else the regexp; empty matches everything (both zero).
 func compileBanPattern(pattern string) (re *regexp.Regexp, lit string, err error) {
 	if pattern == "" {
 		return nil, "", nil
@@ -1141,38 +846,23 @@ func compileBanPattern(pattern string) (re *regexp.Regexp, lit string, err error
 	return r, "", nil
 }
 
-// isBanLiteral reports whether pattern contains no regexp
-// metacharacters and can be matched with plain string equality.
-// Go's regexp syntax reserves these characters; a pattern without
-// any of them can only match itself.
+// isBanLiteral reports whether pattern is metacharacter-free (plain equality suffices).
 func isBanLiteral(pattern string) bool {
 	return !strings.ContainsAny(pattern, `\.+*?()|[]{}^$`)
 }
 
-// MatchesActiveBan reports whether obj is subject to any active lazy
-// ban. It is exported so the tiered store can check warm-tier hits
-// against the same ban list used by the hot tier.
+// MatchesActiveBan is exported for TieredStore to check warm hits against the hot ban list.
 func (h *HotStore) MatchesActiveBan(obj *api.Object) bool {
 	return h.matchesActiveBan(obj)
 }
 
-// MatchingBans returns the active lazy bans obj is subject to, in
-// registration (oldest-first) order (issue #814). Read-only: no
-// pruning, no eviction, no ban-list mutation. It asks the same list
-// the hit path enforces, so the explain plane's answers cannot drift
-// from the data plane's decisions.
-//
-// Unstable.
+// MatchingBans returns the active lazy bans obj is subject to, oldest-first (issue #814),
+// read-only — the same list the hit path enforces. Unstable.
 func (h *HotStore) MatchingBans(obj *api.Object) []BanDescriptor {
 	return h.bans.descriptors(obj, time.Now())
 }
 
-// matchesActiveBan reports whether obj is subject to any active lazy
-// ban: the compiled snapshot (literal host/path set lookups, anchored
-// prefixes, then non-rejectable regex or multi-condition predicates)
-// and the lock-free surrogate set (one hashed lookup per surrogate key
-// on obj). Pruning of expired bans happens in Ban() and in the TTL
-// reaper, not on the read path.
+// matchesActiveBan consults the snapshot + surrogate set; pruning happens in Ban and the reaper.
 func (h *HotStore) matchesActiveBan(obj *api.Object) bool {
 	return h.bans.matches(obj)
 }
@@ -1198,10 +888,7 @@ func (h *HotStore) Stats() api.Stats {
 	}
 }
 
-// WindowHits returns the per-window hit count for key, or 0 if the key
-// is not in the hot tier. Called by the cache layer during refresh to
-// evaluate the popularity gate. Objects in the warm tier only (not in
-// hot) return 0 — they are not being actively served from the hot tier.
+// WindowHits returns key's per-window hit count (0 when not in hot); feeds the refresh gate.
 func (h *HotStore) WindowHits(key api.Key) int64 {
 	s := h.shard(key)
 	s.mu.RLock()
@@ -1224,30 +911,22 @@ func (h *HotStore) Close(_ context.Context) error {
 	return nil
 }
 
-// OverBudget reports whether the hot tier exceeds its configured byte
-// budget. Used by TieredStore.OverBudget to skip warm→hot promotion
-// under memory pressure (#175).
+// OverBudget reports whether the hot tier exceeds its budget; skips warm→hot promotion (#175).
 func (h *HotStore) OverBudget() bool {
 	return h.Stats().HotBytes > h.maxBytes
 }
 
-// SetBanTTL replaces the lazy-ban TTL at runtime (the hot-config
-// surface, `bouine config set cluster.ban_ttl`). Zero restores the
-// built-in default. The change applies to bans registered after the
-// swap and re-bounds existing bans on their next prune pass.
+// SetBanTTL replaces the lazy-ban TTL at runtime (hot-config surface); zero restores the default.
 func (h *HotStore) SetBanTTL(d time.Duration) {
 	h.bans.setTTL(d)
 }
 
-// BanTTL reports the configured lazy-ban TTL; zero means the built-in
-// default applies.
+// BanTTL reports the configured lazy-ban TTL; zero means the built-in default.
 func (h *HotStore) BanTTL() time.Duration {
 	return h.bans.currentTTL()
 }
 
-// SetBacked marks the entry for key as having a backup in a slower tier.
-// If the entry doesn't exist, this is a no-op. Backed entries are evicted
-// first under memory pressure.
+// SetBacked marks key as having a slower-tier backup (no-op when absent); backed evicts first.
 func (h *HotStore) SetBacked(key api.Key) {
 	s := h.shard(key)
 	s.mu.Lock()
@@ -1258,9 +937,7 @@ func (h *HotStore) SetBacked(key api.Key) {
 	}
 }
 
-// ClearBacked unmarks the entry for key as having a backup. Called
-// when the backup tier evicts the key so the hot tier stops preferring it
-// for eviction (it's no longer cheap to evict — there's no disk backup).
+// ClearBacked unmarks the backup when the slower tier evicts the key (no longer cheap to evict).
 func (h *HotStore) ClearBacked(key api.Key) {
 	s := h.shard(key)
 	s.mu.Lock()
@@ -1271,29 +948,16 @@ func (h *HotStore) ClearBacked(key api.Key) {
 	}
 }
 
-// maxEvictSkips caps how many SIEVE evictions evictPreferBacked may
-// attempt while hunting for a backed entry.
+// maxEvictSkips caps SIEVE evictions attempted while hunting for a backed entry.
 const maxEvictSkips = 4
 
-// maxSweepProbes caps the number of SIEVE entries scanned per Evict
-// call in the hot tier. Under heavy read load all entries have
-// visited=true, making the unbounded sweep O(N). The cap bounds the
-// worst case at ~128 pointer chases (~50 us) instead of 2N (~2+ ms
-// at 1 M entries). See ADR 0026.
+// maxSweepProbes caps SIEVE entries scanned per Evict — all-visited shards would make the sweep
+// O(N); ~128 chases (~50µs) instead of 2N (~2ms at 1M entries). ADR 0026.
 const maxSweepProbes = 128
 
-// evictPreferBacked selects and removes an entry from the SIEVE list,
-// preferring entries with a backup. It tries up to maxEvictSkips
-// SIEVE evictions, re-inserting hot-only entries at the head for a
-// second chance (via Access + MarkVisited).
-// If no backed entries are found, falls back to standard eviction.
-//
-// When the shard has no backed entries at all (hot-only deployment,
-// issue #947), the fast path additionally prefers non-graced victims:
-// a KeepGrace (stayin_alive) entry is skipped up to maxEvictSkips times
-// so ordinary entries are evicted first under capacity pressure. The
-// skip budget is bounded, so a fully-graced shard under pressure still
-// evicts — bounded resources always win (ADR-0051).
+// evictPreferBacked selects a victim, preferring backed entries (recoverable from disk); up to
+// maxEvictSkips tries, re-inserting hot-only victims, then standard eviction. With no backed
+// (hot-only, #947): prefers non-graced victims — bounded, so a fully-graced shard evicts.
 func (s *shard) evictPreferBacked(st *hotStats) (key api.Key, ok bool) {
 	if s.backedCount == 0 {
 		return s.evictPreferNonGraced(st)
@@ -1315,12 +979,8 @@ func (s *shard) evictPreferBacked(st *hotStats) (key api.Key, ok bool) {
 	return s.evict.EvictBounded(maxSweepProbes)
 }
 
-// evictPreferNonGraced is the no-backup fast path of evictPreferBacked
-// (hot-only shards): evict the first non-graced victim, skipping
-// KeepGrace (stayin_alive) entries up to maxEvictSkips times so they
-// are evicted last under capacity pressure (issue #947). After the
-// budget exhausts it falls back to plain SIEVE eviction, so a
-// fully-graced shard still evicts.
+// evictPreferNonGraced is the no-backup fast path (hot-only shards, #947): skip KeepGrace victims
+// up to maxEvictSkips, then plain SIEVE — a fully-graced shard still evicts.
 func (s *shard) evictPreferNonGraced(st *hotStats) (key api.Key, ok bool) {
 	for range maxEvictSkips {
 		k, ok := s.evict.EvictBounded(maxSweepProbes)
@@ -1342,22 +1002,15 @@ func (s *shard) evictPreferNonGraced(st *hotStats) (key api.Key, ok bool) {
 	return s.evict.EvictBounded(maxSweepProbes)
 }
 
-// reinsertVictim puts a SIEVE-probed entry back at the head of the
-// eviction list with visited=true, giving it a full second chance.
-// EvictBounded already unlinked the entry and returned it to the
-// pool, so the re-insert must go through Access (not Defer, which
-// assumes the entry is still linked — Defer on an unlinked entry
-// corrupts head/tail and orphans every other entry). Access pulls a
-// fresh entry from the pool via Reset, which clears visited to false;
-// MarkVisited restores the second-chance semantic.
+// reinsertVictim puts a probed entry back at the head with visited=true (full second chance).
+// EvictBounded already unlinked it, so re-insert must go through Access — Defer assumes a linked
+// entry and corrupts head/tail on an unlinked one.
 func (s *shard) reinsertVictim(he *hotEntry) {
 	he.entry, _ = s.evict.Access(he.obj.Key, func(api.Key) *evictor.Entry[api.Key] { return nil })
 	he.entry.MarkVisited()
 }
 
-// Keys returns all cache keys currently stored in the hot tier.
-// The returned slice is unsorted; callers that need determinism must
-// sort it.
+// Keys returns all hot-tier keys, unsorted; callers needing determinism must sort.
 func (h *HotStore) Keys() []api.Key {
 	var totalEntries int
 	for i := range h.shards {
@@ -1378,25 +1031,15 @@ func (h *HotStore) Keys() []api.Key {
 	return keys
 }
 
-// maxSurrogateIndexEntries caps the in-memory surrogate→keys reverse
-// index. When a tag accumulates more than this many keys, the index
-// stops tracking it and KeysBySurrogate falls back to a full shard
-// scan for that tag (admin path only, so the cost stays off the hit
-// path). 64k keys per tag is far above realistic product/category tag
-// cardinality and bounds the index at a few MB worst case.
+// maxSurrogateIndexEntries caps the surrogate reverse index; over-cap tags are dropped and served
+// by scan (admin-only cost, a few MB worst case).
 const maxSurrogateIndexEntries = 64 << 10
 
-// surrogateIndex is the hot tier's reverse index from surrogate key to
-// the set of cache keys carrying it. Maintained on Put/Delete/evict via
-// HotConfig.OnEntryRemoved; consulted only by the admin-path
-// KeysBySurrogate, never on the data-plane hit path (zero per-hit cost).
-// A tag whose set exceeds maxSurrogateIndexEntries is dropped from the
-// map (tombstoned) and served by scan until it drains below the cap.
+// surrogateIndex maps surrogate keys to carrying cache keys, maintained on Put/Delete/evict and
+// consulted only by admin KeysBySurrogate; over-cap tags tombstone to scan until drained.
 type surrogateIndex struct {
 	keys map[string]map[api.Key]struct{}
-	// tombstoned holds tags that hit the cap and must be served by
-	// scan until they drain below it (their entry may be recreated
-	// by remove when the last tracked key leaves).
+	// tombstoned holds over-cap tags served by scan until they drain below the cap.
 	tombstoned map[string]struct{}
 	mu         sync.RWMutex
 }
@@ -1421,11 +1064,8 @@ func (si *surrogateIndex) add(obj *api.Object, key api.Key) {
 			si.keys[sk] = set
 		}
 		if len(set) >= maxSurrogateIndexEntries {
-			// Over cap: tombstone the tag (and remember it) so lookup
-			// returns nil and KeysBySurrogate falls back to a full
-			// scan. Without this the capped partial set would be
-			// returned as authoritative and keys stored while capped
-			// would never be refreshed.
+			// Over cap: tombstone so lookup returns nil and callers scan — a capped partial
+			// set would be wrongly authoritative.
 			delete(si.keys, sk)
 			si.tombstoned[sk] = struct{}{}
 			continue
@@ -1448,16 +1088,13 @@ func (si *surrogateIndex) remove(key api.Key, obj *api.Object) {
 		delete(set, key)
 		if len(set) == 0 {
 			delete(si.keys, sk)
-			// A tombstoned tag whose tracked set drained goes back to
-			// untracked: lookup reports nil and callers scan.
+			// A tombstoned tag whose set drained goes back to untracked (nil → scan).
 			delete(si.tombstoned, sk)
 		}
 	}
 }
 
-// lookup returns up to maxKeys indexed keys for sk, or nil when the tag
-// is not tracked (absent or over cap) — callers then fall back to a
-// scan. A non-nil result with len == maxKeys means "possibly more".
+// lookup returns up to maxKeys keys for sk, nil when untracked (callers scan); full = maybe more.
 func (si *surrogateIndex) lookup(sk string, maxKeys int) []api.Key {
 	si.mu.RLock()
 	defer si.mu.RUnlock()
@@ -1466,8 +1103,7 @@ func (si *surrogateIndex) lookup(sk string, maxKeys int) []api.Key {
 	if !ok || dead {
 		return nil
 	}
-	// Copy under the read lock: remove mutates the set under the write
-	// lock, and reading it after RUnlock would race.
+	// Copy under the read lock: remove mutates the set under the write lock.
 	out := make([]api.Key, 0, min(len(set), maxKeys))
 	for k := range set {
 		if len(out) >= maxKeys {
@@ -1478,16 +1114,9 @@ func (si *surrogateIndex) lookup(sk string, maxKeys int) []api.Key {
 	return out
 }
 
-// KeysBySurrogate returns up to maxKeys hot-tier keys whose stored
-// object carries the given surrogate key. Admin-path only,
-// side-effect-free: no hit accounting, SIEVE visit, or promotion
-// (unlike Get), and ctx cancellation aborts the fallback scan between
-// shards. When the reverse index tracks the tag this is an O(matches)
-// map read; otherwise it falls back to a shard-parallel scan under each
-// shard's read lock (bounded like Ban's eager scan). A non-nil result
-// with len == maxKeys means the match set may be larger. Obj.
-// SurrogateKeys is immutable after Put (CloneForStorage copies the
-// slice), so reads are race-free.
+// KeysBySurrogate returns up to maxKeys hot-tier keys carrying the tag: admin-only, side-effect-
+// free, ctx-cancellable in the fallback scan. Indexed tags read O(matches); untracked ones scan
+// shard-parallel. Full (== maxKeys) means "possibly more"; SurrogateKeys are immutable post-Put.
 func (h *HotStore) KeysBySurrogate(ctx context.Context, surrogateKey string, maxKeys int) []api.Key {
 	if maxKeys <= 0 {
 		return nil
@@ -1499,10 +1128,8 @@ func (h *HotStore) KeysBySurrogate(ctx context.Context, surrogateKey string, max
 	}
 	var mu sync.Mutex
 	var out []api.Key
-	// total counts keys collected across all shards. The per-shard loop
-	// reads it while holding only the shard read lock, so an atomic is
-	// required: reading len(out) there races the append under mu (caught
-	// by -race when several shards scan concurrently).
+	// total is atomic: the per-shard loop reads it under only the shard read lock, where reading
+	// len(out) would race the append under mu (-race).
 	var total atomic.Int64
 	var g errgroup.Group
 	g.SetLimit(min(len(h.shards), runtime.NumCPU()))
@@ -1539,14 +1166,8 @@ func (h *HotStore) KeysBySurrogate(ctx context.Context, surrogateKey string, max
 	return out
 }
 
-// HotOnlyKeys returns up to limit hot-tier keys that are not backed by
-// a slower tier, starting at offset % total. Also returns the total
-// hot-only count so callers can advance their rotation offset without a
-// separate scan. The returned keys are unsorted.
-//
-// This iterates s.entries and filters by !hasBackup, trading O(N) scan
-// cost on the cold warm-sync path for zero map overhead on the hot Put
-// path. Each shard is locked individually with a read lock.
+// HotOnlyKeys returns up to limit unbacked hot-tier keys from offset % total, plus the total so
+// callers advance without a second scan. O(N) scan off the hot path; unsorted.
 func (h *HotStore) HotOnlyKeys(offset, limit int) ([]api.Key, int) {
 	if limit <= 0 {
 		return nil, 0
@@ -1605,10 +1226,10 @@ func (h *HotStore) HotOnlyKeys(offset, limit int) ([]api.Key, int) {
 }
 
 const (
-	objectStructSize    int64 = 352 // unsafe.Sizeof(api.Object{}) — 336 → 352: PairedKey, the Vary resolver's mirror pointer (ADR-0068). Update when fields are added.
+	objectStructSize    int64 = 352 // unsafe.Sizeof(api.Object{}): 352 since PairedKey (ADR-0068); update when fields change.
 	hotEntrySize        int64 = 32
-	sieveEntrySize      int64 = 40 // unsafe.Sizeof(evictor.Entry[api.Key]{}): 16B key + 4B atomic.Bool + 4B pad + 8B prev + 8B next
-	mapPerEntryOverhead int64 = 32 // 8-slot bucket = 208 B at load factor 6.5 (16B keys) → ~32 B/entry. hmap header negligible at 1M+ entries.
+	sieveEntrySize      int64 = 40 // unsafe.Sizeof(evictor.Entry[api.Key]{}): 16B key + 4B bool + 4B pad + 8B prev + 8B next
+	mapPerEntryOverhead int64 = 32 // ~32 B/entry: 8-slot bucket 208 B at load 6.5, 16B keys; hmap header negligible at 1M+.
 	// Map has two slice headers: entries ([]headerEntry) and values ([]string).
 	headerEntriesSlice int64 = 24 // []headerEntry slice header
 	headerValuesSlice  int64 = 24 // []string slice header
@@ -1620,9 +1241,8 @@ func objSize(obj *api.Object) int64 {
 	size := int64(len(obj.Body)) +
 		objectStructSize + hotEntrySize + sieveEntrySize + mapPerEntryOverhead
 
-	// Map: two slice headers + per-entry overhead (headerEntry 24B + value
-	// string header 16B) + value data bytes. Footprint counts orphaned value
-	// slots from Del so objSize accounts for their heap cost.
+	// Map: two slice headers + per-entry overhead (headerEntry 24B + value header 16B) + value
+	// bytes. Footprint counts orphaned Del slots.
 	entries, valueSlots, valueBytes := obj.Header.Footprint()
 	size += headerEntriesSlice + headerValuesSlice +
 		headerEntrySize*int64(entries) +

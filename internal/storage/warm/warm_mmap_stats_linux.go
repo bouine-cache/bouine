@@ -8,18 +8,10 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// MmapStats returns the total resident bytes from all mmap'd warm-tier
-// segments and the net increase in resident pages since the last call.
-// The delta is computed as the increase in total resident pages between
-// consecutive calls — this measures net new residency, NOT page faults.
-// It is only non-zero when the working set is growing; steady-state
-// eviction+refault cycles will not be visible. Returns zeros when no
-// segments are mmap'd.
-//
-// The caller should poll this periodically (e.g., every 15s) and update
-// the bouine_warm_mmap_resident_bytes gauge and
-// bouine_warm_mmap_resident_page_delta_total counter. Safe to call
-// concurrently with Get (holds s.mu.RLock).
+// MmapStats returns total resident bytes across mapped segments and the net resident-page
+// increase since the last call — net new residency, NOT page faults (steady-state refault cycles
+// are invisible; only a growing working set shows). Poll periodically for the mmap gauges;
+// safe with Get (holds s.mu.RLock). Zeros when nothing is mapped.
 func (s *Store) MmapStats() (residentBytes int64, residentPageDelta int64) {
 	pageSize := int64(unix.Getpagesize())
 	s.mu.RLock()

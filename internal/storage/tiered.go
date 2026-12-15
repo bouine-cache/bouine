@@ -18,10 +18,8 @@ import (
 	"github.com/bouine-cache/bouine/pkg/header"
 )
 
-// walStore is the subset of *wal.Log that TieredStore calls. It is
-// declared here (the consumer) per the layer rule in AGENTS.md §3.1 so
-// the storage package depends on the operations it needs, not on the
-// concrete wal.Log type. *wal.Log satisfies this interface.
+// walStore is the subset of *wal.Log TieredStore calls, declared at the consumer per the layer
+// rule in AGENTS.md §3.1; *wal.Log satisfies it.
 type walStore interface {
 	Enqueue(entry wal.Entry) error
 	EnqueueBatch(entries []wal.Entry)
@@ -34,51 +32,29 @@ type walStore interface {
 	Close() error
 }
 
-// TieredStore wraps a hot tier (RAM) and an optional warm tier (disk)
-// into a single Store. Objects smaller than a threshold live in the
-// hot tier only; larger objects are demoted to the warm tier. The WAL
-// ensures the index can be rebuilt after a crash.
-//
-// When warm is nil the store is ephemeral (equivalent to --no-persist).
-//
-// Stable.
+// TieredStore wraps a hot tier (RAM) and an optional warm tier (disk) into one Store; the WAL
+// rebuilds the index after a crash. warm == nil is ephemeral. Stable.
 type TieredStore struct {
 	wal    walStore
 	logger observability.Logger
-	// tombstoneQueue receives keys evicted from hot that had a warm
-	// backup. Drained by warmSyncLoop and tombstoned in warm + WAL.
-	// Buffered; non-blocking sends — overflow drops the tombstone.
+	// tombstoneQueue receives backed keys evicted from hot; drained to warm + WAL. Buffered,
+	// non-blocking — overflow drops the tombstone.
 	tombstoneQueue chan api.Key
 	warm           *warm.Store
-	// warmUnprotectQueue receives keys SIEVE-evicted from the hot tier
-	// when hotEvictNoWarmTomb is true (Fix A for #484). Drained by
-	// drainQueues/runWarmSyncCycle outside the hot shard lock to avoid
-	// a hot.mu → warm.idxMu → hot.mu lock-ordering cycle. Each key is
-	// passed to warm.Unprotect, which clears the protected flag so warm
-	// SIEVE can reclaim the entry under pressure. Buffered; non-blocking
-	// sends — on overflow the key falls back to tombstoneQueue so the
-	// warm entry is deleted (reclaimed) rather than stranded as
-	// permanently protected, which would re-introduce the 32×
-	// destruction loop's symptom (warm evictions = 0, disk climbing).
-	// `dropped_warm_unprotects` in the drain log counts these
-	// fallbacks; treat any non-zero value as a capacity signal.
+	// warmUnprotectQueue receives keys SIEVE-evicted from hot (Fix A, #484), drained outside the
+	// hot shard lock (avoids a hot.mu → warm.idxMu cycle, ADR-0032). Overflow falls back to
+	// tombstoneQueue — reclaim beats stranding a protected copy; dropped_warm_unprotects counts these.
 	warmUnprotectQueue chan api.Key
 	hot                *HotStore
-	// warmEvictQueue receives keys evicted from the warm tier by its
-	// eviction policy. Drained by warmSyncLoop to append WAL delete
-	// entries so warm eviction survives restart. The hot tier's
-	// hasBackup flag is cleared immediately in the callback (no I/O).
-	// Buffered; non-blocking sends — overflow drops the WAL entry (the
-	// tombstone is already on disk; the WAL is a fast-replay optimization).
+	// warmEvictQueue receives warm-tier evictions; drained to WAL delete entries so they survive
+	// restart. hasBackup is cleared inline (no I/O). Overflow drops the WAL entry — the tombstone
+	// is already on disk; the WAL is a fast-replay optimization.
 	warmEvictQueue chan api.Key
 	// done is closed by Close to stop the background goroutines.
 	done chan struct{}
-	// warmMetrics receives warm-tier Prometheus collectors. Nil when
-	// warm metrics are not registered. Used by runWarmSyncCycle to
-	// record promotion skips.
+	// warmMetrics receives warm Prometheus collectors; nil when not registered.
 	warmMetrics *warm.Metrics
-	// walMetrics receives WAL Prometheus collectors. Nil when WAL
-	// metrics are not registered (tests, no warm tier).
+	// walMetrics receives WAL Prometheus collectors; nil when not registered (tests).
 	walMetrics *wal.Metrics
 	// walPath is the WAL file path, stored for WAL rewrite after compaction.
 	walPath string
@@ -92,17 +68,13 @@ type TieredStore struct {
 	syncWg sync.WaitGroup
 	// droppedWarmUnprotects counts warm-unprotect entries dropped.
 	droppedWarmUnprotects atomic.Int64
-	// checkpointWALThreshold triggers a checkpoint when the WAL entry
-	// count exceeds this value, regardless of the interval. Default 100K.
+	// checkpointWALThreshold force-checkpoints above this WAL entry count; default 100K.
 	checkpointWALThreshold int64
 	// droppedTombstones counts tombstones dropped (queue full).
 	droppedTombstones atomic.Int64
-	// walSyncInterval controls the async WAL fsync batching interval.
-	// <= 0 means synchronous mode (per-entry fsync). See ADR-0024.
+	// walSyncInterval is the async WAL fsync batch interval; <= 0 = synchronous (ADR-0024).
 	walSyncInterval time.Duration
-	// warmSyncCycleCount tracks sync cycles since the last full
-	// reconciliation scan. Every 10th cycle the fallback scan runs
-	// to catch any hasBackup flag drift.
+	// warmSyncCycleCount: every 10th cycle runs the fallback reconciliation scan.
 	warmSyncCycleCount int
 	// warmSyncOffset rotates through the hot key set across cycles.
 	warmSyncOffset int
@@ -110,18 +82,14 @@ type TieredStore struct {
 	warmSyncBatchSize int
 	// CompactStartupDelay delays the first compaction after startup.
 	compactStartupDelay time.Duration
-	// checkpointInterval controls how often a snapshot + WAL truncate
-	// checkpoint runs. Default 5m. 0 disables periodic checkpointing.
+	// checkpointInterval: snapshot + WAL truncate cadence; default 5m, 0 disables.
 	checkpointInterval time.Duration
 	// droppedWarmEvicts counts warm-eviction WAL entries dropped.
 	droppedWarmEvicts atomic.Int64
-	// tombstoneDrainInterval controls how often the dedicated drain
-	// goroutine flushes the tombstone and warm-evict queues. <= 0
-	// means the dedicated drain goroutine is disabled and draining
-	// happens only on the warm sync cycle.
+	// tombstoneDrainInterval is the drain goroutine's flush cadence; <= 0 disables it (draining
+	// then happens only on the warm sync cycle).
 	tombstoneDrainInterval time.Duration
-	// walEntryCount tracks entries since the last checkpoint. Used for
-	// the threshold trigger.
+	// walEntryCount tracks entries since the last checkpoint (threshold trigger).
 	walEntryCount atomic.Int64
 	// warmSyncInterval controls how often hot→warm background sync runs.
 	warmSyncInterval time.Duration
@@ -130,8 +98,7 @@ type TieredStore struct {
 	// compactInterval is the configured compaction check interval.
 	compactInterval time.Duration
 	walMu           sync.Mutex // guards wal field access during rewriteWAL vs concurrent Enqueue/EnqueueBatch
-	// checkpointing is true during the WAL truncate window. WAL enqueues
-	// spin until it is false. See checkpoint() for the sequence.
+	// checkpointing is true during the WAL truncate window; WAL enqueues spin (see checkpoint).
 	checkpointing atomic.Bool
 }
 
@@ -139,63 +106,39 @@ type TieredStore struct {
 type TieredConfig struct {
 	Logger observability.Logger
 	Warm   *warm.Config // nil = no warm tier (ephemeral mode)
-	// WarmMetrics holds the warm-tier Prometheus collectors. When non-nil
-	// and Warm is also set, the warm store increments the over-budget,
-	// eviction, and compaction counters inline. The caller is responsible
-	// for polling TieredStore.Stats() and calling SetDiskBytes on this
-	// handle to update the disk_bytes gauge.
+	// WarmMetrics holds warm Prometheus collectors (warm counters increment inline when set);
+	// the caller polls Stats() and calls SetDiskBytes for the disk_bytes gauge.
 	WarmMetrics *warm.Metrics
-	// WALMetrics holds the WAL Prometheus collectors. When non-nil and
-	// WALDir is also set, the WAL log records write duration, queue depth,
-	// and write count metrics inline.
+	// WALMetrics holds WAL Prometheus collectors (write duration, queue depth, count inline).
 	WALMetrics *wal.Metrics
 	WALDir     string // empty = no WAL
 	Hot        HotConfig
-	// WarmSyncBatchSize caps entries written to warm per sync cycle.
-	// Default 5000.
+	// WarmSyncBatchSize caps entries written to warm per sync cycle; default 5000.
 	WarmSyncBatchSize int
-	// WarmSyncInterval controls how often hot→warm background sync runs.
-	// Set to 0 to disable (warm tier only stores objects above body_threshold).
-	// Operators should set this explicitly (e.g. 60s) when they want
-	// small objects to survive restarts.
+	// WarmSyncInterval controls hot→warm background sync; 0 = default, -1 disables (set it
+	// explicitly — e.g. 60s — if small objects must survive restarts).
 	WarmSyncInterval time.Duration
-	// BodyThreshold controls the hot/warm admission boundary. Objects
-	// with BodySize <= this value stay in the hot tier only. Objects
-	// above this value are also written to the warm tier so they can
-	// be evicted from RAM without data loss.
-	// Default: 64 KiB.
+	// BodyThreshold is the hot/warm admission boundary: bodies above it are also written to warm
+	// so RAM eviction loses no data. Default 64 KiB.
 	BodyThreshold int64
-	// WALSyncInterval controls the async WAL fsync batching interval.
-	// Default 100ms. Set to -1 for synchronous mode (per-entry fsync,
-	// same as pre-ADR-0024 behavior). See ADR-0024.
+	// WALSyncInterval: async WAL fsync batch interval; default 100ms, -1 = sync mode (ADR-0024).
 	WALSyncInterval time.Duration
-	// CompactStartupDelay delays the first compaction check after
-	// startup. Compaction scans all segments and can take seconds with
-	// millions of keys — running it during startup (when WAL replay,
-	// cluster join, and initial traffic compete for I/O) causes probe
-	// timeouts and CrashLoopBackOff. Default 5 minutes.
+	// CompactStartupDelay delays the first compaction — compaction competes with replay/join for
+	// I/O at startup and can trip probes (CrashLoopBackOff). Default 5 minutes.
 	CompactStartupDelay time.Duration
-	// CheckpointInterval controls how often a snapshot + WAL truncate
-	// checkpoint runs. Default 5m. 0 disables periodic checkpointing.
+	// CheckpointInterval: snapshot + truncate cadence; default 5m, 0 disables periodic.
 	CheckpointInterval time.Duration
-	// CheckpointWALThreshold triggers a checkpoint when the WAL entry
-	// count exceeds this value. Default 100000.
+	// CheckpointWALThreshold force-checkpoints above this entry count; default 100000.
 	CheckpointWALThreshold int64
-	// CompactInterval controls how often the warm-tier compaction check
-	// runs. Default 30m. Set to -1 to disable periodic compaction.
+	// CompactInterval: compaction check cadence; default 30m, -1 disables periodic.
 	CompactInterval time.Duration
-	// TombstoneQueueSize controls the buffer size of the hot→warm
-	// tombstone channel and the warm-evict queue. Default 65536.
+	// TombstoneQueueSize buffers the tombstone and warm-evict channels; default 65536.
 	TombstoneQueueSize int
-	// TombstoneDrainInterval controls how often the dedicated drain
-	// goroutine flushes tombstone and warm-evict queues to the warm
-	// tier + WAL. Default 1s. Set to -1 to disable the dedicated drain
-	// goroutine (drains only on the warm sync cycle).
+	// TombstoneDrainInterval: drain goroutine cadence; default 1s, -1 disables (sync-cycle drain).
 	TombstoneDrainInterval time.Duration
 }
 
-// NewTieredStore creates a tiered store. If WALDir is non-empty, the
-// WAL is replayed on open to rebuild the warm-tier index.
+// NewTieredStore creates a tiered store; a non-empty WALDir replays the WAL on open.
 //
 //nolint:gocyclo,funlen // store initialization is inherently branchy and sequential
 func NewTieredStore(cfg TieredConfig) (*TieredStore, error) {
@@ -206,10 +149,8 @@ func NewTieredStore(cfg TieredConfig) (*TieredStore, error) {
 	if cfg.WarmSyncBatchSize <= 0 {
 		cfg.WarmSyncBatchSize = 5000
 	}
-	// WarmSyncInterval defaults to 60s when unset (0). Operators can
-	// explicitly disable by setting -1. A value of 0 is treated as
-	// "use the default" because Go's zero-value Duration can't
-	// distinguish unset from explicitly-zero in YAML.
+	// 0 defaults to 60s (a zero-value Duration can't distinguish unset from explicit zero);
+	// -1 explicitly disables.
 	if cfg.WarmSyncInterval == 0 {
 		cfg.WarmSyncInterval = 60 * time.Second
 	}
@@ -236,9 +177,7 @@ func NewTieredStore(cfg TieredConfig) (*TieredStore, error) {
 	if tombstoneQueueSize <= 0 {
 		tombstoneQueueSize = 65536
 	}
-	// tombstoneDrainInterval: 0 (unset) defaults to 1s, matching the
-	// convention of every other interval in this struct. -1 explicitly
-	// disables the dedicated drain goroutine (reverts to pre-fix behavior).
+	// tombstoneDrainInterval: 0 defaults to 1s; -1 disables the dedicated drain goroutine.
 	tombstoneDrainInterval := cfg.TombstoneDrainInterval
 	if tombstoneDrainInterval == 0 {
 		tombstoneDrainInterval = 1 * time.Second
@@ -262,12 +201,9 @@ func NewTieredStore(cfg TieredConfig) (*TieredStore, error) {
 		tombstoneDrainInterval: tombstoneDrainInterval,
 	}
 
-	// Wire the eviction callbacks. SIEVE evictions call onEvictDemoted
-	// (enqueues to warmUnprotectQueue) so the warm copy is Unprotected
-	// (demoted to SIEVE-managed) instead of tombstoned. Non-SIEVE
-	// removals (reaper, ban, Delete, Put-overwrite) always call onEvict
-	// (tombstone) — those paths must delete the warm copy for
-	// freshness/ban correctness (#484).
+	// Wire eviction callbacks: SIEVE evictions call OnEvictDemoted (Unprotect the warm copy);
+	// non-SIEVE removals (reaper, ban, Delete, overwrite) call OnEvict (tombstone) — those paths
+	// must delete the warm copy for freshness/ban correctness (#484).
 	cfg.Hot.OnEvict = func(key api.Key) {
 		select {
 		case ts.tombstoneQueue <- key:
@@ -279,12 +215,8 @@ func NewTieredStore(cfg TieredConfig) (*TieredStore, error) {
 		select {
 		case ts.warmUnprotectQueue <- key:
 		default:
-			// Queue overflow: fall back to tombstone so the warm
-			// entry is reclaimed (Delete clears protected as a
-			// side effect) rather than stranded as permanently
-			// protected. Stranding re-introduces the 32× loop's
-			// symptom (warm evictions = 0, disk climbing). Losing
-			// the warm copy for this key is the lesser evil.
+			// Queue overflow: fall back to tombstone so the warm entry is reclaimed (Delete clears
+			// protected) rather than stranded — the 32× loop symptom; losing the copy is the lesser evil.
 			select {
 			case ts.tombstoneQueue <- key:
 			default:
@@ -301,8 +233,7 @@ func NewTieredStore(cfg TieredConfig) (*TieredStore, error) {
 		}
 	}
 
-	// Background compaction: check every 30 minutes and compact if the
-	// warm tier has accumulated significant tombstone/dead byte waste.
+	// Background compaction: check every 30 minutes, compact on significant dead-byte waste.
 	if ts.warm != nil {
 		ts.compactWg.Add(1)
 		go ts.compactLoop()
@@ -319,9 +250,7 @@ func NewTieredStore(cfg TieredConfig) (*TieredStore, error) {
 		go ts.warmSyncLoop()
 	}
 
-	// Start the dedicated tombstone drain goroutine if warm tier is
-	// enabled and the drain interval is positive. This decouples
-	// tombstone draining from the warm sync cycle, preventing queue
+	// Dedicated drain decouples tombstone draining from the sync cycle, preventing queue
 	// overflow under sustained eviction pressure (#221).
 	if ts.warm != nil && tombstoneDrainInterval > 0 {
 		ts.drainWg.Add(1)
@@ -336,8 +265,7 @@ func NewTieredStore(cfg TieredConfig) (*TieredStore, error) {
 	return ts, nil
 }
 
-// initWarm opens the warm store, injects metrics, and wires the
-// eviction callback.
+// initWarm opens the warm store, injects metrics, and wires the eviction callback.
 func (t *TieredStore) initWarm(cfg *warm.Config, metrics *warm.Metrics) error {
 	warmCfg := *cfg
 	if metrics != nil {
@@ -347,12 +275,8 @@ func (t *TieredStore) initWarm(cfg *warm.Config, metrics *warm.Metrics) error {
 	if err != nil {
 		return err
 	}
-	// Wire warm-tier eviction callback: clear the backup flag on the hot
-	// entry immediately (no I/O), and enqueue a WAL delete entry
-	// for async persistence. Crash recovery relies on
-	// rebuildIndexFromScan honoring tombstones in segment order —
-	// the WAL delete is a fast-replay optimization, not the sole
-	// durability guarantee.
+	// Clear the backup flag inline (no I/O); enqueue a WAL delete for async persistence. Crash
+	// recovery relies on rebuildIndexFromScan honoring tombstones — the WAL delete is fast-replay only.
 	w.OnEvict = func(key api.Key) {
 		t.hot.ClearBacked(key)
 		select {
@@ -366,14 +290,9 @@ func (t *TieredStore) initWarm(cfg *warm.Config, metrics *warm.Metrics) error {
 	return nil
 }
 
-// initWAL opens the WAL, replays it to rebuild the warm-tier index, and
-// falls back to a segment scan if the replayed index is empty. When an
-// index snapshot exists, it is loaded first to skip the segment scan —
-// the WAL is replayed on top of the snapshot as a delta. When the WAL
-// contains v2 entries (opPutV2 with record size), the index is
-// populated with size information directly, and RecomputeStats is skipped
-// — eliminating the multi-second segment scan on startup with millions of
-// keys. v1-only WALs fall back to RecomputeStats as before.
+// initWAL opens the WAL, replays it onto a loaded index snapshot (delta), and falls back to a
+// segment scan when the index is empty. v2 entries (with size) skip RecomputeStats — no
+// multi-second startup scan with millions of keys; v1-only WALs recompute as before.
 //
 //nolint:gocyclo,funlen // WAL replay has many independent error/condition branches
 func (t *TieredStore) initWAL(walDir string) error {
@@ -388,11 +307,8 @@ func (t *TieredStore) initWAL(walDir string) error {
 		return nil
 	}
 
-	// Try to load the index snapshot first. If successful, the WAL is
-	// replayed as a delta on top of the snapshot instead of from scratch.
-	// A missing snapshot on a fresh start (no file) is expected and logged
-	// at info level; the WAL is then replayed. A corrupt/unreadable
-	// snapshot is a warning.
+	// Try the snapshot first: the WAL replays as a delta on top. Missing on a fresh start is
+	// expected (info); a corrupt snapshot is a warning.
 	snapshotLoaded := false
 	if snapPath := t.warm.SnapshotPath(); snapPath != "" {
 		if err := t.warm.LoadSnapshot(snapPath); err != nil {
@@ -441,9 +357,8 @@ func (t *TieredStore) initWAL(walDir string) error {
 	}
 
 	if snapshotLoaded {
-		// Snapshot has correct sizes. WAL replay failure means recent
-		// writes may be lost, but the base index is consistent. No
-		// RecomputeStats needed.
+		// Snapshot has correct sizes; a replay failure may lose recent writes, but the base index
+		// stays consistent. No RecomputeStats needed.
 		if rErr != nil {
 			t.logger.Warn("wal replay failed after snapshot; recent writes may be lost",
 				"error", rErr)
@@ -459,12 +374,8 @@ func (t *TieredStore) initWAL(walDir string) error {
 		case rErr != nil:
 			t.logger.Warn("rebuilding index from segment scan after WAL replay error")
 		case walEntries == 0:
-			// Fresh start: no snapshot, no WAL entries, no index. This is
-			// expected on first boot or after the warm dir was cleaned.
-			// Run the segment scan in case segment files exist from a
-			// previous run that was checkpointed (WAL truncated) but the
-			// snapshot was lost. If there are no segments either, the
-			// scan is a no-op.
+			// Fresh start (no snapshot, no WAL entries): scan in case segments survive a checkpointed
+			// run whose snapshot was lost; no segments makes the scan a no-op.
 			t.logger.Info("warm index is empty; running segment scan for existing data")
 		default:
 			t.logger.Warn("wal replay produced empty index; rebuilding from segment scan")
@@ -476,9 +387,7 @@ func (t *TieredStore) initWAL(walDir string) error {
 		t.walEntryCount.Store(0)
 		return nil
 	}
-	// Skip RecomputeStats when all WAL entries had size (v2 format).
-	// This is the key startup optimization: with v2 WAL, we avoid a full
-	// segment scan that takes seconds with millions of keys.
+	// v2 WAL (all entries sized) skips the full segment scan — the key startup optimization.
 	if allHaveSize && t.warm.IndexLen() > 0 {
 		t.warm.RecomputeStatsFromIndex()
 		t.logger.Info("recompute stats skipped (wal v2 has size)",
@@ -500,10 +409,8 @@ func (t *TieredStore) initWAL(walDir string) error {
 	return nil
 }
 
-// Get looks up the hot tier first. On a miss, the warm tier is
-// consulted and the object is promoted back into the hot tier so
-// the next hit is served from RAM. Returns api.SourceHot or
-// api.SourceWarm depending on which tier served the hit.
+// Get looks up hot first; on a miss the warm tier serves and the object is promoted back to hot
+// for the next hit. Returns api.SourceHot or api.SourceWarm.
 func (t *TieredStore) Get(ctx context.Context, key api.Key) (*api.Object, api.Source, error) {
 	obj, src, err := t.hot.Get(ctx, key)
 	if err != nil {
@@ -524,10 +431,8 @@ func (t *TieredStore) Get(ctx context.Context, key api.Key) (*api.Object, api.So
 	}
 	loaded, decErr := decodeObject(body)
 	if decErr != nil {
-		// Unreadable blob (legacy codec version or corruption): evict
-		// durably so the next Put rewrites it in the current format.
-		// The warm tier has no TTL/LRU reaper, so without this the stale
-		// blob poisons lookups forever (issue #171).
+		// Unreadable blob: evict durably so the next Put rewrites it — warm has no reaper, so the
+		// stale blob would poison lookups forever (#171).
 		t.logger.Warn("evicting undecodable warm blob",
 			"key", key, "error", decErr)
 		t.evictWarm(key)
@@ -536,10 +441,8 @@ func (t *TieredStore) Get(ctx context.Context, key api.Key) (*api.Object, api.So
 	t.rederiveTransients(loaded)
 	// Promote to hot tier (best-effort: ignore error).
 	_ = t.hot.Put(ctx, key, loaded)
-	// Check lazy bans before serving: Ban() only touches the hot tier,
-	// so warm-tier hits must be checked against the hot tier's active
-	// ban list to avoid serving stale objects that were banned after
-	// being demoted to warm.
+	// Lazy bans: Ban() only touches hot, so warm hits must check the hot ban list to avoid
+	// serving objects banned after demotion.
 	if t.hot.MatchesActiveBan(loaded) {
 		_ = t.hot.Delete(ctx, key)
 		return nil, "", nil
@@ -547,12 +450,8 @@ func (t *TieredStore) Get(ctx context.Context, key api.Key) (*api.Object, api.So
 	return loaded, api.SourceWarm, nil
 }
 
-// Put stores an object in the hot tier and, for large objects, also
-// in the warm tier (with a WAL record). KeepGrace objects (stayin_alive
-// routes, ADR-0051) are eagerly warm-backed regardless of
-// BodyThreshold: a warm copy turns hot SIEVE pressure into a demotion
-// instead of a deletion, and Protect shields the copy from warm
-// eviction while the hot tier holds it.
+// Put stores in hot and, for large objects, also warm (with a WAL record); see warmBack for the
+// KeepGrace eager-back rule (ADR-0051).
 func (t *TieredStore) Put(ctx context.Context, key api.Key, obj *api.Object) error {
 	if err := t.hot.Put(ctx, key, obj); err != nil {
 		return err
@@ -560,10 +459,8 @@ func (t *TieredStore) Put(ctx context.Context, key api.Key, obj *api.Object) err
 	return t.warmBack(key, obj)
 }
 
-// PutOwned is Put for callers that hand over obj.Body (see HotStore's
-// PutOwned for the ownership contract). The warm-tier encode below reads
-// obj.Body after the hot tier stored it — read-only, so aliasing is
-// safe — and the WAL/warm records get their own encoded buffer.
+// PutOwned is Put for callers handing over obj.Body (ownership in HotStore.PutOwned); the warm
+// encode below reads obj.Body read-only after the hot store, so aliasing is safe.
 func (t *TieredStore) PutOwned(ctx context.Context, key api.Key, obj *api.Object) error {
 	if err := t.hot.PutOwned(ctx, key, obj); err != nil {
 		return err
@@ -571,37 +468,29 @@ func (t *TieredStore) PutOwned(ctx context.Context, key api.Key, obj *api.Object
 	return t.warmBack(key, obj)
 }
 
-// warmBack mirrors obj into the warm tier and the WAL when it qualifies.
-// KeepGrace objects (stayin_alive routes, ADR-0051) are eagerly warm-backed
-// regardless of BodyThreshold: a warm copy turns hot SIEVE pressure into a
-// demotion instead of a deletion, and Protect shields the copy from warm
-// eviction while the hot tier holds it.
+// warmBack mirrors obj into warm + WAL when it qualifies. KeepGrace objects (ADR-0051) warm-back
+// regardless of BodyThreshold: the warm copy turns hot SIEVE pressure into a demotion, and
+// Protect shields it from warm eviction while hot holds the key.
 func (t *TieredStore) warmBack(key api.Key, obj *api.Object) error {
-	// ADR-0068: resolvers always warm-back regardless of body size.
-	// lookup() finds warm variants only through the entry at the
-	// primary key — the resolver IS the routing metadata — so a
-	// bodyless resolver that skips the warm tier would strand every
-	// warm variant of that URL after a restart until re-fill. The
-	// metadata blob is a few hundred bytes.
+	// ADR-0068: resolvers always warm-back — lookup() routes warm variants through the entry at
+	// the primary key, so a bodyless resolver skipping warm would strand every variant after a
+	// restart until re-fill. The metadata blob is a few hundred bytes.
 	if t.warm != nil && (obj.BodySize > t.bodyThreshold || obj.KeepGrace || obj.IsVaryResolver()) {
 		body := encodeObject(obj)
 		segID, offset, err := t.warm.Put(key, body) //nolint:gosec // segID fits int32
 		if err != nil {
 			if errors.Is(err, warm.ErrOverBudget) {
-				// Hot tier already holds the object; warm-tier
-				// rejection is non-fatal. The object won't survive
-				// a restart, so log at Warn for operator visibility.
+				// Hot already holds the object; warm rejection is non-fatal (it won't survive a restart) —
+				// log at Warn for operator visibility.
 				t.logger.Warn("warm tier over budget, skipping warm write",
 					"key", key)
 				return nil
 			}
 			return err
 		}
-		// Mark the hot entry as having a backup so eviction
-		// can prefer it under memory pressure.
+		// Mark backed so eviction can prefer it under memory pressure.
 		t.hot.SetBacked(key)
-		// Mark the warm entry as protected so warm-tier eviction
-		// skips it (the hot tier will re-sync it if evicted from warm).
+		// Protect the warm entry from warm eviction while hot holds the key.
 		t.warm.Protect(key)
 		if t.wal != nil {
 			if err := t.warm.SyncSegment(segID); err != nil {
@@ -615,9 +504,7 @@ func (t *TieredStore) warmBack(key api.Key, obj *api.Object) error {
 	return nil
 }
 
-// Has reports whether key is present in either tier, without side
-// effects. Checks the hot tier first (shard map lookup), then the
-// warm-tier index if the key is not hot.
+// Has reports whether key is present in either tier (hot shard map, then warm index).
 func (t *TieredStore) Has(key api.Key) bool {
 	if t.hot.Has(key) {
 		return true
@@ -629,19 +516,10 @@ func (t *TieredStore) Has(key api.Key) bool {
 	return ok
 }
 
-// rederiveTransients backfills the pre-v6 transient fields (tagged
-// json:"-") on a warm-tier load: pre-v6 blobs carry no
-// CacheControl/OriginAge on the wire, so they are recalculated so
-// Evaluate and ComputeAge work without re-parsing headers on every
-// hit. Codec v6 blobs (ADR-0053) already carry both values — including
-// the multi-line-merged CacheControl and the apparent-age-adjusted
-// OriginAge that buildObject computed at fill time — and MUST NOT be
-// overwritten by these single-header approximations. SerializedHead is
-// left nil — the H1 fast-path falls back to appendResponseHeaders
-// (header iteration) for warm-tier objects until they are re-stored
-// via buildObject on a subsequent cache fill. Shared by Get and the
-// side-effect-free Peek (issue #814) so both agree on what a loaded
-// object says.
+// rederiveTransients backfills pre-v6 transient fields (json:"-") on a warm load: single-header
+// approximations only — v6 blobs (ADR-0053) carry fill-time values that MUST NOT be overwritten.
+// SerializedHead stays nil until a re-fill (H1 fast path falls back to header iteration). Get and
+// Peek (#814) share this so both agree on what a loaded object says.
 func (t *TieredStore) rederiveTransients(loaded *api.Object) {
 	if loaded.CacheControl == "" {
 		if cc := loaded.Header.Get(header.CacheControl); cc != "" {
@@ -662,12 +540,7 @@ func (t *TieredStore) rederiveTransients(loaded *api.Object) {
 	}
 }
 
-// MatchingBans returns the active lazy bans obj is subject to, in
-// registration order. Delegates to the hot tier's ban list: the same
-// list Get enforces on warm hits, so explain and the data plane read
-// one source of truth.
-//
-// Unstable.
+// MatchingBans delegates to the hot ban list — one source of truth (#814). Unstable.
 func (t *TieredStore) MatchingBans(obj *api.Object) []BanDescriptor {
 	return t.hot.MatchingBans(obj)
 }
@@ -680,10 +553,7 @@ func (t *TieredStore) Delete(ctx context.Context, key api.Key) error {
 	return t.evictWarmErr(key)
 }
 
-// evictWarm removes a key from the warm tier and appends a WAL delete
-// record so the eviction survives restart. Best-effort: errors are
-// logged, not returned, because callers (Get on decode failure) treat
-// warm eviction as a hint to miss-and-refetch, not a hard failure.
+// evictWarm is best-effort evictWarmErr: errors logged, not returned (Get treats it as a miss).
 func (t *TieredStore) evictWarm(key api.Key) {
 	if err := t.evictWarmErr(key); err != nil {
 		t.logger.Warn("warm evict failed on decode error",
@@ -691,10 +561,8 @@ func (t *TieredStore) evictWarm(key api.Key) {
 	}
 }
 
-// evictWarmErr removes a key from the warm tier and appends a WAL delete
-// record so the eviction survives restart. Errors are returned so
-// callers (Delete) can surface them; Get uses the best-effort evictWarm
-// wrapper instead.
+// evictWarmErr removes a key from warm and appends a WAL delete (survives restart); errors are
+// returned for Delete — Get uses the best-effort wrapper.
 func (t *TieredStore) evictWarmErr(key api.Key) error {
 	if t.warm == nil {
 		return nil
@@ -713,30 +581,23 @@ func (t *TieredStore) evictWarmErr(key api.Key) error {
 	return nil
 }
 
-// Ban delegates to the hot tier's eager scan and registers a lazy ban
-// that is also checked on warm-tier hits via MatchesActiveBan in Get.
+// Ban delegates to the hot tier; the lazy ban is also checked on warm hits via Get.
 func (t *TieredStore) Ban(ctx context.Context, expr api.BanExpr) (int, error) {
 	return t.hot.Ban(ctx, expr)
 }
 
-// SetBanTTL replaces the lazy-ban TTL at runtime (the hot-config
-// surface, `bouine config set cluster.ban_ttl`).
+// SetBanTTL replaces the lazy-ban TTL at runtime (hot-config surface).
 func (t *TieredStore) SetBanTTL(d time.Duration) {
 	t.hot.SetBanTTL(d)
 }
 
-// BanTTL reports the configured lazy-ban TTL; zero means the built-in
-// default applies.
+// BanTTL reports the configured lazy-ban TTL; zero means the built-in default.
 func (t *TieredStore) BanTTL() time.Duration {
 	return t.hot.BanTTL()
 }
 
-// Keys returns the union of hot-tier and warm-tier cache keys.
-// Reporting only hot-tier keys (as this method once did) caused a
-// feedback loop with SIEVE eviction: evicted
-// backed keys were seen as "missing" and backfilled via Put,
-// re-overfilling the hot tier. The union reports keys the node *owns*,
-// not just those currently in RAM (#175).
+// Keys returns the union of hot and warm keys — what the node owns, not just RAM. Hot-only
+// reporting fed a SIEVE backfill loop that re-overfilled the hot tier (#175).
 func (t *TieredStore) Keys() []api.Key {
 	hotKeys := t.hot.Keys()
 	if t.warm == nil {
@@ -767,14 +628,9 @@ func (t *TieredStore) Keys() []api.Key {
 	return out
 }
 
-// KeysBySurrogate returns up to maxKeys keys (hot + warm) whose stored
-// object carries the given surrogate key. The hot tier is resolved via
-// the side-effect-free HotStore path (index read or scan); warm-only
-// keys come from the warm index, decoded via Peek (no promotion, no
-// ban-list eviction — unlike Get, a banned warm object still counts
-// here because a refresh targets stored objects regardless of their
-// current ban status). Duplicates between tiers are removed via the
-// hot set; ctx cancellation aborts the warm scan.
+// KeysBySurrogate returns up to maxKeys keys (hot + warm) carrying the tag: hot via the
+// side-effect-free path, warm via Peek-decode — banned objects still count (refresh targets
+// stored objects regardless of ban status). Duplicates removed; ctx aborts the warm scan.
 func (t *TieredStore) KeysBySurrogate(ctx context.Context, surrogateKey string, maxKeys int) []api.Key {
 	if maxKeys <= 0 {
 		return nil
@@ -814,10 +670,8 @@ func (t *TieredStore) KeysBySurrogate(ctx context.Context, surrogateKey string, 
 	return out
 }
 
-// WALStats returns async WAL metrics for Prometheus export. The engine
-// polls this on the same ticker as Stats(). DroppedEntries is a delta
-// (counter reset to zero on read). LastSyncTime is the timestamp of the
-// last successful fsync. Returns zero values when WAL is not configured.
+// WALStats returns async WAL metrics for Prometheus (engine polls on the Stats ticker): dropped
+// is a read-reset delta, lastSync the last fsync; zeros without a WAL.
 func (t *TieredStore) WALStats() (dropped int64, lastSync time.Time) {
 	t.walMu.Lock()
 	w := t.wal
@@ -828,9 +682,7 @@ func (t *TieredStore) WALStats() (dropped int64, lastSync time.Time) {
 	return w.DroppedEntries(), w.LastSyncTime()
 }
 
-// WALQueueDepth returns the current number of entries buffered in the
-// async WAL sync channel. Returns 0 when WAL is not configured or in
-// sync-only mode. Exposed for the bouine_wal_write_queue_depth gauge.
+// WALQueueDepth returns buffered async WAL entries (bouine_wal_write_queue_depth); 0 without a WAL.
 func (t *TieredStore) WALQueueDepth() int {
 	t.walMu.Lock()
 	w := t.wal
@@ -841,21 +693,14 @@ func (t *TieredStore) WALQueueDepth() int {
 	return w.QueueDepth()
 }
 
-// OverBudget reports whether the hot tier is over its configured byte
-// budget. TieredStore consults this before promoting warm→hot to avoid
-// fighting the eviction policy: promoting into an already-full hot
-// tier causes SIEVE to evict the newly inserted keys, which then look
-// "missing" again next round — the self-sustaining loop from #175.
-// The warm tier is not budget-checked here because it has its own
-// eviction policy (SIEVE) and compaction path — see warm.evictToFit.
+// OverBudget reports hot-tier over-budget; promoting into a full hot tier makes SIEVE evict the
+// new keys, which look missing again — the self-sustaining loop from #175. Warm is not checked
+// here (it has its own SIEVE + compaction; see warm.evictToFit).
 func (t *TieredStore) OverBudget() bool {
 	return t.hot.OverBudget()
 }
 
-// OverBudgetBytes returns the current number of bytes by which the warm
-// tier exceeds its configured budget. Returns 0 when at or under budget
-// or when no warm tier is configured. Exposed for the
-// bouine_warm_over_budget_bytes Prometheus gauge.
+// OverBudgetBytes returns warm's budget overshoot (warm_over_budget_bytes gauge); 0 without warm.
 func (t *TieredStore) OverBudgetBytes() int64 {
 	if t.warm == nil {
 		return 0
@@ -863,10 +708,7 @@ func (t *TieredStore) OverBudgetBytes() int64 {
 	return t.warm.OverBudgetBytes()
 }
 
-// MmapStats returns mmap resident bytes and the resident page delta from
-// the warm tier. Returns zeros when no warm tier is configured or on
-// non-Linux platforms. Exposed for the bouine_warm_mmap_resident_bytes
-// gauge and bouine_warm_mmap_resident_page_delta_total counter.
+// MmapStats returns warm mmap resident bytes and the page delta (mmap gauges); zeros without warm.
 func (t *TieredStore) MmapStats() (int64, int64) {
 	if t.warm == nil {
 		return 0, 0
@@ -888,12 +730,9 @@ func (t *TieredStore) Stats() api.Stats {
 	return st
 }
 
-// compactLoop runs the periodic warm-tier compaction until done is closed.
-// After a successful compaction the WAL is rewritten with the live index
-// so it stays bounded and restart replay is fast.
-//
-// compactLoop runs per-segment incremental compaction on the 30s tick
-// and global compaction on the 30m tick (or when disk is over budget).
+// compactLoop runs warm compaction until done closes: per-segment incremental on the 30s tick,
+// global on the interval tick (default 30m) or when disk is over budget. A successful compaction
+// rewrites the WAL with the live index so restart replay stays fast.
 //
 //nolint:gocyclo // 19: compaction has many branches
 func (t *TieredStore) compactLoop() {
@@ -907,9 +746,7 @@ func (t *TieredStore) compactLoop() {
 	}
 	startupTimer := time.NewTimer(startupDelay)
 	defer startupTimer.Stop()
-	// Use configured interval, default 30m. -1 disables periodic
-	// global compaction (per-segment and disk over-budget checks on
-	// the 30s tick still run).
+	// Configured interval, default 30m; -1 disables periodic global (30s per-segment still runs).
 	interval := t.compactInterval
 	if interval == 0 {
 		interval = 30 * time.Minute
@@ -919,8 +756,7 @@ func (t *TieredStore) compactLoop() {
 		ticker = time.NewTicker(interval)
 		defer ticker.Stop()
 	}
-	// Fast check tick for per-segment compaction and disk over-budget
-	// detection (every 30s).
+	// Fast check tick for per-segment compaction and disk over-budget detection (30s).
 	checkTicker := time.NewTicker(30 * time.Second)
 	defer checkTicker.Stop()
 	startupDone := false
@@ -934,9 +770,8 @@ func (t *TieredStore) compactLoop() {
 			if !startupDone {
 				continue
 			}
-			// Per-segment compaction: compact one segment at a time.
-			// Cap at len(segs) to avoid a live lock where the
-			// replacement still exceeds the threshold.
+			// Per-segment compaction, one at a time; capped at len(segs) to avoid a live lock where
+			// the replacement still exceeds the threshold.
 			compacted := false
 			maxIters := t.warm.SegmentCount()
 			for range maxIters {
@@ -973,8 +808,7 @@ func (t *TieredStore) compactLoop() {
 	}
 }
 
-// periodicTick returns the ticker channel if non-nil, or a nil channel
-// that blocks forever when periodic compaction is disabled (-1).
+// periodicTick returns ticker.C, or a nil channel (blocks forever in select) when disabled (-1).
 func periodicTick(ticker *time.Ticker) <-chan time.Time {
 	if ticker == nil {
 		return nil // nil channel blocks forever in select
@@ -982,12 +816,8 @@ func periodicTick(ticker *time.Ticker) <-chan time.Time {
 	return ticker.C
 }
 
-// runCompaction executes a global compaction cycle with post-compaction
-// WAL rewrite and snapshot write. The reason string is included in log
-// messages for observability (e.g., "periodic", "disk over-budget").
-// When force is true, the NeedsCompaction dead-byte ratio check is
-// skipped — used by the disk over-budget path where compaction must
-// run regardless of dead-byte ratio to attempt space reclamation.
+// runCompaction runs a global compaction plus post-compaction WAL rewrite/snapshot (reason is
+// logged). force skips the dead-byte check — disk over-budget reclaims regardless.
 func (t *TieredStore) runCompaction(reason string, force bool) {
 	if !force && !t.warm.NeedsCompaction() {
 		return
@@ -1014,13 +844,8 @@ func (t *TieredStore) runPostCompaction(reason string) {
 	t.walEntryCount.Store(0)
 }
 
-// tombstoneDrainLoop runs a dedicated goroutine that drains the tombstone
-// and warm-evict queues at a faster cadence than the warm sync cycle. This
-// prevents queue overflow under sustained eviction pressure (#221).
-// The drain writes tombstones/deletes to the warm tier and appends WAL
-// delete entries in a single batch. The warm sync cycle still drains the
-// queues as a fallback, so disabling this goroutine (interval <= 0) does
-// not lose functionality — it just reverts to the pre-fix behavior.
+// tombstoneDrainLoop drains the tombstone and warm-evict queues faster than the sync cycle,
+// preventing overflow under sustained eviction pressure (#221). The sync cycle is the fallback.
 func (t *TieredStore) tombstoneDrainLoop() {
 	defer t.drainWg.Done()
 	ticker := time.NewTicker(t.tombstoneDrainInterval)
@@ -1028,8 +853,7 @@ func (t *TieredStore) tombstoneDrainLoop() {
 	for {
 		select {
 		case <-t.done:
-			// Final drain to flush any tombstones enqueued after the
-			// last tick but before Close closes the warm store.
+			// Final drain flushes tombstones enqueued after the last tick.
 			t.drainQueues()
 			return
 		case <-ticker.C:
@@ -1038,10 +862,8 @@ func (t *TieredStore) tombstoneDrainLoop() {
 	}
 }
 
-// drainQueues drains the tombstone and warm-evict queues, writes tombstones
-// to the warm tier, and appends WAL delete entries in a single batch. This
-// is called by the dedicated drain goroutine and does not run the hot→warm
-// promotion logic (that stays on the warm sync cycle).
+// drainQueues drains both queues into warm tombstones/deletes plus one WAL batch; hot→warm
+// promotion stays on the warm sync cycle.
 func (t *TieredStore) drainQueues() {
 	if t.warm == nil {
 		return
@@ -1080,9 +902,7 @@ func (t *TieredStore) drainQueues() {
 	}
 }
 
-// warmSyncLoop periodically batches hot-only entries into the warm tier
-// so they survive restarts. It also drains the tombstone queue to remove
-// warm copies of evicted (unpopular) entries. Terminates when done is closed.
+// warmSyncLoop batches hot-only entries into warm and drains tombstones until done closes.
 //
 //nolint:contextcheck // creates its own context tied to t.done — no parent ctx available at construction time
 func (t *TieredStore) warmSyncLoop() {
@@ -1102,10 +922,8 @@ func (t *TieredStore) warmSyncLoop() {
 	}
 }
 
-// runWarmSyncCycle performs one warm sync cycle: drain tombstones and warm
-// eviction WAL entries, then batch-write hot-only entries to warm. All
-// writes are batched with a single warm.Sync and a single WAL AppendBatch
-// to minimise fsync.
+// runWarmSyncCycle drains the queues, then batch-writes hot-only entries — one warm.Sync and
+// one WAL batch per cycle.
 func (t *TieredStore) runWarmSyncCycle(ctx context.Context) {
 	if t.warm == nil {
 		return
@@ -1117,11 +935,8 @@ func (t *TieredStore) runWarmSyncCycle(ctx context.Context) {
 	warmEvicted := t.drainWarmEvicts(&walEntries)
 	unprotected := t.drainWarmUnprotects()
 
-	// Skip promotion when the warm tier is over its byte budget — every
-	// Put would return ErrOverBudget, wasting I/O and log noise. Tombstone
-	// draining still runs because deletions free space, not consume it.
-	// Re-checked each cycle so promotion resumes as soon as eviction or
-	// compaction frees enough space (#205).
+	// Skip promotion while warm is over budget (every Put would fail); draining still runs —
+	// deletions free space. Re-checked each cycle (#205).
 	var synced, skipped, skippedOverBudget int
 	promotionSkipped := false
 	if t.warm.OverBudget() {
@@ -1170,13 +985,8 @@ func (t *TieredStore) runWarmSyncCycle(ctx context.Context) {
 	}
 }
 
-// collectHotOnlyKeys returns hot keys that are not in the warm tier,
-// capped at warmSyncBatchSize with rotation across cycles.
-//
-// On normal cycles it scans hot-tier entries filtered by !hasBackup
-// (see hot.go HotOnlyKeys), avoiding the O(hotKeys + warmKeys) allocation
-// of the old diff approach. Every 10th cycle a full fallback scan
-// reconciles any drift the hasBackup flag may have missed.
+// collectHotOnlyKeys returns unbacked hot keys, capped and rotated across cycles; every 10th
+// cycle a full fallback scan reconciles hasBackup drift.
 func (t *TieredStore) collectHotOnlyKeys() []api.Key {
 	t.warmSyncCycleCount++
 	if t.warmSyncCycleCount%10 == 0 {
@@ -1189,10 +999,8 @@ func (t *TieredStore) collectHotOnlyKeys() []api.Key {
 	return keys
 }
 
-// collectHotOnlyKeysFallback performs a full reconciliation by streaming
-// all hot keys and checking each against the warm tier via Lookup. No
-// intermediate diff map is allocated — keys are filtered inline and
-// capped at warmSyncBatchSize with rotation.
+// collectHotOnlyKeysFallback reconciles by streaming hot keys against warm.Lookup — no diff
+// map; capped at warmSyncBatchSize with rotation.
 func (t *TieredStore) collectHotOnlyKeysFallback() []api.Key {
 	hotKeys := t.hot.Keys()
 	total := len(hotKeys)
@@ -1219,9 +1027,7 @@ func (t *TieredStore) collectHotOnlyKeysFallback() []api.Key {
 			break
 		}
 	}
-	// If we exhausted the array without filling the batch, wrap around
-	// to the beginning and check keys [0, offset) — those were skipped
-	// by the first pass and have not been added yet.
+	// Exhausted the array: wrap to keys [0, offset), skipped by the first pass.
 	if needed > 0 {
 		for i := range offset {
 			if _, _, ok := t.warm.Lookup(hotKeys[i]); !ok {
@@ -1233,21 +1039,15 @@ func (t *TieredStore) collectHotOnlyKeysFallback() []api.Key {
 			}
 		}
 	}
-	// Reset offset — the fallback did a full scan, so starting from 0
-	// on the next normal cycle is correct and avoids a coordinate-space
-	// mismatch (fallback uses len(hotKeys) as the modulo base, normal
-	// cycles use HotOnlyCount).
+	// Reset the offset: the fallback scanned in len(hotKeys) space, normal cycles use
+	// HotOnlyCount — a coordinate mismatch otherwise.
 	t.warmSyncOffset = 0
 	return keys
 }
 
-// drainTombstones removes all pending tombstone keys from the warm tier
-// and collects WAL delete entries. The warm tier is synced once after
-// all tombstones are processed (by the caller's warm.Sync call), and the
-// WAL delete entries are appended in a single batch. If a crash occurs
-// between warm.Sync and wal.AppendBatch, the tombstoned keys could be
-// resurrected on restart — but rebuildIndexFromScan honours tombstones
-// in segment order, so the fallback path self-corrects.
+// drainTombstones removes pending tombstone keys from warm and collects WAL deletes. A crash
+// between the caller's warm.Sync and the WAL batch could resurrect keys, but
+// rebuildIndexFromScan honors tombstones in segment order — the fallback self-corrects.
 func (t *TieredStore) drainTombstones(walEntries *[]wal.Entry) int {
 	tombstoned := 0
 	for {
@@ -1266,10 +1066,8 @@ func (t *TieredStore) drainTombstones(walEntries *[]wal.Entry) int {
 	}
 }
 
-// drainWarmEvicts appends WAL delete entries for keys evicted by the warm
-// tier's eviction policy. The tombstone is already on disk (Evict calls
-// Delete internally); the WAL entry ensures the eviction survives restart
-// so replay doesn't resurrect the evicted key.
+// drainWarmEvicts appends WAL deletes for warm-evicted keys — the tombstone is already on
+// disk; the WAL entry keeps replay from resurrecting the key.
 func (t *TieredStore) drainWarmEvicts(walEntries *[]wal.Entry) int {
 	evicted := 0
 	for {
@@ -1283,13 +1081,9 @@ func (t *TieredStore) drainWarmEvicts(walEntries *[]wal.Entry) int {
 	}
 }
 
-// drainWarmUnprotects drains the warmUnprotectQueue, calling
-// warm.Unprotect on each key. This is the Fix A drain path: SIEVE
-// evictions enqueue keys here (via OnEvictDemoted), and this function
-// clears the protected flag outside the hot shard lock, avoiding the
-// hot.mu → warm.idxMu lock-ordering cycle (ADR-0032). No WAL
-// entries — Unprotect does not write to disk; the on-disk record stays
-// live until warm SIEVE evicts it and writes its own tombstone.
+// drainWarmUnprotects drains the unprotect queue, clearing the protected flag outside the hot
+// shard lock (avoids the hot.mu → warm.idxMu cycle, ADR-0032, Fix A for #484). No WAL entries —
+// the record stays live until warm SIEVE evicts it and writes its own tombstone.
 func (t *TieredStore) drainWarmUnprotects() int {
 	if t.warm == nil {
 		return 0
@@ -1306,12 +1100,9 @@ func (t *TieredStore) drainWarmUnprotects() int {
 	}
 }
 
-// writeHotOnlyToWarm writes the given hot-only keys to the warm tier and
-// collects WAL put entries. Returns synced, skipped (non-budget errors),
-// and skippedOverBudget counts. When warm.Put returns ErrOverBudget the
-// loop stops immediately — the warm tier is full, so every subsequent Put
-// would also fail, wasting I/O. The caller logs the count so operators
-// see backpressure (#205).
+// writeHotOnlyToWarm writes hot-only keys to warm and collects WAL puts; returns synced,
+// skipped, skippedOverBudget. ErrOverBudget stops the loop immediately (the tier is full) —
+// the caller logs the count so operators see backpressure (#205).
 func (t *TieredStore) writeHotOnlyToWarm(ctx context.Context, hotOnlyKeys []api.Key, walEntries *[]wal.Entry) (synced, skipped, skippedOverBudget int) {
 	for _, key := range hotOnlyKeys {
 		obj, _, err := t.hot.Get(ctx, key)
@@ -1323,8 +1114,7 @@ func (t *TieredStore) writeHotOnlyToWarm(ctx context.Context, hotOnlyKeys []api.
 		segID, offset, err := t.warm.Put(key, body)
 		if err != nil {
 			if errors.Is(err, warm.ErrOverBudget) {
-				// Remaining keys including this one — not yet
-				// counted in synced or skipped.
+				// Remaining keys including this one — not yet counted.
 				skippedOverBudget = len(hotOnlyKeys) - synced - skipped
 				t.logger.Info("warm sync: warm put over budget, stopping promotion",
 					"key", key,
@@ -1346,9 +1136,8 @@ func (t *TieredStore) writeHotOnlyToWarm(ctx context.Context, hotOnlyKeys []api.
 	return synced, skipped, skippedOverBudget
 }
 
-// rebuildIndexFromScan rebuilds the warm-tier index by scanning all
-// segment records in append order. Tombstones remove the key from the
-// index so deleted keys are not resurrected after WAL loss.
+// rebuildIndexFromScan rebuilds the index from all segments in append order; tombstones remove
+// keys so deleted entries are not resurrected after WAL loss.
 func (t *TieredStore) rebuildIndexFromScan() error {
 	if t.warm == nil {
 		return nil
@@ -1363,12 +1152,8 @@ func (t *TieredStore) rebuildIndexFromScan() error {
 	})
 }
 
-// walEnqueue wraps wal.Enqueue with checkpoint awareness. While a
-// checkpoint is in progress (checkpointing == true), WAL enqueues spin
-// via runtime.Gosched until the checkpoint unblocks. The block window
-// covers the second Sync + snapshot I/O + Truncate (~350ms at 10M
-// entries). After enqueuing, the entry count is incremented for the
-// checkpoint threshold trigger.
+// walEnqueue wraps wal.Enqueue with checkpoint awareness: while checkpointing, spins on
+// Gosched (the block window is the second Sync + snapshot I/O + Truncate), then bumps the count.
 func (t *TieredStore) walEnqueue(entry wal.Entry) {
 	for t.checkpointing.Load() {
 		runtime.Gosched()
@@ -1381,9 +1166,7 @@ func (t *TieredStore) walEnqueue(entry wal.Entry) {
 	}
 }
 
-// walEnqueueBatch wraps wal.EnqueueBatch with checkpoint awareness.
-// Same spin semantics as walEnqueue. The entry count is incremented by
-// the batch size.
+// walEnqueueBatch is the batch form of walEnqueue (count += batch size).
 func (t *TieredStore) walEnqueueBatch(entries []wal.Entry) {
 	for t.checkpointing.Load() {
 		runtime.Gosched()
@@ -1396,15 +1179,10 @@ func (t *TieredStore) walEnqueueBatch(entries []wal.Entry) {
 	}
 }
 
-// checkpoint performs a crash-safe WAL checkpoint: flush the WAL, block
-// writes, flush again, write the index snapshot, truncate the WAL, then
-// unblock writes. The snapshot is written before the WAL is truncated so
-// that a crash between snapshot and truncate leaves the WAL intact —
-// restart loads the old snapshot and replays the WAL (idempotent). If the
-// snapshot write fails, the WAL is not truncated and no data is lost.
-// After a successful checkpoint, the WAL is empty and the snapshot
-// captures the full index state — restart loads the snapshot + replays
-// the (empty or small) WAL instead of scanning all segments.
+// checkpoint is crash-safe: flush WAL, block writes, flush again, write the snapshot, truncate,
+// unblock. Snapshot-before-truncate means a crash between the two leaves the WAL intact — restart
+// loads the (possibly stale) snapshot and replays the WAL idempotently. On success the WAL is empty
+// and the snapshot captures the full index.
 func (t *TieredStore) checkpoint() error {
 	// Step 1: Flush all pending WAL entries to disk.
 	t.walMu.Lock()
@@ -1416,15 +1194,11 @@ func (t *TieredStore) checkpoint() error {
 	}
 	t.walMu.Unlock()
 
-	// Step 2: Block WAL writes. Any Enqueue call now spins until
-	// the block is released. The block window covers the second
-	// flush + snapshot I/O (~350ms at 10M entries).
+	// Step 2: block WAL writes; Enqueue spins until released (window: second flush + snapshot I/O).
 	t.checkpointing.Store(true)
 
-	// Step 3: Flush any WAL entries written between step 1 and step 2.
-	// These entries' index updates are already in the in-memory index
-	// (Put updates index before Enqueue). The flush ensures they're on
-	// disk before the snapshot captures the index.
+	// Step 3: flush entries written between steps 1 and 2 — their index updates are already in
+	// memory; this gets them on disk before the snapshot.
 	t.walMu.Lock()
 	if t.wal != nil {
 		if err := t.wal.Sync(); err != nil {
@@ -1435,19 +1209,14 @@ func (t *TieredStore) checkpoint() error {
 	}
 	t.walMu.Unlock()
 
-	// Step 4: Write the snapshot from the current index state. This
-	// takes a consistent copy under idxMu.RLock (~50ms at 10M entries)
-	// then writes lock-free (~300ms I/O). The snapshot captures all
-	// writes up to this point. If this fails, the WAL is still intact
-	// and no data is lost — we unblock and return an error.
+	// Step 4: snapshot from the current index (consistent copy under idxMu.RLock, then lock-free
+	// I/O). Failure leaves the WAL intact — unblock and return an error.
 	if err := t.warm.WriteSnapshot(); err != nil {
 		t.checkpointing.Store(false)
 		return fmt.Errorf("checkpoint: snapshot: %w", err)
 	}
 
-	// Step 5: Truncate the WAL. Safe now — the snapshot on disk
-	// captures the full index state. All entries up to this point are
-	// reflected in both the in-memory index and the snapshot.
+	// Step 5: truncate — the snapshot on disk captures the full index state.
 	t.walMu.Lock()
 	if t.wal != nil {
 		if err := t.wal.Truncate(); err != nil {
@@ -1459,23 +1228,16 @@ func (t *TieredStore) checkpoint() error {
 	}
 	t.walMu.Unlock()
 
-	// Step 6: Unblock WAL writes. New entries go into the fresh WAL.
-	// On restart, the snapshot is loaded first, then WAL replay
-	// overwrites/extends it (idempotent).
+	// Step 6: unblock; restart loads the snapshot then replays the fresh WAL (idempotent).
 	t.checkpointing.Store(false)
 
 	return nil
 }
 
-// checkpointLoop runs periodic checkpoints and threshold-triggered
-// checkpoints. A checkpoint writes an index snapshot and truncates
-// the WAL, bounding WAL replay time on restart.
+// checkpointLoop runs periodic and threshold-triggered checkpoints, bounding restart replay time.
 func (t *TieredStore) checkpointLoop() {
 	defer t.checkpointWg.Done()
-	// Check frequently enough to catch the threshold trigger in a
-	// timely manner without burning CPU. The interval tick still
-	// gates the periodic checkpoint; the check tick only decides
-	// whether to evaluate the conditions.
+	// Check often enough for the threshold; the tick only decides whether to evaluate conditions.
 	checkInterval := t.checkpointInterval
 	if checkInterval > 10*time.Second {
 		checkInterval = 10 * time.Second
@@ -1503,9 +1265,8 @@ func (t *TieredStore) checkpointLoop() {
 	}
 }
 
-// rewriteWAL writes a fresh WAL containing all live warm-tier index
-// entries, then atomically replaces the old WAL file. Called after a
-// successful warm-tier compaction so the WAL stays bounded.
+// rewriteWAL writes a fresh WAL of live index entries, then atomically replaces the old file;
+// called after compaction so the WAL stays bounded.
 func (t *TieredStore) rewriteWAL() error {
 	t.walMu.Lock()
 	defer t.walMu.Unlock()
@@ -1543,9 +1304,8 @@ func (t *TieredStore) rewriteWAL() error {
 	}
 	t.wal = nil // prevent double-close in Close() if rename fails
 	if err := os.Rename(tmpPath, t.walPath); err != nil {
-		// Rename failed: old WAL file is still at t.walPath but closed.
-		// Clean up the leaked tmp file, then reopen the old WAL so it
-		// remains usable for subsequent appends and Close.
+		// Rename failed: the old WAL is closed but intact — remove the tmp, reopen the old WAL
+		// so appends and Close keep working.
 		_ = os.Remove(tmpPath)
 		reopened, reopenErr := wal.OpenAsync(t.walPath, t.walSyncInterval)
 		if reopenErr != nil {
@@ -1564,25 +1324,14 @@ func (t *TieredStore) rewriteWAL() error {
 	return nil
 }
 
-// WindowHits returns the per-window hit count for key from the hot tier.
-// Returns 0 if the key is not in the hot tier (warm-only objects have no
-// hot-tier counter). Delegates to HotStore.WindowHits.
+// WindowHits returns key's per-window hit count from the hot tier; warm-only keys return 0.
 func (t *TieredStore) WindowHits(key api.Key) int64 {
 	return t.hot.WindowHits(key)
 }
 
-// Close shuts down the WAL, warm tier, and hot tier in order.
-// The compaction, warm-sync, and tombstone-drain goroutines are stopped
-// and joined before the warm store is closed, preventing use-after-close
-// on file handles. A final drain flushes pending tombstones before close.
-//
-// If there are uncheckpointed WAL entries, a final checkpoint is
-// performed on close: the index snapshot is written and the WAL is
-// truncated, so the next startup loads the snapshot directly without
-// WAL replay or a segment scan. The sequence mirrors checkpoint()
-// (snapshot first, then truncate) and is crash-safe: a crash between
-// the two leaves the WAL intact, and restart replays it idempotently
-// on top of the possibly-stale snapshot.
+// Close stops and joins the compaction/sync/drain/checkpoint goroutines before closing the
+// stores (no use-after-close), with a final drain. Uncheckpointed WAL entries get a final
+// checkpoint — snapshot then truncate, crash-safe like checkpoint().
 func (t *TieredStore) Close(ctx context.Context) error {
 	close(t.done)
 	t.compactWg.Wait()
@@ -1600,19 +1349,11 @@ func (t *TieredStore) Close(ctx context.Context) error {
 		if err := t.wal.Sync(); err != nil {
 			t.logger.Warn("wal sync on close failed", "error", err)
 		}
-		// Crash-safe final checkpoint: write the index snapshot, then
-		// truncate the WAL. Mirrors the checkpoint() sequence (steps 4-6):
-		// if we write the snapshot without truncating, the next startup
-		// loads the snapshot AND replays the now-redundant WAL — and the
-		// WAL grows across restarts, compounding the latency we set out
-		// to fix. Skipping the snapshot entirely leaves the next startup
-		// on WAL replay or segment scan. Order matters: snapshot first,
-		// then truncate. A crash between the two leaves the WAL intact;
-		// restart replays it on top of the (possibly stale) snapshot,
-		// which is idempotent.
-		// t.warm is guaranteed non-nil here: the WAL is only created
-		// when warm is configured (see NewTieredStore), so the nil
-		// check is redundant inside this block.
+		// Crash-safe final checkpoint (mirrors checkpoint() steps 4-6): snapshot first, then
+		// truncate — snapshot-without-truncate replays a redundant, ever-growing WAL on restart;
+		// skipping the snapshot leaves startup on replay or scan. A crash between the two leaves
+		// the WAL intact; replay on the stale snapshot is idempotent. t.warm is non-nil here (the
+		// WAL only exists when warm is configured).
 		if t.walEntryCount.Load() > 0 {
 			if err := t.warm.WriteSnapshot(); err != nil {
 				t.logger.Warn("final snapshot write on close failed", "error", err)

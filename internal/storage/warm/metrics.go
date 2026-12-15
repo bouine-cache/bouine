@@ -6,66 +6,41 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 )
 
-// Metrics holds Prometheus collectors for warm-tier disk pressure.
-// Nil pointers are safe to use — Inc/Gauge.Set are no-ops when the
-// underlying collector is nil. This lets single-node mode (no warm
-// tier) skip registration entirely.
-//
-// Stable.
+// Metrics holds warm-tier Prometheus collectors; nil pointers are safe (Inc/Set are no-ops),
+// so single-node mode (no warm tier) skips registration. Stable.
 type Metrics struct {
-	// DiskBytes is the total on-disk size of all warm segment files,
-	// including live records, tombstones, and superseded entries.
-	// Polluted by the engine's store-metrics goroutine from
-	// Store.DiskBytes().
+	// DiskBytes is the total on-disk size of all warm segment files (live + tombstones +
+	// superseded); polled by the engine from Store.DiskBytes().
 	DiskBytes prometheus.Gauge
-	// MaxBytes is the configured warm-tier byte budget. 0 means
-	// unlimited (no enforcement). Set once at construction.
+	// MaxBytes is the configured byte budget (0 = unlimited); set once at construction.
 	MaxBytes prometheus.Gauge
-	// OverBudget counts warm-tier Put rejections due to ErrOverBudget.
-	// A sustained rate indicates the warm tier is full and eviction
-	// cannot keep up (all remaining entries are protected or the
-	// record is larger than the budget).
+	// OverBudget counts Put rejections from ErrOverBudget — sustained rate: the tier is full and
+	// eviction cannot keep up (everything protected, or the record exceeds the budget).
 	OverBudget prometheus.Counter
-	// OverBudgetBytes is the current number of bytes by which the warm
-	// tier exceeds its configured budget. 0 when at or under budget.
-	// Complements OverBudget (which counts events, not severity).
+	// OverBudgetBytes is the current byte overshoot (0 at/under budget) — severity to
+	// OverBudget's event count.
 	OverBudgetBytes prometheus.Gauge
-	// Evictions counts warm-tier SIEVE evictions. Paired with
-	// OverBudget, it shows whether the eviction policy is keeping up
-	// with writes.
+	// Evictions counts SIEVE evictions; paired with OverBudget shows whether eviction keeps up.
 	Evictions prometheus.Counter
-	// CompactionTriggered counts warm-tier Compact() calls. The
-	// production compactLoop only calls Compact when NeedsCompaction
-	// returns true, but the counter itself is not gated on that
-	// check — direct callers (tests, admin) increment it regardless.
+	// CompactionTriggered counts Compact() calls (not gated on NeedsCompaction — direct callers
+	// like tests/admin increment it regardless).
 	CompactionTriggered prometheus.Counter
-	// CompactionDuration measures the wall time of a single compaction
-	// cycle (Compact or CompactSegment). High values indicate the
-	// compaction is blocking request handlers for too long.
+	// CompactionDuration measures one compaction cycle; high values block request handlers.
 	CompactionDuration prometheus.Histogram
-	// CompactionBytesReclaimed counts dead bytes reclaimed by
-	// compaction (tombstones + superseded entries removed). Measures
-	// compaction efficiency when compared against CompactionTriggered.
+	// CompactionBytesReclaimed counts dead bytes reclaimed; efficiency vs CompactionTriggered.
 	CompactionBytesReclaimed prometheus.Counter
-	// PromotionSkipped counts hot→warm promotions that were skipped,
-	// by reason (low_frequency, warm_disabled, budget_full). Used to
-	// validate selective promotion effectiveness.
+	// PromotionSkipped counts skipped hot→warm promotions by reason (low_frequency,
+	// warm_disabled, budget_full).
 	PromotionSkipped *prometheus.CounterVec
-	// MmapResidentPageDelta counts the cumulative increase in resident
-	// pages from warm-tier mmap'd segments between polls. This is NOT a
-	// page fault count — it measures net new residency, which is only
-	// non-zero when the working set is growing. Use MmapResidentBytes to
-	// track current residency. Linux-only; always 0 on other platforms.
+	// MmapResidentPageDelta counts the cumulative resident-page increase between polls — NOT
+	// page faults (net new residency only). Linux-only; 0 elsewhere.
 	MmapResidentPageDelta prometheus.Counter
-	// MmapResidentBytes is the estimated resident memory from warm-tier
-	// mmap'd segment pages. Helps diagnose RSS overruns in hot+warm
-	// configurations where mmap pages are not controlled by Go's GOMEMLIMIT.
-	// Linux-only; always 0 on other platforms.
+	// MmapResidentBytes is the estimated resident memory from mmap'd pages — diagnoses RSS
+	// overruns mmap causes outside GOMEMLIMIT. Linux-only; 0 elsewhere.
 	MmapResidentBytes prometheus.Gauge
 }
 
-// RegisterMetrics creates and registers the warm-tier metrics on the
-// given registry. Pass nil to disable metrics (no warm tier).
+// RegisterMetrics creates and registers warm-tier metrics; nil registry = no metrics.
 func RegisterMetrics(reg prometheus.Registerer) *Metrics {
 	if reg == nil {
 		return &Metrics{}
@@ -141,8 +116,7 @@ func RegisterMetrics(reg prometheus.Registerer) *Metrics {
 	return m
 }
 
-// IncOverBudget increments the over-budget rejection counter. Safe to
-// call on a nil Metrics.
+// IncOverBudget increments the over-budget rejection counter; nil-safe.
 func (m *Metrics) IncOverBudget() {
 	if m == nil || m.OverBudget == nil {
 		return
@@ -150,8 +124,7 @@ func (m *Metrics) IncOverBudget() {
 	m.OverBudget.Inc()
 }
 
-// SetOverBudgetBytes sets the current bytes-over-budget gauge. Pass 0
-// when the warm tier is at or under budget. Safe to call on a nil Metrics.
+// SetOverBudgetBytes sets the bytes-over-budget gauge (0 at/under budget); nil-safe.
 func (m *Metrics) SetOverBudgetBytes(bytes int64) {
 	if m == nil || m.OverBudgetBytes == nil {
 		return
@@ -162,8 +135,7 @@ func (m *Metrics) SetOverBudgetBytes(bytes int64) {
 	m.OverBudgetBytes.Set(float64(bytes))
 }
 
-// IncEvictions increments the warm-tier eviction counter. Safe to call
-// on a nil Metrics.
+// IncEvictions increments the eviction counter; nil-safe.
 func (m *Metrics) IncEvictions() {
 	if m == nil || m.Evictions == nil {
 		return
@@ -171,8 +143,7 @@ func (m *Metrics) IncEvictions() {
 	m.Evictions.Inc()
 }
 
-// IncCompactionTriggered increments the compaction-triggered counter.
-// Safe to call on a nil Metrics.
+// IncCompactionTriggered increments the compaction counter; nil-safe.
 func (m *Metrics) IncCompactionTriggered() {
 	if m == nil || m.CompactionTriggered == nil {
 		return
@@ -180,8 +151,7 @@ func (m *Metrics) IncCompactionTriggered() {
 	m.CompactionTriggered.Inc()
 }
 
-// ObserveCompactionDuration records the wall time of a compaction cycle.
-// Safe to call on a nil Metrics.
+// ObserveCompactionDuration records one compaction cycle's wall time; nil-safe.
 func (m *Metrics) ObserveCompactionDuration(d time.Duration) {
 	if m == nil || m.CompactionDuration == nil {
 		return
@@ -189,8 +159,7 @@ func (m *Metrics) ObserveCompactionDuration(d time.Duration) {
 	m.CompactionDuration.Observe(d.Seconds())
 }
 
-// AddCompactionBytesReclaimed adds n bytes reclaimed by a compaction
-// cycle. Safe to call on a nil Metrics.
+// AddCompactionBytesReclaimed adds n bytes reclaimed by a compaction; nil-safe.
 func (m *Metrics) AddCompactionBytesReclaimed(n int64) {
 	if m == nil || m.CompactionBytesReclaimed == nil {
 		return
@@ -198,9 +167,7 @@ func (m *Metrics) AddCompactionBytesReclaimed(n int64) {
 	m.CompactionBytesReclaimed.Add(float64(n))
 }
 
-// IncPromotionSkipped increments the promotion-skipped counter for the
-// given reason (low_frequency, warm_disabled, budget_full). Safe to
-// call on a nil Metrics.
+// IncPromotionSkipped increments the promotion-skipped counter for a reason; nil-safe.
 func (m *Metrics) IncPromotionSkipped(reason string) {
 	if m == nil || m.PromotionSkipped == nil {
 		return
@@ -208,8 +175,7 @@ func (m *Metrics) IncPromotionSkipped(reason string) {
 	m.PromotionSkipped.WithLabelValues(reason).Inc()
 }
 
-// AddPromotionSkipped adds n to the promotion-skipped counter for the
-// given reason. Safe to call on a nil Metrics.
+// AddPromotionSkipped adds n to the promotion-skipped counter for a reason; nil-safe.
 func (m *Metrics) AddPromotionSkipped(reason string, n int) {
 	if m == nil || m.PromotionSkipped == nil || n <= 0 {
 		return
@@ -217,8 +183,7 @@ func (m *Metrics) AddPromotionSkipped(reason string, n int) {
 	m.PromotionSkipped.WithLabelValues(reason).Add(float64(n))
 }
 
-// IncMmapResidentPageDelta adds n to the resident page delta counter.
-// Safe to call on a nil Metrics.
+// IncMmapResidentPageDelta adds n to the resident page delta counter; nil-safe.
 func (m *Metrics) IncMmapResidentPageDelta(n int64) {
 	if m == nil || m.MmapResidentPageDelta == nil {
 		return
@@ -226,8 +191,7 @@ func (m *Metrics) IncMmapResidentPageDelta(n int64) {
 	m.MmapResidentPageDelta.Add(float64(n))
 }
 
-// SetMmapResidentBytes sets the estimated resident bytes from mmap'd
-// warm-tier segment pages. Safe to call on a nil Metrics.
+// SetMmapResidentBytes sets the estimated mmap resident bytes gauge; nil-safe.
 func (m *Metrics) SetMmapResidentBytes(bytes int64) {
 	if m == nil || m.MmapResidentBytes == nil {
 		return
@@ -235,8 +199,7 @@ func (m *Metrics) SetMmapResidentBytes(bytes int64) {
 	m.MmapResidentBytes.Set(float64(bytes))
 }
 
-// SetDiskBytes sets the current total on-disk segment size gauge. Safe
-// to call on a nil Metrics.
+// SetDiskBytes sets the total on-disk segment size gauge; nil-safe.
 func (m *Metrics) SetDiskBytes(bytes int64) {
 	if m == nil || m.DiskBytes == nil {
 		return
@@ -244,8 +207,7 @@ func (m *Metrics) SetDiskBytes(bytes int64) {
 	m.DiskBytes.Set(float64(bytes))
 }
 
-// SetMaxBytes sets the configured warm-tier byte budget gauge. Safe to
-// call on a nil Metrics.
+// SetMaxBytes sets the configured byte budget gauge; nil-safe.
 func (m *Metrics) SetMaxBytes(bytes int64) {
 	if m == nil || m.MaxBytes == nil {
 		return

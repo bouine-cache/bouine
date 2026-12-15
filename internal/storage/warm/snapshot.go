@@ -34,8 +34,7 @@ type snapEntry struct {
 	size   int64
 }
 
-// SnapshotPath returns the path to the index snapshot file, or "" if
-// no warm directory is configured.
+// SnapshotPath returns the index snapshot path, or "" with no warm directory.
 func (s *Store) SnapshotPath() string {
 	if s.dir == "" {
 		return ""
@@ -43,11 +42,9 @@ func (s *Store) SnapshotPath() string {
 	return filepath.Join(s.dir, snapFile)
 }
 
-// WriteSnapshot writes the current index state to index.snap atomically.
-// It takes a consistent copy of the index under idxMu.RLock (blocking
-// writers for ~50ms at 10M entries), releases the lock, then writes the
-// snapshot lock-free. The snapshot includes a segment table for O(S)
-// validation on load.
+// WriteSnapshot writes the index to index.snap atomically: consistent copy under idxMu.RLock
+// (blocks writers ~50ms at 10M entries), then a lock-free write. Includes a segment table for
+// O(S) validation on load.
 func (s *Store) WriteSnapshot() error {
 	s.idxMu.RLock()
 	idxSnap := make(map[api.Key]warmLoc, len(s.index))
@@ -59,17 +56,12 @@ func (s *Store) WriteSnapshot() error {
 	return s.WriteSnapshotFromCopy(idxSnap)
 }
 
-// WriteSnapshotFromCopy writes a snapshot from a pre-copied index map.
-// Used by checkpoint() which takes the copy as part of its crash-safe
-// sequence. The caller must ensure idxSnap is not mutated during this
-// call. The segByID map is copied internally under s.mu.RLock, so the
-// caller does not need to synchronize access to it.
+// WriteSnapshotFromCopy writes a snapshot from a pre-copied index (checkpoint()'s crash-safe
+// sequence); idxSnap must not be mutated during the call. segByID is copied internally under
+// s.mu.RLock.
 func (s *Store) WriteSnapshotFromCopy(idxSnap map[api.Key]warmLoc) error {
-	// Copy segByID under s.mu.RLock. The segByID map is modified by
-	// rebuildSegByID during compaction (under s.mu.Lock). Reading the
-	// map reference without the lock and then iterating it after release
-	// causes a concurrent map read and map write fatal crash.
-	// segByID has O(segments) entries (~hundreds), so the copy is cheap.
+	// Copy segByID under s.mu.RLock — rebuildSegByID mutates it during compaction; unlocked
+	// iteration would be a fatal concurrent map read/write. O(segments), cheap.
 	s.mu.RLock()
 	segByID := make(map[int]*Segment, len(s.segByID))
 	for id, seg := range s.segByID {
@@ -111,8 +103,7 @@ func (s *Store) WriteSnapshotFromCopy(idxSnap map[api.Key]warmLoc) error {
 	return s.writeSnapshotFile(hdr, bodyData)
 }
 
-// writeSnapshotFile writes the header, body, and footer to a temp file,
-// fsyncs, and atomically renames to the snapshot path.
+// writeSnapshotFile writes header + body + footer to a temp file, fsyncs, atomically renames.
 func (s *Store) writeSnapshotFile(hdr, bodyData []byte) error {
 	tmpPath := filepath.Join(s.dir, snapFile+".tmp")
 	f, err := os.OpenFile(tmpPath, os.O_CREATE|os.O_RDWR|os.O_TRUNC, 0o600) //nolint:gosec // operator-configured path
@@ -160,9 +151,7 @@ func (s *Store) writeSnapshotFile(hdr, bodyData []byte) error {
 	return nil
 }
 
-// encodeSnapshot builds the header, segment table, and entry bytes for
-// a snapshot. Returns the header and the body (segment table + entries)
-// so the caller can compute the footer CRC over the body.
+// encodeSnapshot builds the header + body (segment table + entries); the caller CRCs the body.
 func encodeSnapshot(segIDs []int, segSizes map[int]int64, entries []snapEntry, totalBytes int64) (hdr, body []byte) {
 	hdr = make([]byte, snapHdrLen)
 	binary.LittleEndian.PutUint32(hdr[0:4], snapMagic)
@@ -193,14 +182,9 @@ func encodeSnapshot(segIDs []int, segSizes map[int]int64, entries []snapEntry, t
 	return hdr, body
 }
 
-// validateSegmentTable checks that every segment ID in the snapshot
-// exists on disk and that the on-disk size is at least as large as the
-// snapshot size. Segments may have grown since the snapshot was taken
-// (writes between checkpoint and restart append to segments and are
-// captured by WAL replay), so actualSize > segSize is normal and safe.
-// A segment smaller than the snapshot indicates data loss (compaction
-// or truncation) and means the snapshot's offsets are stale — reject
-// and fall back to WAL replay + segment scan.
+// validateSegmentTable checks every snapshot segment exists on disk with at least the snapshot
+// size (growth since the snapshot is normal — WAL replay covers it). A smaller segment means
+// data loss (compaction/truncation): stale offsets — reject, fall back to WAL replay + scan.
 func (s *Store) validateSegmentTable(segTbl []byte, segCount uint32) error {
 	for i := range segCount {
 		se := segTbl[i*snapSegEntryLen : (i+1)*snapSegEntryLen]
@@ -223,10 +207,8 @@ func (s *Store) validateSegmentTable(segTbl []byte, segCount uint32) error {
 	return nil
 }
 
-// LoadSnapshot reads the index snapshot and populates the in-memory
-// index and stats counters. Returns ErrSnapshotInvalid if the snapshot
-// is corrupt or references missing segments; the caller should fall
-// back to WAL replay + RecomputeStats.
+// LoadSnapshot reads the snapshot into the index and stats counters; ErrSnapshotInvalid
+// (corrupt or stale) tells the caller to fall back to WAL replay + RecomputeStats.
 //
 //nolint:funlen // 52 statements: snapshot loading is sequential
 func (s *Store) LoadSnapshot(path string) error {
@@ -313,6 +295,5 @@ func (s *Store) LoadSnapshot(path string) error {
 	return nil
 }
 
-// ErrSnapshotInvalid indicates the snapshot file is corrupt or stale.
-// Callers should fall back to WAL replay + RecomputeStats.
+// ErrSnapshotInvalid marks a corrupt or stale snapshot — fall back to WAL replay + recompute.
 var ErrSnapshotInvalid = errors.New("warm: snapshot invalid")

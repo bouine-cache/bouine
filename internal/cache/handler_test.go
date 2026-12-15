@@ -3272,7 +3272,7 @@ func TestRefreshFrom304_HeadersUpdatedForLazySerialization(t *testing.T) {
 	require.False(t, bytes.Contains(expected, []byte("X-Sensitive: secret")))
 }
 
-// TestRefreshFrom304_SWROverrideReapplied pins the ADR-0072 guarantee on
+// TestRefreshFrom304_SWROverrideReapplied pins the ADR-0083 guarantee on
 // the revalidation path: a 304 whose merged Cache-Control carries the
 // origin's (much wider) swr directive cannot revert the operator's
 // bounded stale window — the route override is re-applied after the
@@ -3921,7 +3921,7 @@ func TestBuildObject_SWRDefault(t *testing.T) {
 	assert.Equal(t, 30*time.Second, obj.StaleWhileRevalidate)
 }
 
-// TestBuildObject_SWROverride pins the ADR-0072 precedence: a route
+// TestBuildObject_SWROverride pins the ADR-0083 precedence: a route
 // swr_override bounds the stored SWR window regardless of the origin's
 // directive, and wins over the defaultSWR floor; error statuses keep
 // the origin's directives (same content/error split as the TTL

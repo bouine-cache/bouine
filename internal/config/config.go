@@ -692,7 +692,7 @@ type RouteCache struct {
 	StaleWhileRevalidate time.Duration `yaml:"stale_while_revalidate,omitempty" json:"stale_while_revalidate,omitempty"`
 	// SWROverride, when > 0, forces the stale-while-revalidate window stamped
 	// onto stored objects regardless of what the upstream sends — the SWR
-	// sibling of TTLOverride (ADR-0011, and its own ADR-0072). stale_while_revalidate
+	// sibling of TTLOverride (ADR-0011, and its own ADR-0083). stale_while_revalidate
 	// is only a default (an origin directive always wins over it); SWROverride
 	// exists to bound bouine's own stale window without touching the origin.
 	// Like TTLOverride it governs content responses only (status < 400; errors

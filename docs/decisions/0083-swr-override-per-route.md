@@ -1,4 +1,4 @@
-# ADR-0072: Per-route stale-while-revalidate override
+# ADR-0083: Per-route stale-while-revalidate override
 
 - **Status**: Accepted
 - **Date**: 2026-10-30

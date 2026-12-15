@@ -504,7 +504,7 @@ type HandlerConfig struct {
 	// private, no-cache, must-revalidate) are always honoured — only the numeric lifetime changes.
 	OverrideTTL time.Duration
 	// SWROverride, when > 0, forces the SWR window stamped onto stored objects — the SWR sibling
-	// of OverrideTTL (ADR-0072). Wins over both the origin directive and DefaultSWR; content
+	// of OverrideTTL (ADR-0083). Wins over both the origin directive and DefaultSWR; content
 	// responses only (status < 400), not jittered (fillPolicy.swrOverrideFor).
 	SWROverride time.Duration
 	// DefaultTTL is the operator TTL when the origin sends no explicit freshness; zero = heuristic
@@ -2681,7 +2681,7 @@ func (h *Handler) refreshFrom304(stale *api.Object, res fetchResult, ri RequestI
 		refreshed.TTL = ttl
 	}
 	// Re-apply the route's SWR override so a merged swr directive cannot revert the bounded stale
-	// window (ADR-0072) — the same guarantee the TTL re-application gives OverrideTTL; a 304
+	// window (ADR-0083) — the same guarantee the TTL re-application gives OverrideTTL; a 304
 	// never widens past the operator's configured window. No-op without an override.
 	if swr := h.fp.swrOverrideFor(refreshed.StatusCode); swr > 0 {
 		refreshed.StaleWhileRevalidate = swr
@@ -3951,7 +3951,7 @@ func (h *Handler) buildObject(key api.Key, ri RequestInfo, res fetchResult, resM
 		clStr := strconv.AppendInt(clBuf[:0], obj.BodySize, 10)
 		obj.Header.Set(header.ContentLength, string(clStr))
 	}
-	// Precedence (ADR-0072): the route override bounds the window regardless of the origin;
+	// Precedence (ADR-0083): the route override bounds the window regardless of the origin;
 	// without it the origin's swr wins and defaultSWR is only a floor. Content responses only —
 	// errors keep the origin directives and the negative ladder (ADR-0059).
 	if swr := h.fp.swrOverrideFor(obj.StatusCode); swr > 0 {
@@ -4023,7 +4023,7 @@ type fillPolicy struct {
 	defaultTTL  time.Duration // operator fallback when origin sends no freshness
 	overrideTTL time.Duration // content statuses: wins over origin freshness (ADR-0059)
 	defaultSWR  time.Duration // operator SWR floor, only when the origin sends no swr
-	swrOverride time.Duration // wins over the origin's swr (content statuses); no jitter (ADR-0072)
+	swrOverride time.Duration // wins over the origin's swr (content statuses); no jitter (ADR-0083)
 	defaultSIE  time.Duration // operator-level stale-if-error floor
 	jitterPct   int
 }
@@ -4052,7 +4052,7 @@ func (fp *fillPolicy) overrideTTLFor(status int) time.Duration {
 
 // swrOverrideFor returns the route's SWR override for a content status, or 0. Wins over the
 // upstream's swr AND defaultSWR for content responses; errors keep the origin directives
-// (ADR-0059's split). Deliberately NOT jittered: the window is an operator bound (ADR-0072),
+// (ADR-0059's split). Deliberately NOT jittered: the window is an operator bound (ADR-0083),
 // and jitter would serve past it.
 func (fp *fillPolicy) swrOverrideFor(status int) time.Duration {
 	if fp.swrOverride <= 0 || status >= 400 {

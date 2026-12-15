@@ -816,6 +816,11 @@ type urlCounters struct {
 // sync.Map. When the cap is reached new URLs are silently dropped.
 // Zero allocations on the hot path for known URLs (Load fast-path).
 type URLRing struct {
+	// now supplies the timestamp stamped into lastSeen. Injectable so
+	// tests get deterministic recency ordering; nil means time.Now.
+	// Read once per recorded (sampled, in-cap) request — never on the
+	// sampling fast path.
+	now     func() time.Time
 	entries sync.Map // urlKey → *urlCounters
 	size    atomic.Int64
 	// sampleRate controls 1-in-N sampling. 0 = record every call.
@@ -824,11 +829,6 @@ type URLRing struct {
 	// data plane; the RecordURL read is one atomic load, allocation-free.
 	sampleRate    atomic.Int64
 	sampleCounter atomic.Int64
-	// now supplies the timestamp stamped into lastSeen. Injectable so
-	// tests get deterministic recency ordering; nil means time.Now.
-	// Read once per recorded (sampled, in-cap) request — never on the
-	// sampling fast path.
-	now func() time.Time
 }
 
 // urlKey returns a stable cache key from a URL path: the first

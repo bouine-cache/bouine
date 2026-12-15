@@ -35,14 +35,14 @@ type slogAdapter struct {
 	// inside memberlist.Create (before the caller can call SetMetrics).
 	metrics   atomic.Pointer[Metrics]
 	component string
+	buf       bytes.Buffer
+	mu        sync.Mutex
 	// closing is set by Cluster.Leave before memberlist.Shutdown closes
 	// the UDP socket. Once true, "use of closed network connection"
 	// errors from memberlist's in-flight goroutines are downgraded to
 	// DEBUG — they are an expected race inside memberlist.Shutdown, not
 	// actionable diagnostics.
 	closing atomic.Bool
-	buf     bytes.Buffer
-	mu      sync.Mutex
 }
 
 // newSlogAdapter returns an io.Writer that forwards memberlist log lines

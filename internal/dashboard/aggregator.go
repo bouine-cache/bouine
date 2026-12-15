@@ -135,9 +135,9 @@ func (a *Aggregator) recordPeerHealth(results []PeerResult) {
 }
 
 type fetchResult struct {
-	peer    api.PeerInfo
 	err     error
 	summary observability.MetricsSummary
+	peer    api.PeerInfo
 }
 
 // resolveResult returns the summary to use and whether the peer is stale.

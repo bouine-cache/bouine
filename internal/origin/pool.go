@@ -38,7 +38,6 @@ type Pool struct {
 	// stays minimal (fieldalignment).
 	clientConfig clientConfig
 	next         atomic.Uint64
-	mu           sync.RWMutex
 
 	// ejectFor bounds how long a passively ejected target stays out.
 	// Zero (default) keeps the historical behavior: the target is out
@@ -51,10 +50,6 @@ type Pool struct {
 	// pool after this delay for idempotent methods; the first response
 	// wins (config connect.hedge_timeout). Zero disables hedging.
 	hedgeTimeout time.Duration
-	// preserveHost keeps the request's own Host header on origin-bound
-	// fetches instead of the pool target (config connect.preserve_host).
-	// Read by doSingleFetch and FastHandler via the UseHostHeader flag.
-	preserveHost bool
 	// consecutive5xx is the pool's passive-ejection threshold, kept on
 	// the Pool so the cache-path fetch client (FastClient) can record
 	// passive health exactly like the proxy FastHandler path does
@@ -63,6 +58,7 @@ type Pool struct {
 	// Atomic (hot-config knob pool:<name>.health.passive.consecutive_5xx):
 	// read per fetch on the data plane, so it swaps without locks.
 	consecutive5xx atomic.Int64
+	mu             sync.RWMutex
 	// anyHealthy caches "at least one target is currently healthy" so
 	// HasHealthyTarget is a single atomic load instead of an RLock +
 	// per-target scan (the TTL reaper's MayReap gate calls it per held
@@ -70,6 +66,10 @@ type Pool struct {
 	// Maintained by setTargetHealthy on every transition; recomputed
 	// from scratch on target add (NewPool builds all-healthy).
 	anyHealthy atomic.Bool
+	// preserveHost keeps the request's own Host header on origin-bound
+	// fetches instead of the pool target (config connect.preserve_host).
+	// Read by doSingleFetch and FastHandler via the UseHostHeader flag.
+	preserveHost bool
 }
 
 // Target is a single upstream endpoint.

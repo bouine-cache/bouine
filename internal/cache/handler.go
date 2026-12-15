@@ -3240,12 +3240,10 @@ func (h *Handler) fetchAndStoreStayinAlive(ctx *fasthttp.RequestCtx, lookupKey, 
 			// Stale protects this client, but the shed must not be a lost
 			// refill: schedule the bounded background re-warm.
 			h.triggerShedRefill(ri, lookupKey)
-		} else {
-			if h.stayinLog.shouldLog() {
-				h.logger.Info("stayin-alive: upstream unreachable, serving stale indefinitely",
-					"upstream_pool", h.logUpstreamPool(), "route", h.routeName,
-					"error", res.Err, "key", lookupKey)
-			}
+		} else if h.stayinLog.shouldLog() {
+			h.logger.Info("stayin-alive: upstream unreachable, serving stale indefinitely",
+				"upstream_pool", h.logUpstreamPool(), "route", h.routeName,
+				"error", res.Err, "key", lookupKey)
 		}
 		h.serveObject(ctx, stale, now, cacheStale, src)
 		return

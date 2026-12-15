@@ -2186,29 +2186,14 @@ func (s *Store) Compact() error {
 
 	// Build the eviction list and compute live bytes. This is O(N) but
 	// runs under s.mu.Lock so the index cannot change concurrently.
-	freshEvictList := newEvictList(Config{WarmEvictionAlgorithm: s.evictionAlgorithm})
-	for _, key := range orderedKeys {
-		e, _ := freshEvictList.Access(key, func(api.Key) *evictor.Entry[api.Key] { return nil })
-		loc := newIndex[key]
-		loc.entry = e
-		newIndex[key] = loc
-	}
-	var liveBytes int64
-	for _, loc := range newIndex {
-		liveBytes += loc.size
-	}
+	freshEvictList, liveBytes := s.rebuildEvictList(newIndex, orderedKeys)
 
 	// Munmap all old segments before swapping files. The old mappings
 	// point at file offsets that will be replaced by swapSegmentFiles.
 	// POSIX guarantees mappings are valid after fd close, but the files
 	// themselves are about to be deleted — munmap first for cleanliness.
 	// Compute old disk bytes before munmap for the reclaimed-bytes metric.
-	var oldDiskBytes int64
-	for _, seg := range s.segs {
-		seg.mu.Lock()
-		oldDiskBytes += seg.size
-		seg.mu.Unlock()
-	}
+	oldDiskBytes := segsDiskBytes(s.segs)
 	munmapAll(s.segs)
 
 	s.fdCache.clear()
@@ -2254,17 +2239,39 @@ func (s *Store) Compact() error {
 	s.compactKeysBuf = orderedKeys
 
 	// Record compaction duration and reclaimed bytes.
-	var newDiskBytes int64
-	for _, seg := range s.segs {
-		seg.mu.Lock()
-		newDiskBytes += seg.size
-		seg.mu.Unlock()
-	}
+	newDiskBytes := segsDiskBytes(s.segs)
 	if reclaimed := oldDiskBytes - newDiskBytes; reclaimed > 0 {
 		s.metrics.AddCompactionBytesReclaimed(reclaimed)
 	}
 	s.metrics.ObserveCompactionDuration(time.Since(compactStart))
 	return nil
+}
+
+// rebuildEvictList rebuilds the eviction list over newIndex in append order (wiring entries into the locations) and returns it with the total live bytes.
+func (s *Store) rebuildEvictList(newIndex map[api.Key]warmLoc, orderedKeys []api.Key) (evictor.List[api.Key], int64) {
+	freshEvictList := newEvictList(Config{WarmEvictionAlgorithm: s.evictionAlgorithm})
+	for _, key := range orderedKeys {
+		e, _ := freshEvictList.Access(key, func(api.Key) *evictor.Entry[api.Key] { return nil })
+		loc := newIndex[key]
+		loc.entry = e
+		newIndex[key] = loc
+	}
+	var liveBytes int64
+	for _, loc := range newIndex {
+		liveBytes += loc.size
+	}
+	return freshEvictList, liveBytes
+}
+
+// segsDiskBytes sums the on-disk sizes of the segments, briefly locking each for a consistent read.
+func segsDiskBytes(segs []*Segment) int64 {
+	var total int64
+	for _, seg := range segs {
+		seg.mu.Lock()
+		total += seg.size
+		seg.mu.Unlock()
+	}
+	return total
 }
 
 // swapSegmentFiles removes old segment files from dir, moves compacted
@@ -2387,30 +2394,11 @@ func (s *Store) CompactSegment(segID int) error {
 	compactStart := time.Now()
 
 	s.mu.RLock()
-	var target *Segment
-	for _, seg := range s.segs {
-		if seg.ID == segID {
-			target = seg
-			break
-		}
-	}
-	if target == nil {
+	target, idxSnap, err := s.locateCompactTargetRLocked(segID)
+	if err != nil {
 		s.mu.RUnlock()
-		return ErrSegmentNotFound
+		return err
 	}
-	if len(s.segs) > 0 && s.segs[len(s.segs)-1].ID == segID {
-		s.mu.RUnlock()
-		return ErrSegmentNotFound
-	}
-
-	s.idxMu.RLock()
-	idxSnap := make(map[api.Key]warmLoc)
-	for k, v := range s.index {
-		if v.segID == segID {
-			idxSnap[k] = v
-		}
-	}
-	s.idxMu.RUnlock()
 
 	if err := target.ensureOpen(); err != nil {
 		s.mu.RUnlock()
@@ -2457,6 +2445,33 @@ func (s *Store) CompactSegment(segID int) error {
 	}
 	s.metrics.ObserveCompactionDuration(time.Since(compactStart))
 	return nil
+}
+
+// locateCompactTargetRLocked returns the non-active segment with the given segID and a snapshot of its index entries; the caller must hold s.mu.RLock.
+func (s *Store) locateCompactTargetRLocked(segID int) (*Segment, map[api.Key]warmLoc, error) {
+	var target *Segment
+	for _, seg := range s.segs {
+		if seg.ID == segID {
+			target = seg
+			break
+		}
+	}
+	if target == nil {
+		return nil, nil, ErrSegmentNotFound
+	}
+	if len(s.segs) > 0 && s.segs[len(s.segs)-1].ID == segID {
+		return nil, nil, ErrSegmentNotFound
+	}
+
+	s.idxMu.RLock()
+	idxSnap := make(map[api.Key]warmLoc)
+	for k, v := range s.index {
+		if v.segID == segID {
+			idxSnap[k] = v
+		}
+	}
+	s.idxMu.RUnlock()
+	return target, idxSnap, nil
 }
 
 // writeCompactTemp writes live records to a temp segment file and

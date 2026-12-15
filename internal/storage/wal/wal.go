@@ -118,14 +118,14 @@ type Log struct {
 	syncCh  chan []byte        // buffered 4096; carries encoded entries
 	flushCh chan chan struct{} // per-caller done channels for Sync()
 	stopCh  chan struct{}
+	// metrics holds Prometheus collectors for WAL write operations.
+	// Nil when metrics are not registered (tests, sync-only mode).
+	metrics *Metrics
+	path    string
 	// writeBuf coalesces one drain batch into a single Write. Owned by
 	// the sync loop, grown under mu to syncChSize*recLenV2 (~168 KiB)
 	// and reused across cycles; zero-length in sync mode.
-	writeBuf []byte
-	// metrics holds Prometheus collectors for WAL write operations.
-	// Nil when metrics are not registered (tests, sync-only mode).
-	metrics      *Metrics
-	path         string
+	writeBuf     []byte
 	syncWg       sync.WaitGroup
 	syncInterval time.Duration
 	dropped      atomic.Int64

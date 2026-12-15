@@ -107,10 +107,9 @@ func (cb *CircuitBreaker) OnReject(fn func()) {
 	cb.onReject = fn
 }
 
-// Allow returns true if a call is permitted. In closed state, always true.
-// In open state, false (unless the open timeout has elapsed, in which case
-// the circuit transitions to half-open and returns true). In half-open
-// state, true only if the probe call budget has not been exhausted.
+// Allow returns true if a call is permitted: closed state always true;
+// open state false unless the open timeout elapsed (then half-open, true);
+// half-open true only while the probe call budget lasts.
 func (cb *CircuitBreaker) Allow() bool {
 	cb.mu.Lock()
 	defer cb.mu.Unlock()

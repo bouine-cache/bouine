@@ -134,10 +134,10 @@ func (s *Sequencer) IsReady() bool {
 	return s.gate.AllReady()
 }
 
-// Drain marks the sequencer as not ready without executing shutdown
-// steps. This makes IsReady() return false so /readyz starts failing,
-// allowing kube-proxy to deregister the pod before SIGTERM arrives.
-// Called by the /drain preStop HTTP hook.
+// Drain marks the sequencer as not ready without executing shutdown steps,
+// so IsReady() returns false and /readyz starts failing — kube-proxy
+// deregisters the pod before SIGTERM arrives. Called by the /drain preStop
+// HTTP hook.
 func (s *Sequencer) Drain() {
 	s.ready.Store(false)
 }
@@ -147,10 +147,10 @@ func (s *Sequencer) markShuttingDown() {
 	s.ready.Store(false)
 }
 
-// Execute runs all steps in order, carving each step's budget from
-// the provided parent context. Errors are logged but don't stop
-// subsequent steps. Pass the daemon's root context so step budgets
-// are bounded by both the step limit and the overall shutdown deadline.
+// Execute runs all steps in order, carving each step's budget from the
+// parent context; errors are logged but don't stop subsequent steps. Pass
+// the daemon's root context so step budgets are bounded by both the step
+// limit and the overall shutdown deadline.
 func (s *Sequencer) Execute(ctx context.Context) {
 	s.markShuttingDown()
 	s.logger.Info("shutdown: starting", "steps", len(s.steps))

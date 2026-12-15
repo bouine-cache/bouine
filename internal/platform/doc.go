@@ -9,9 +9,8 @@ import "errors"
 // implementations live in platform_linux.go and platform_other.go.
 
 // ErrPwritevUnsupported is returned by Pwritev on platforms without a
-// kernel scatter-gather write syscall (macOS, BSD, Windows). Callers
-// detect this sentinel and fall back to sequential WriteAt calls.
-// Returning a typed error instead of (0, nil) makes the contract
-// explicit: a zero-length write with no error would otherwise read as
-// "0 bytes written successfully," masking the fallback.
+// kernel scatter-gather write syscall (macOS, BSD, Windows); callers detect
+// the sentinel and fall back to sequential WriteAt calls. A typed error
+// (not (0, nil)) makes the contract explicit: a zero-length success would
+// mask the fallback.
 var ErrPwritevUnsupported = errors.New("pwritev not supported on this platform")

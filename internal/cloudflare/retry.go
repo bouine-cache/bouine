@@ -17,11 +17,10 @@ const (
 	defaultRetryDelay = 250 * time.Millisecond
 	maxRetries        = 2
 	jitterRatio       = 0.25
-	// maxRetryAfter caps the delay parsed from a Retry-After header.
-	// Cloudflare's real Retry-After is typically < 60 s; a malicious or
-	// buggy response with Retry-After: 999999999 would otherwise park
-	// the propagator goroutine for ~31 years. The cap prevents this DoS
-	// while still honouring legitimate rate-limit backoff.
+	// maxRetryAfter caps the delay parsed from a Retry-After header: CF's
+	// real value is typically < 60 s, but a malicious Retry-After: 999999999
+	// would otherwise park the propagator goroutine for ~31 years — the cap
+	// prevents this DoS while honouring legitimate rate-limit backoff.
 	maxRetryAfter = 60 * time.Second
 	// float53 is 2^53: masking a uint64 to 53 bits and dividing yields a
 	// uniform float in [0, 1) without mnd (magic-number) noise.

@@ -27,18 +27,14 @@ var (
 // (Age/Date headers, TTL evaluation, deadline refresh thresholds).
 //
 // It is time.Now(), deliberately: the runtime services clock_gettime
-// through the vDSO (~25-40ns, no syscall trap). The previous
-// implementation called unix.ClockGettime(CLOCK_REALTIME_COARSE)
-// directly, which is NOT vDSO-serviced — every call trapped, and the
-// injected hot-path clock paid 3 real syscalls per fast-path hit
-// (deadline check, Date/Age serve, duration) and 5 per miss. Measured
-// on Linux under load: clock_gettime was 15% of total CPU at 396k
-// hits/s (go tool pprof, unix.ClockGettime cum), and 188ns/call vs
-// 31.6ns for vDSO time.Now in a tight loop.
-//
-// Monotonic readings (present in time.Now, absent in the old
-// time.Unix construction) additionally make deadline.Sub and
-// duration.Sub immune to wall-clock steps.
+// through the vDSO (~25-40ns, no syscall trap). The previous implementation
+// called unix.ClockGettime(CLOCK_REALTIME_COARSE) directly, which is NOT
+// vDSO-serviced — every call trapped, and the injected hot-path clock paid
+// 3 real syscalls per fast-path hit and 5 per miss. Measured on Linux under
+// load: clock_gettime was 15% of total CPU at 396k hits/s, and 188ns/call
+// vs 31.6ns for vDSO time.Now. Monotonic readings (present in time.Now,
+// absent in the old time.Unix construction) additionally make deadline.Sub
+// immune to wall-clock steps.
 func CoarseNow() time.Time { return time.Now() }
 
 // SetTCPFastOpen enables TCP Fast Open on a listener socket, allowing
@@ -48,12 +44,11 @@ func SetTCPFastOpen(fd int, backlog int) error {
 }
 
 // SetTCPFastOpenConnect enables the client side of TCP Fast Open on an
-// outbound socket (TCP_FASTOPEN_CONNECT, Linux 4.11+): with a
-// kernel-cached TFO cookie, the first write after connect() rides in
-// the SYN packet, saving one RTT per fresh origin/peer connection.
-// The option is advisory — a kernel, origin, or peer without TFO falls
-// back to the regular handshake, so callers treat per-socket failures
-// as best-effort.
+// outbound socket (TCP_FASTOPEN_CONNECT, Linux 4.11+): with a kernel-cached
+// TFO cookie, the first write after connect() rides in the SYN packet, one
+// RTT saved per fresh origin/peer connection. Advisory — a kernel, origin,
+// or peer without TFO falls back to the regular handshake, so callers treat
+// per-socket failures as best-effort.
 func SetTCPFastOpenConnect(fd int) error {
 	return unix.SetsockoptInt(fd, unix.IPPROTO_TCP, unix.TCP_FASTOPEN_CONNECT, 1)
 }
@@ -89,16 +84,14 @@ func SetTCPQuickAck(fd int) error {
 	return unix.SetsockoptInt(fd, unix.IPPROTO_TCP, unix.TCP_QUICKACK, 1)
 }
 
-// SetTCPQuickAckConn sets TCP_QUICKACK on a *net.TCPConn by extracting
-// the raw file descriptor via SyscallConn. This is the per-connection
-// equivalent of SetTCPQuickAck, called after accept on each new
-// connection. On non-Linux platforms the no-op stub in platform_other.go
-// makes this a zero-cost call.
+// SetTCPQuickAckConn sets TCP_QUICKACK on a *net.TCPConn by extracting the
+// raw file descriptor via SyscallConn (the per-connection equivalent of
+// SetTCPQuickAck, called after accept; no-op stub on non-Linux).
 //
-// It deliberately does NOT also set TCP_NODELAY: net.newTCPConn
-// (tcpsock.go) already applies setNoDelay(fd, true) to every TCPConn —
-// accepted ones included — so an explicit call here was a duplicate
-// setsockopt syscall per accepted connection.
+// It deliberately does NOT also set TCP_NODELAY: net.newTCPConn (tcpsock.go)
+// already applies setNoDelay(fd, true) to every TCPConn — accepted ones
+// included — so an explicit call here was a duplicate setsockopt syscall per
+// accepted connection.
 func SetTCPQuickAckConn(conn net.Conn) {
 	if tcp, ok := conn.(*net.TCPConn); ok {
 		if rc, err := tcp.SyscallConn(); err == nil {
@@ -229,14 +222,11 @@ func readCgroupInt(path string) (int64, error) {
 }
 
 // RaiseFileLimit raises the RLIMIT_NOFILE soft limit to at least want,
-// capped by the current hard limit. This is called once at startup
-// before any listeners or storage are opened. Containers often inherit
-// a low default (1024) from the container runtime; without raising it,
-// a cache with hundreds of segment files plus data-plane connections
-// can exhaust file descriptors under load.
-//
-// Returns the new soft limit and nil on success, or the current soft
-// limit and an error if the limit could not be raised.
+// capped by the hard limit; called once at startup before listeners or
+// storage open. Containers often inherit a low default (1024) — without
+// raising it, a cache with hundreds of segment files plus data-plane
+// connections can exhaust file descriptors under load. Returns the new
+// soft limit and nil, or the current soft limit and an error.
 func RaiseFileLimit(want uint64) (uint64, error) {
 	var rlim unix.Rlimit
 	if err := unix.Getrlimit(unix.RLIMIT_NOFILE, &rlim); err != nil {

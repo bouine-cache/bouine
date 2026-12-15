@@ -14,10 +14,9 @@ import (
 	"github.com/bouine-cache/bouine/pkg/header"
 )
 
-// TokenPool manages a pool of Cloudflare API tokens for rate limit
-// spreading. Each token has its own rate limit quota. The pool rotates
-// across tokens in round-robin order. When a token receives a 429, it is
-// marked as rate-limited for a cooldown period and skipped during rotation.
+// TokenPool manages a pool of CF API tokens for rate limit spreading: each
+// token has its own quota; rotation is round-robin; a 429'd token is marked
+// rate-limited for a cooldown and skipped during rotation.
 type TokenPool struct {
 	// onRotate is called when a token is rotated due to rate limiting.
 	// Optional, nil-safe.
@@ -127,10 +126,9 @@ func (p *TokenPool) AvailableCount() int {
 }
 
 // multiTokenPurger implements CachePurger by routing requests through a
-// TokenPool, selecting the next available token for each call. When a call
-// returns a 429, the token is marked as rate-limited and the error is
-// returned so the retry logic in Client.doPurge can retry with a different
-// token.
+// TokenPool, selecting the next available token per call. A 429 marks the
+// token rate-limited and returns the error, so Client.doPurge's retry logic
+// retries with a different token.
 type multiTokenPurger struct {
 	pool   *TokenPool
 	zoneID string

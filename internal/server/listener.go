@@ -20,43 +20,33 @@ import (
 	"github.com/valyala/fasthttp"
 )
 
-// maxServerConcurrency caps the number of concurrent connections the
-// fasthttp.Server will handle simultaneously. fasthttp's default is
-// 256 * 1024 (effectively unlimited), which allows unbounded goroutine
-// creation under load spikes — each connection spawns a goroutine with
-// its own stack and buffers. A high but finite cap prevents goroutine
-// exhaustion while leaving ample headroom for traffic bursts.
+// maxServerConcurrency caps the concurrent connections the fasthttp.Server
+// handles; the default is effectively unlimited, allowing unbounded goroutine
+// creation under load spikes — a high but finite cap leaves burst headroom.
 const maxServerConcurrency = 256 * 1024
 
-// safetyNetWriteTimeout is a generous write deadline that acts as a
-// last-resort guard against slowloris-style clients that read 1 byte/s.
-// It is NOT the primary origin-fetch timeout — that is bounded per-fetch
-// by fetch_timeout and per-transport by response_header_timeout. This
-// safety net only fires for truly stuck connections that would otherwise
-// hold a goroutine and its buffers indefinitely.
-//
-// fetch_timeout (config) must be strictly less than this value.
-// Config validation (config.maxFetchTimeout) enforces this at load
-// time. The two constants are duplicated across packages because the
-// layering rules (L1 and L2 cannot depend on each other) prevent a
-// shared import. If you change one, change the other.
+// safetyNetWriteTimeout is a last-resort write deadline against
+// slowloris-style clients that read 1 byte/s — NOT the primary origin-fetch
+// timeout (that is bounded per-fetch by fetch_timeout and per-transport by
+// response_header_timeout); it only fires for truly stuck connections.
+// fetch_timeout must be strictly less than this (config.maxFetchTimeout
+// enforces it); the constant is duplicated across packages because the
+// L1/L2 layering rules forbid a shared import — change both together.
 const safetyNetWriteTimeout = 5 * time.Minute
 
-// sseWriteTimeout is the per-request write deadline fasthttp applies to
-// requests that announced SSE intent (Accept: text/event-stream) when the
-// data plane runs without the H1 fast path (inner.Serve mode). The default
-// safetyNetWriteTimeout is absolute for the whole response write, which
-// would cut every event stream after 5 minutes. fasthttp offers no idle
-// re-arm seam on this path, so the deadline is simply extended to an hour
-// (a bound, not unbounded — SSE clients reconnect on stream end per the
-// WHATWG contract). The H1 fast path does not need this: its fall-through
-// write re-arms the deadline per Write (h1parser.idleWriteConn).
+// sseWriteTimeout is the write deadline for requests that announced SSE
+// intent (Accept: text/event-stream) when the data plane runs without the
+// H1 fast path (inner.Serve mode): the absolute safetyNetWriteTimeout would
+// cut every stream after 5 minutes, and fasthttp offers no idle re-arm seam
+// here, so the deadline is extended to an hour (a bound — SSE clients
+// reconnect on stream end per the WHATWG contract). The H1 fast path does
+// not need this: its fall-through write re-arms per Write
+// (h1parser.idleWriteConn).
 const sseWriteTimeout = time.Hour
 
-// sseHeaderReceived is the fasthttp.Server HeaderReceived hook: requests
-// that announced SSE intent get the extended write deadline; every other
-// request keeps the server defaults (a zero RequestConfig field falls
-// back to the server-level value).
+// sseHeaderReceived is the fasthttp HeaderReceived hook: SSE-intent requests
+// get the extended write deadline; every other request keeps the server
+// defaults (a zero field falls back to the server-level value).
 func sseHeaderReceived(h *fasthttp.RequestHeader) fasthttp.RequestConfig {
 	if header.AcceptsEventStream(h.Peek(header.Accept)) {
 		return fasthttp.RequestConfig{WriteTimeout: sseWriteTimeout}
@@ -64,11 +54,9 @@ func sseHeaderReceived(h *fasthttp.RequestHeader) fasthttp.RequestConfig {
 	return fasthttp.RequestConfig{}
 }
 
-// quickAckListener wraps a net.Listener so that each accepted connection
-// gets TCP_QUICKACK set immediately. This tells the kernel to ACK
-// received packets without delay, reducing perceived latency for
-// keep-alive clients. On non-Linux platforms SetTCPQuickAckConn is a
-// no-op, so the wrapper has zero overhead.
+// quickAckListener wraps a net.Listener so each accepted connection gets
+// TCP_QUICKACK set immediately (immediate ACKs, lower keep-alive latency);
+// no-op on non-Linux platforms.
 type quickAckListener struct {
 	net.Listener
 }
@@ -86,10 +74,9 @@ func (l *quickAckListener) Accept() (net.Conn, error) {
 	return conn, nil
 }
 
-// setSocketOptions applies Linux-specific TCP optimizations to the
-// listener socket: TCP_FASTOPEN (data in SYN, -1 RTT) and
-// TCP_DEFER_ACCEPT (defer accept until data arrives). Both are no-ops
-// on non-Linux platforms via the platform package.
+// setSocketOptions applies Linux-specific TCP options to the listener
+// socket: TCP_FASTOPEN (data in SYN, -1 RTT) and TCP_DEFER_ACCEPT; no-ops
+// on other platforms via the platform package.
 func setSocketOptions(log observability.Logger, fastOpen, deferAccept, reusePort bool) func(string, string, syscall.RawConn) error {
 	return func(network, address string, c syscall.RawConn) error {
 		var fatalErr error
@@ -123,16 +110,13 @@ func setSocketOptions(log observability.Logger, fastOpen, deferAccept, reusePort
 	}
 }
 
-// ListenerConfig controls a single listener.
-//
-// MaxConnections, when > 0, caps the number of simultaneously open
-// data-plane connections. Excess connections are accepted then
-// immediately closed with a 503 response, preventing FD exhaustion
-// under slowloris or connection-flood attacks.
-// IdleTimeout is the keep-alive idle timeout; zero applies
-// DefaultIdleTimeout. The same value drives the H1 fast-path parser's
-// idle read deadline so the two never drift apart. ReadTimeout and
-// MaxRequestBody bound each request's body read; zero applies the
+// ListenerConfig controls a single listener. MaxConnections, when > 0,
+// caps simultaneously open data-plane connections — excess ones are closed
+// immediately with a 503, preventing FD exhaustion under slowloris or
+// connection-flood attacks. IdleTimeout is the keep-alive idle timeout
+// (zero applies DefaultIdleTimeout; the same value drives the H1 fast-path
+// parser's idle read deadline so the two never drift apart). ReadTimeout
+// and MaxRequestBody bound each request's body read; zero applies the
 // built-in defaults.
 type ListenerConfig struct {
 	Logger         observability.Logger
@@ -145,20 +129,19 @@ type ListenerConfig struct {
 	Name           string
 	MaxConnections int
 	IdleTimeout    time.Duration
-	// ReadTimeout bounds how long reading a single request's header and
-	// body may take (fasthttp ReadTimeout); zero applies
-	// DefaultReadTimeout (30s).
+	// ReadTimeout bounds reading one request's header and body (fasthttp
+	// ReadTimeout); zero applies DefaultReadTimeout (30s).
 	ReadTimeout time.Duration
-	// MaxRequestBody caps the body of one request, in bytes. Larger
-	// requests receive 413. Zero applies DefaultMaxRequestBodySize.
+	// MaxRequestBody caps one request's body in bytes (413 when exceeded);
+	// zero applies DefaultMaxRequestBodySize.
 	MaxRequestBody int
 	TCPFastOpen    bool
 	TCPDeferAccept bool
 	ReusePort      bool
 }
 
-// Listener wraps a fasthttp.Server with lifecycle methods matching
-// the supervised-group contract. Each protocol has its own instance.
+// Listener wraps a fasthttp.Server with lifecycle methods matching the
+// supervised-group contract; each protocol has its own instance.
 //
 // Stable.
 // state); the tool's interleaved order saves 8 bytes on a cold struct.
@@ -187,13 +170,12 @@ type Listener struct {
 // Mirrors h1parser's default; listen.idle_timeout overrides both.
 const DefaultIdleTimeout = 120 * time.Second
 
-// DefaultReadTimeout bounds how long reading a single request's header
-// and body may take (fasthttp ReadTimeout). listen.read_timeout
-// overrides it.
+// DefaultReadTimeout bounds reading one request's header and body (fasthttp
+// ReadTimeout); listen.read_timeout overrides it.
 const DefaultReadTimeout = 30 * time.Second
 
-// resolveIdleTimeout applies the built-in default when the operator has
-// not configured listen.idle_timeout.
+// resolveIdleTimeout applies the built-in default when listen.idle_timeout
+// is unset.
 func resolveIdleTimeout(v time.Duration) time.Duration {
 	if v == 0 {
 		return DefaultIdleTimeout
@@ -201,8 +183,8 @@ func resolveIdleTimeout(v time.Duration) time.Duration {
 	return v
 }
 
-// resolveReadTimeout applies the built-in default when the operator has
-// not configured listen.read_timeout.
+// resolveReadTimeout applies the built-in default when listen.read_timeout
+// is unset.
 func resolveReadTimeout(v time.Duration) time.Duration {
 	if v == 0 {
 		return DefaultReadTimeout
@@ -210,8 +192,8 @@ func resolveReadTimeout(v time.Duration) time.Duration {
 	return v
 }
 
-// DefaultMaxRequestBodySize caps the body of one request when the
-// operator has not set listen.max_request_body.
+// DefaultMaxRequestBodySize caps one request's body when
+// listen.max_request_body is unset.
 const DefaultMaxRequestBodySize = h1parser.DefaultMaxBodySize
 
 func resolveMaxRequestBody(v int) int {
@@ -242,8 +224,8 @@ func NewHTTP(cfg ListenerConfig) *Listener {
 		CloseOnShutdown:       true,
 		HeaderReceived:        sseHeaderReceived,
 		// Route fasthttp's internal error diagnostics (accept failures,
-		// per-connection serve errors) into slog instead of its raw
-		// stderr default logger; see FastHTTPLogger.
+		// per-connection serve errors) into slog instead of its raw stderr
+		// default logger; see FastHTTPLogger.
 		Logger: observability.NewFastHTTPLogger(cfg.Logger, "http"),
 	}
 	return &Listener{
@@ -288,8 +270,8 @@ func NewHTTPS(cfg ListenerConfig) *Listener {
 		CloseOnShutdown:       true,
 		TLSConfig:             cfg.TLSConfig,
 		HeaderReceived:        sseHeaderReceived,
-		// Route fasthttp's internal error diagnostics into slog instead
-		// of its raw stderr default logger; see FastHTTPLogger.
+		// Route fasthttp's internal error diagnostics into slog instead of
+		// its raw stderr default logger; see FastHTTPLogger.
 		Logger: observability.NewFastHTTPLogger(cfg.Logger, "https"),
 	}
 	return &Listener{
@@ -310,10 +292,10 @@ func NewHTTPS(cfg ListenerConfig) *Listener {
 	}
 }
 
-// Serve starts the listener and blocks until ctx is cancelled. When
-// SO_REUSEPORT is enabled and supported, N parallel accept loops (one
-// per GOMAXPROCS) share the same port, distributing connections via
-// kernel-level hashing. Otherwise a single accept loop is used.
+// Serve starts the listener and blocks until ctx is cancelled. With
+// SO_REUSEPORT enabled and supported, N parallel accept loops (one per
+// GOMAXPROCS) share the port, distributing connections via kernel-level
+// hashing; otherwise a single accept loop.
 //
 // Stable.
 func (s *Listener) Serve(ctx context.Context) error {
@@ -343,12 +325,10 @@ func (s *Listener) logReusePortStart(addr string, n int) {
 func (s *Listener) serveSingle(ctx context.Context) error {
 	lc := net.ListenConfig{
 		Control: setSocketOptions(s.logger, s.tcpFastOpen, s.tcpDeferAccept, false),
-		// KeepAlive: -1 skips the runtime's accept-time TCP keep-alive
-		// setsockopt batch — measured 5 setsockopt syscalls per accepted
-		// connection on Linux (SO_KEEPALIVE + TCP_KEEPIDLE/INTVL/CNT).
-		// Dead peers are reaped by the h1parser's idle read deadline
-		// (listen.idle_timeout) at coarser granularity; NGINX likewise
-		// leaves client keep-alive off unless so_keepalive is configured.
+		// KeepAlive: -1 skips the runtime's accept-time TCP keep-alive setsockopt
+		// batch (measured 5 syscalls per accepted connection on Linux). Dead peers
+		// are reaped by the h1parser idle read deadline at coarser granularity;
+		// NGINX likewise leaves client keep-alive off unless configured.
 		KeepAlive: -1,
 	}
 	ln, err := lc.Listen(ctx, "tcp", s.addr)
@@ -392,11 +372,10 @@ func (s *Listener) serveSingle(ctx context.Context) error {
 	}
 }
 
-// serveMulti creates N=runtime.GOMAXPROCS(0) listeners with SO_REUSEPORT
-// so the kernel distributes incoming connections across them. All N
-// listeners share a single connection-limit semaphore. If the first
-// listener creation fails (e.g. SO_REUSEPORT unsupported at runtime),
-// it falls back to serveSingle.
+// serveMulti creates N=runtime.GOMAXPROCS(0) SO_REUSEPORT listeners so the
+// kernel distributes incoming connections across them; all N share a single
+// connection-limit semaphore. First-listener creation failure (e.g.
+// SO_REUSEPORT unsupported at runtime) falls back to serveSingle.
 //
 //nolint:gocyclo // 17: multi-protocol serving is branchy
 func (s *Listener) serveMulti(ctx context.Context) error {
@@ -476,13 +455,12 @@ func (s *Listener) serveMulti(ctx context.Context) error {
 	}
 }
 
-// Shutdown gracefully stops the listener, waiting for in-flight
-// requests to complete. Safe to call concurrently with Serve.
+// Shutdown gracefully stops the listener, waiting for in-flight requests
+// to complete; safe to call concurrently with Serve.
 func (s *Listener) Shutdown(_ context.Context) error {
-	// Serve's ctx.Done branch may have already closed the listener
-	// and called inner.Shutdown concurrently. A double-close surfaces
-	// as net.ErrClosed — the listener is in the desired state, so
-	// suppress the benign error instead of logging it as shutdown noise.
+	// Serve's ctx.Done branch may have already closed the listener and called
+	// inner.Shutdown concurrently; the double-close surfaces as net.ErrClosed —
+	// the desired state, so suppress it instead of logging shutdown noise.
 	if err := s.inner.Shutdown(); err != nil && !errors.Is(err, net.ErrClosed) {
 		return err
 	}
@@ -501,27 +479,24 @@ func (s *Listener) Addr() string {
 }
 
 // connRejectionWarnInterval bounds the warn-log rate on the connection
-// refusal path: one line per interval, with the count of suppressed
-// rejections folded into the next line. A connection flood used to cost
-// one structured-log line per refusal (24,040 lines in one measured
-// run) — the refusal path itself became the expense exactly when the
-// process was busiest. The bouine_conn_rejections_total counter stays
-// exact; only the log is sampled.
+// refusal path: one line per interval, with suppressed counts folded into
+// the next line. A flood used to cost one structured-log line per refusal
+// (24,040 in one measured run) — the refusal path itself became the expense
+// exactly when the process was busiest. The bouine_conn_rejections_total
+// counter stays exact; only the log is sampled.
 const connRejectionWarnInterval = 10 * time.Second
 
 // connLimitListener wraps a net.Listener with a semaphore that caps
-// the number of concurrently accepted connections. When the limit is
-// reached, new connections are closed immediately to prevent FD
-// exhaustion under connection-flood attacks (e.g. slowloris).
+// concurrently accepted connections; at the limit, new connections close
+// immediately, preventing FD exhaustion under connection floods (slowloris).
 type connLimitListener struct {
 	net.Listener
 	sem chan struct{}
 	log observability.Logger
-	// metrics receives one IncrementConnRejection per refused
-	// connection (exact, unlike the rate-limited warn log). nil-safe.
+	// metrics receives one IncrementConnRejection per refused connection
+	// (exact, unlike the rate-limited warn log); nil-safe.
 	metrics api.FastPathMetrics
-	// nowFn and warnEvery bound the warn-log rate; injectable for tests
-	// (no sleeps in tests).
+	// nowFn and warnEvery bound the warn-log rate; injectable for tests.
 	nowFn      func() time.Time
 	warnEvery  time.Duration
 	open       int32        // atomic, for observability only
@@ -529,9 +504,9 @@ type connLimitListener struct {
 	suppressed atomic.Int64 // rejections since the last emitted line
 }
 
-// maxConnsError represents a connection-limit-reached error. It implements
-// net.Error with Temporary()=true. Accept now loops internally instead of
-// returning this error, but the type is kept for testing.
+// maxConnsError is the connection-limit-reached error (net.Error with
+// Temporary()=true). Accept now loops internally instead of returning it;
+// the type is kept for testing.
 type maxConnsError struct{}
 
 func (maxConnsError) Error() string   { return "max_connections reached" }
@@ -564,10 +539,9 @@ func (l *connLimitListener) Accept() (net.Conn, error) {
 			atomic.AddInt32(&l.open, 1)
 			return &connLimitConn{Conn: conn, sem: l.sem, open: &l.open}, nil
 		default:
-			// Limit reached — send 503 then close, and loop to accept
-			// the next connection. This avoids returning a temporary
-			// error that fasthttp.Server.Serve would treat as permanent
-			// (it only checks Timeout, not Temporary).
+			// Limit reached — 503 then close, and loop. Returning a temporary
+			// error would make fasthttp.Server.Serve stop (it only checks
+			// Timeout, not Temporary).
 			_ = conn.SetWriteDeadline(time.Now().Add(2 * time.Second))
 			_, _ = conn.Write([]byte("HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"))
 			_ = conn.Close()
@@ -576,10 +550,10 @@ func (l *connLimitListener) Accept() (net.Conn, error) {
 	}
 }
 
-// reject accounts for one refused connection: the exact counter
-// increment, and a warn-log line rate-limited to one per warnEvery.
-// Concurrent refusals serialize on the lastWarn CAS; the losers land in
-// suppressed and are reported on the next emitted line.
+// reject accounts for one refused connection: the exact counter increment
+// plus a warn-log line rate-limited to one per warnEvery. Concurrent
+// refusals serialize on the lastWarn CAS; the losers land in suppressed and
+// are reported on the next emitted line.
 func (l *connLimitListener) reject() {
 	if l.metrics != nil {
 		l.metrics.IncrementConnRejection()
@@ -594,9 +568,8 @@ func (l *connLimitListener) reject() {
 	l.suppressed.Add(1)
 }
 
-// connLimitConn releases the semaphore slot when the connection is
-// closed, ensuring accurate accounting even if the server doesn't
-// explicitly close connections.
+// connLimitConn releases the semaphore slot when the connection is closed,
+// keeping accounting accurate even if the server doesn't close explicitly.
 type connLimitConn struct {
 	net.Conn
 	sem  chan struct{}

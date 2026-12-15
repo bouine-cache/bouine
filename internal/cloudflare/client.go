@@ -1,10 +1,8 @@
 // Package cloudflare provides a Cloudflare Cache API client for bouine's
-// invalidation propagation feature. When bouine receives a purge, ban, or
-// refresh operation it forwards the equivalent invalidation to Cloudflare
-// so both the local cache and the downstream CDN stay in sync.
-//
-// The retry strategy, rate-limit handling, and error classification are
-// modelled after a prior internal invalidation service.
+// invalidation propagation feature: purge/ban/refresh operations are
+// forwarded to Cloudflare so the local cache and the downstream CDN stay in
+// sync. The retry strategy, rate-limit handling, and error classification
+// are modelled after a prior internal invalidation service.
 package cloudflare
 
 import (
@@ -54,8 +52,8 @@ type Config struct {
 	ZoneID   string
 	APIToken string
 	// APITokens is an optional list of additional API tokens for rate limit
-	// spreading. When non-empty, the client uses a TokenPool to rotate across
-	// all tokens (including APIToken). When empty, only APIToken is used.
+	// spreading: non-empty means the client uses a TokenPool to rotate across
+	// all tokens (including APIToken); empty uses only APIToken.
 	APITokens  []string
 	Timeout    time.Duration
 	RetryDelay time.Duration // 0 = defaultRetryDelay

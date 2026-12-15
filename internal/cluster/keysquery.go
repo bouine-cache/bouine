@@ -14,30 +14,29 @@ import (
 	"github.com/valyala/fasthttp"
 )
 
-// Keys-query channel (issue #816): `bouine keys find --peer` asks the
-// ring owner for one key's state. Unlike the invalidation fan-outs
-// (POST + broadcast), this is a point-to-point GET between admin
-// servers: the querying node has already computed the key with its
-// own key policy; the owner answers from its own tiers. The payload
-// is api.KeyState JSON — small, bounded, never body bytes.
+// Keys-query channel (issue #816): `bouine keys find --peer` asks the ring
+// owner for one key's state. Unlike the invalidation fan-outs (POST +
+// broadcast), this is a point-to-point GET between admin servers: the
+// querying node has already computed the key with its own key policy; the
+// owner answers from its own tiers. The payload is api.KeyState JSON —
+// small, bounded, never body bytes.
 
 const (
-	// PeerKeysFindPath is mounted on each peer's admin server. Token
-	// is not required: like every /v1/peer/* route the traffic is
-	// intra-cluster and the admin port is network-isolated in
-	// production (see AGENTS.md §6).
+	// PeerKeysFindPath is mounted on each peer's admin server. Token is not
+	// required: like every /v1/peer/* route the traffic is intra-cluster and
+	// the admin port is network-isolated in production (AGENTS.md §6).
 	PeerKeysFindPath = "/v1/peer/keys/find"
-	// maxKeysQueryBytes caps the peer key-state response. The state
-	// block is a few hundred bytes for typical objects — surrogate
-	// keys are the only unbounded field — so 64 KiB leaves generous
-	// headroom while keeping a corrupt peer from pinning memory.
+	// maxKeysQueryBytes caps the peer key-state response. The state block is
+	// a few hundred bytes for typical objects — surrogate keys are the only
+	// unbounded field — so 64 KiB leaves generous headroom while keeping a
+	// corrupt peer from pinning memory.
 	maxKeysQueryBytes = 64 << 10
 )
 
-// NewPeerKeysFindHandler returns a fasthttp.RequestHandler that
-// answers GET /v1/peer/keys/find?key=<hex> with the local state of
-// the key, delegating to fn (the node's storage probe). Absent keys
-// answer 200 with present=false — absence is data, not an error.
+// NewPeerKeysFindHandler returns a handler that answers GET
+// /v1/peer/keys/find?key=<hex> with the local state of the key, delegating
+// to fn (the node's storage probe). Absent keys answer 200 with present=false
+// — absence is data, not an error.
 func NewPeerKeysFindHandler(fn func(key api.Key) (api.KeyState, bool)) fasthttp.RequestHandler {
 	return func(ctx *fasthttp.RequestCtx) {
 		raw := string(ctx.QueryArgs().Peek("key"))
@@ -57,12 +56,12 @@ func NewPeerKeysFindHandler(fn func(key api.Key) (api.KeyState, bool)) fasthttp.
 	}
 }
 
-// QueryKeyState asks peer for the local state of key over the peer
-// admin channel. It reuses the fetcher's pipelined client pool, the
-// per-address breaker, and the PeerFetchTimeout RPC budget, but not
-// a fetch semaphore slot: the query is an admin-path call
-// (bouine keys find), bounded by its own request — never a
-// data-plane miss path — so it must not shed under fetch pressure.
+// QueryKeyState asks peer for the local state of key over the peer admin
+// channel. It reuses the fetcher's pipelined client pool, the per-address
+// breaker, and the PeerFetchTimeout RPC budget, but not a fetch semaphore
+// slot: the query is an admin-path call (bouine keys find), bounded by its
+// own request — never a data-plane miss path — so it must not shed under
+// fetch pressure.
 func (f *PeerFetcher) QueryKeyState(ctx context.Context, peer api.PeerInfo, key api.Key) (api.KeyState, error) {
 	addr := peerAddr(peer)
 	if !f.breakerAllowed(addr) {
@@ -98,9 +97,9 @@ func (f *PeerFetcher) QueryKeyState(ctx context.Context, peer api.PeerInfo, key 
 	if err := dec.Decode(&st); err != nil {
 		return api.KeyState{}, fmt.Errorf("cluster: keys query: %w", err)
 	}
-	// The stream must end exactly at the object: a second value or
-	// non-JSON junk after it is trailing data, matching the strictness
-	// of the binary frames.
+	// The stream must end exactly at the object: a second value or non-JSON
+	// junk after it is trailing data, matching the strictness of the binary
+	// frames.
 	if err := dec.Decode(new(json.RawMessage)); !errors.Is(err, io.EOF) {
 		return api.KeyState{}, fmt.Errorf("cluster: keys query: trailing data")
 	}

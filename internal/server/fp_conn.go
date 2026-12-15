@@ -12,18 +12,12 @@ import (
 	"github.com/bouine-cache/bouine/internal/server/h1parser"
 )
 
-// serveFastPath accepts connections and routes them to the h1parser
-// for zero-alloc cache-hit serving. On miss, the h1parser calls the
-// fallback handler (fasthttp.RequestHandler) directly — no byte
-// reconstruction or net/http handoff needed.
-//
-// Shutdown mirrors fasthttp.Server.Shutdown (the listener's
-// CloseOnShutdown path): closing the listener only unblocks Accept, so
-// the tracker distinguishes idle keep-alive connections (closed
-// immediately) from in-flight ones (left to finish their response, then
-// closed by the conn-state hook before they park on the next read).
-// wg.Wait therefore returns once in-flight responses complete instead
-// of hanging until every idle deadline expires.
+// serveFastPath accepts connections and routes them to the h1parser for
+// zero-alloc cache-hit serving; on miss the h1parser calls the fallback
+// handler directly. Shutdown mirrors fasthttp.Server.Shutdown: the tracker
+// closes idle keep-alive connections immediately and in-flight ones once
+// their response completes, so wg.Wait returns without waiting for idle
+// deadlines.
 func (s *Listener) serveFastPath(ctx context.Context, ln net.Listener) error {
 	scheme := s.scheme
 	if scheme == "" {
@@ -35,9 +29,8 @@ func (s *Listener) serveFastPath(ctx context.Context, ln net.Listener) error {
 		s.fastPath,
 		s.inner.Handler,
 		h1parser.WithScheme(scheme),
-		// CoarseNow: vDSO-serviced time.Now on Linux (no syscall trap).
-		// A prior revision used clock_gettime(CLOCK_REALTIME_COARSE),
-		// which is not vDSO-serviced — it trapped 3x per hit request
+		// CoarseNow: vDSO-serviced time.Now on Linux (no syscall trap); a prior
+		// revision used CLOCK_REALTIME_COARSE, which trapped 3x per hit request
 		// and 5x per miss (see platform_linux.go).
 		h1parser.WithNowFunc(platform.CoarseNow),
 		h1parser.WithIdleReadTimeout(s.idleTimeout),
@@ -74,18 +67,16 @@ func (s *Listener) serveFastPath(ctx context.Context, ln net.Listener) error {
 		}(conn)
 	}
 
-	// The accept loop only exits on listener close (context cancelled
-	// above, or serveMultiFastPath tearing down after a sibling
-	// failure), so remaining connections are idle or in-flight — never
-	// future ones.
+	// The accept loop only exits on listener close, so remaining connections
+	// are idle or in-flight — never future ones.
 	tracker.drain()
 	wg.Wait()
 	return nil
 }
 
-// handleFastPathConn routes a single accepted connection to the h1parser.
-// For TLS connections, the handshake is performed first. All connections
-// go to the h1parser — HTTP/2 is not supported.
+// handleFastPathConn routes one accepted connection to the h1parser; TLS
+// connections handshake first. All connections go to the h1parser — HTTP/2
+// is not supported.
 func (s *Listener) handleFastPathConn(conn net.Conn, parser *h1parser.Parser) {
 	defer func() { _ = conn.Close() }()
 
@@ -99,14 +90,13 @@ func (s *Listener) handleFastPathConn(conn net.Conn, parser *h1parser.Parser) {
 		}
 	}
 
-	// All errors from parser.Serve are per-connection: EOF, closed,
-	// malformed request, timeout, smuggling detection, write failure.
-	// None are listener-level failures, so they are dropped here.
+	// All parser.Serve errors are per-connection (EOF, close, malformed
+	// request, timeout, smuggling, write failure) — dropped, never listener-level.
 	_ = parser.Serve(conn) //nolint:contextcheck // parser manages its own deadlines
 }
 
 // serveMultiFastPath runs the fast-path accept loop across multiple
-// SO_REUSEPORT listeners. Called from serveMulti when the fast path is enabled.
+// SO_REUSEPORT listeners (called from serveMulti).
 func (s *Listener) serveMultiFastPath(ctx context.Context, listeners []net.Listener) error {
 	multiCtx, multiCancel := context.WithCancel(ctx)
 	defer multiCancel()
@@ -141,13 +131,10 @@ func (s *Listener) serveMultiFastPath(ctx context.Context, listeners []net.Liste
 }
 
 // connTracker holds the fast-path listener's live connections with their
-// idle/in-flight state, so shutdown can close idle connections while
-// letting in-flight responses finish (see serveFastPath).
-//
-// The per-request transition path (stateChanged) is lock-free: the active
-// flag lives in per-connection state stored behind a sync.Map, so the hot
-// path costs two atomic stores per request instead of a process-wide mutex
-// + map lookup per transition.
+// idle/in-flight state, so shutdown can close idle connections while letting
+// in-flight responses finish (see serveFastPath). stateChanged is lock-free:
+// the active flag lives behind a sync.Map, so the hot path costs two atomic
+// stores per request, not a process-wide mutex.
 type connTracker struct {
 	conns    sync.Map // net.Conn -> *connEntry
 	draining atomic.Bool
@@ -169,19 +156,16 @@ func (t *connTracker) remove(c net.Conn) {
 	t.conns.Delete(c)
 }
 
-// stateChanged is the h1parser conn-state hook: active=true while a
-// request is being served, active=false once its response is written.
-// During drain, a connection going idle is closed right away so it
-// never parks on the next keep-alive read.
+// stateChanged is the h1parser conn-state hook; during drain, a connection
+// going idle is closed right away so it never parks on the next keep-alive read.
 func (t *connTracker) stateChanged(c net.Conn, active bool) {
 	if v, ok := t.conns.Load(c); ok {
 		v.(*connEntry).active.Store(active)
 	}
-	// Re-check after storing: if drain saw active=false before our store
-	// and closed the conn, a request may already be in flight on it. The
-	// double-check narrows the window to the store itself; a Close racing
-	// an in-flight write fails the write and the conn goroutine exits,
-	// which is the same outcome as an idle close at shutdown.
+	// Re-check after storing: if drain saw active=false before our store and
+	// closed the conn, a request may already be in flight. The double-check
+	// narrows the window to the store itself; a Close racing an in-flight
+	// write fails the write — same outcome as an idle close at shutdown.
 	if !active && t.draining.Load() {
 		if v, ok := t.conns.Load(c); ok && !v.(*connEntry).active.Load() {
 			_ = c.Close()
@@ -189,16 +173,11 @@ func (t *connTracker) stateChanged(c net.Conn, active bool) {
 	}
 }
 
-// drain marks the tracker as draining and closes every idle connection.
-// In-flight connections are left alone: their goroutines finish the
-// response, the hook fires with active=false, and the draining flag
-// closes them there. The close decision re-checks active AFTER draining
-// is set, so a connection that transitioned to in-flight between the
-// Range read and the Close is not killed mid-request: stateChanged
-// holds the per-connection store, and drain's Close only fires for
-// entries whose active bit is still false at that moment. Double
-// closes are harmless — a connection that exits concurrently removes
-// itself independently.
+// drain marks the tracker draining and closes every idle connection;
+// in-flight ones are closed by stateChanged when they go idle. The close
+// decision re-checks active AFTER draining is set, so a connection that
+// turned in-flight between the Range read and the Close is not killed
+// mid-request; double closes are harmless.
 func (t *connTracker) drain() {
 	t.draining.Store(true)
 	t.conns.Range(func(k, v any) bool {

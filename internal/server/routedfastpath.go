@@ -6,30 +6,17 @@ import (
 	"github.com/bouine-cache/bouine/pkg/api"
 )
 
-// RoutedFastPath adapts a Router into an api.FastPathHandler for the
-// H1 listeners. It exists because the router owns route semantics
-// (first-match-wins over host — exact or "*.suffix" wildcard —, path
-// prefix or pre-compiled regex, and methods): a fast path keyed on
-// anything less serves hits for requests the slow path would never
-// route the same way — wrong content, not just wrong metrics
-// (issue #696).
-//
-// TryHit resolves the request's route with the router's own table and
-// delegates to that route's registered fast-path handler. A request
-// matching no route, or a route registered without a fast path,
-// declines (nil, false) and falls through to the slow path — the same
-// authority the router's ServeRequest has.
-//
-// Release is route-agnostic by design: the h1parser calls it
-// after the response is written, once the request buffer (and with it
-// the route inputs) has been reused, so the route cannot be
-// re-resolved. The release handler injected at construction must
-// therefore accept responses from any route's handler — the production
-// cache.FastPathHandler.Release returns responses to global sync.Pools
-// and ignores its receiver, so any instance is a valid target. The
-// wrapper keeps one injected instance for the process lifetime and
-// holds no per-request state, which keeps TryHit/Release safe across
-// the many parser goroutines sharing this single handler.
+// RoutedFastPath adapts a Router into an api.FastPathHandler for the H1
+// listeners: the router owns route semantics (first-match-wins over host,
+// path prefix or regex, methods), so a fast path keyed on anything less
+// serves hits the slow path would never route the same way — wrong content,
+// not just wrong metrics (issue #696). TryHit resolves the route with the
+// router's table and delegates; no match, or a route without a fast path,
+// declines. Release is route-agnostic by design: the h1parser calls it after
+// the response is written, once the request buffer (and the route inputs)
+// has been reused, so the route cannot be re-resolved — the injected release
+// must accept responses from any route's handler (cache's global sync.Pool
+// Release qualifies; the wrapper is stateless, safe across parser goroutines).
 //
 // Unstable.
 type RoutedFastPath struct {
@@ -37,11 +24,9 @@ type RoutedFastPath struct {
 	release api.FastPathHandler // Release target; TryHit never called on it
 }
 
-// NewRoutedFastPath wraps a Router. release must implement the
-// receiver-agnostic Release contract described on RoutedFastPath; it
-// may be one of the per-route handlers. The router must be fully
-// built (AddRoute calls done) before requests are served; routes are
-// added during startup, before any listener accepts.
+// NewRoutedFastPath wraps a Router; release must implement the
+// receiver-agnostic Release contract above. The router must be fully built
+// (AddRoute calls done) before requests are served.
 func NewRoutedFastPath(rt *Router, release api.FastPathHandler) *RoutedFastPath {
 	return &RoutedFastPath{
 		router:  rt,
@@ -49,15 +34,11 @@ func NewRoutedFastPath(rt *Router, release api.FastPathHandler) *RoutedFastPath 
 	}
 }
 
-// TryHit implements api.FastPathHandler. It resolves the route with
-// the router's shared matchRoute (first-match-wins over host — exact
-// or "*.suffix" wildcard —, path prefix or pre-compiled regex, and
-// methods) and delegates to the matched route's handler — the same
-// authority the router's ServeRequest has. Returns (nil,
-// false) when no route matches or the matched route has no fast path.
-// The traffic class is stamped on the response in the same pass: a
-// config-owned string, empty when no classifier is configured (read
-// as "unclassified" by the metrics consumer).
+// TryHit implements api.FastPathHandler: it resolves the route via the
+// router's shared matchRoute and delegates — the same authority as
+// ServeRequest — returning (nil, false) when no route matches or the route
+// has no fast path. The traffic class is stamped in the same pass (empty
+// when no classifier is configured, read as "unclassified" by metrics).
 func (r *RoutedFastPath) TryHit(req *api.RawRequest, now time.Time) (*api.FastPathResponse, bool) {
 	re := r.router.matchRoute(req.Host, req.Path, req.Method)
 	if re == nil || re.fastPath == nil {
@@ -73,9 +54,8 @@ func (r *RoutedFastPath) TryHit(req *api.RawRequest, now time.Time) (*api.FastPa
 	return resp, true
 }
 
-// Release implements api.FastPathHandler. The response may have been
-// produced by any of the router's per-route handlers — see the type
-// doc for why routing is not re-attempted.
+// Release implements api.FastPathHandler; the response may come from any
+// route's handler — see the type doc for why routing is not re-attempted.
 func (r *RoutedFastPath) Release(resp *api.FastPathResponse) {
 	if resp == nil {
 		return

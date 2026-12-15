@@ -1,6 +1,7 @@
-// Package supervised provides a small wrapper around errgroup that
-// enforces AGENTS.md §11: every goroutine has an owner, recovers from
-// panics, names itself for observability, and joins on shutdown.
+// Package supervised provides a small wrapper around errgroup that enforces
+// AGENTS.md §11: every goroutine has an owner, recovers from panics, names
+// itself for observability, and joins on shutdown. The first error or panic
+// cancels the derived context, signalling every sibling to drain.
 //
 // Usage:
 //
@@ -11,9 +12,6 @@
 //	if err := g.Wait(); err != nil {
 //	    return err
 //	}
-//
-// The first error or panic cancels the derived context, signalling
-// every sibling goroutine to drain.
 package supervised
 
 import (
@@ -37,8 +35,8 @@ type Group struct {
 }
 
 // NewGroup returns a Group whose derived context is cancelled when the
-// first member returns a non-nil error or panics. A nil logger falls
-// back to slog.Default.
+// first member returns a non-nil error or panics; a nil logger falls back
+// to slog.Default.
 //
 // Stable.
 func NewGroup(ctx context.Context, logger observability.Logger) *Group {
@@ -47,9 +45,8 @@ func NewGroup(ctx context.Context, logger observability.Logger) *Group {
 	return &Group{eg: eg, ctx: gctx, logger: logger}
 }
 
-// Go starts a named goroutine. The name appears in error wrapping and
-// panic logs, so it should be short and descriptive ("listener-h1",
-// "origin-pool-app", …).
+// Go starts a named goroutine; the name appears in error wrapping and
+// panic logs, so it should be short and descriptive ("listener-h1", …).
 //
 // Stable.
 func (g *Group) Go(name string, fn func(ctx context.Context) error) {
@@ -71,14 +68,14 @@ func (g *Group) Go(name string, fn func(ctx context.Context) error) {
 	})
 }
 
-// Wait blocks until all members have returned. Returns the first
-// non-nil error (already wrapped with the goroutine name).
+// Wait blocks until all members have returned; returns the first non-nil
+// error (already wrapped with the goroutine name).
 //
 // Stable.
 func (g *Group) Wait() error { return g.eg.Wait() }
 
-// Context returns the derived context. It is cancelled the moment the
-// first member returns a non-nil error or panics.
+// Context returns the derived context, cancelled the moment the first
+// member returns a non-nil error or panics.
 //
 // Stable.
 func (g *Group) Context() context.Context { return g.ctx }

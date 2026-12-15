@@ -6,32 +6,27 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 )
 
-// Metrics holds Prometheus collectors for origin health events and
-// connection pool diagnostics. Counters are incremented on the
-// passive and active error paths. All collectors are nil-safe: a nil
-// Metrics is a no-op, so tests and single-pool setups that don't
-// register metrics work without special-casing.
+// Metrics holds Prometheus collectors for origin health events and pool
+// diagnostics; a nil Metrics is a no-op, so tests and unregistered setups
+// work without special-casing.
 type Metrics struct {
 	passiveErrors *prometheus.CounterVec
 	probeErrors   *prometheus.CounterVec
 	ejections     *prometheus.CounterVec
 	restores      *prometheus.CounterVec
-	// ActiveConnections is the current number of in-flight origin
-	// requests per pool and target. Detects pool exhaustion before
-	// 502s appear.
+	// ActiveConnections is in-flight origin requests per pool and target;
+	// detects pool exhaustion before 502s appear.
 	ActiveConnections *prometheus.GaugeVec
-	// RequestDuration measures origin response time, separate from
-	// bouine's handler latency. Labels: pool, target, status.
+	// RequestDuration measures origin response time, separate from bouine's
+	// handler latency. Labels: pool, target, status.
 	RequestDuration *prometheus.HistogramVec
 	// ConnectionErrors counts connection failures by reason (timeout,
-	// refused, reset). Distinguishes origin-side failures from
-	// pool exhaustion.
+	// refused, reset); distinguishes origin-side failures from pool exhaustion.
 	ConnectionErrors *prometheus.CounterVec
 }
 
-// RegisterMetrics creates and registers origin Prometheus collectors on
-// the provided registerer. Returns a Metrics handle safe for concurrent
-// use. A nil registerer returns a zero-value Metrics (all no-ops).
+// RegisterMetrics creates and registers origin collectors on the provided
+// registerer; a nil registerer returns a zero-value Metrics (all no-ops).
 func RegisterMetrics(reg prometheus.Registerer) *Metrics {
 	if reg == nil {
 		return &Metrics{}
@@ -82,8 +77,8 @@ func RegisterMetrics(reg prometheus.Registerer) *Metrics {
 	return m
 }
 
-// incPassiveError increments the passive error counter for the given
-// pool, target, and status (e.g., "502", "503", "timeout"). Nil-safe.
+// incPassiveError increments the passive error counter for pool, target,
+// status (e.g. "502", "timeout"). Nil-safe.
 func (m *Metrics) incPassiveError(pool, target, status string) {
 	if m == nil || m.passiveErrors == nil {
 		return
@@ -115,8 +110,7 @@ func (m *Metrics) incRestore(pool, target, source string) {
 	m.restores.WithLabelValues(pool, target, source).Inc()
 }
 
-// incActiveConnection increments the active connection gauge for the
-// given pool and target. Nil-safe.
+// incActiveConnection increments the active connection gauge. Nil-safe.
 func (m *Metrics) incActiveConnection(pool, target string) {
 	if m == nil || m.ActiveConnections == nil {
 		return
@@ -124,8 +118,7 @@ func (m *Metrics) incActiveConnection(pool, target string) {
 	m.ActiveConnections.WithLabelValues(pool, target).Inc()
 }
 
-// decActiveConnection decrements the active connection gauge for the
-// given pool and target. Nil-safe.
+// decActiveConnection decrements the active connection gauge. Nil-safe.
 func (m *Metrics) decActiveConnection(pool, target string) {
 	if m == nil || m.ActiveConnections == nil {
 		return
@@ -133,8 +126,7 @@ func (m *Metrics) decActiveConnection(pool, target string) {
 	m.ActiveConnections.WithLabelValues(pool, target).Dec()
 }
 
-// observeRequestDuration records the origin response duration for the
-// given pool, target, and status. Nil-safe.
+// observeRequestDuration records the origin response duration. Nil-safe.
 func (m *Metrics) observeRequestDuration(pool, target, status string, dur float64) {
 	if m == nil || m.RequestDuration == nil {
 		return
@@ -142,8 +134,8 @@ func (m *Metrics) observeRequestDuration(pool, target, status string, dur float6
 	m.RequestDuration.WithLabelValues(pool, target, status).Observe(dur)
 }
 
-// incConnectionError increments the connection error counter for the
-// given pool, target, and reason (timeout, refused, reset). Nil-safe.
+// incConnectionError increments the connection error counter (timeout,
+// refused, reset). Nil-safe.
 func (m *Metrics) incConnectionError(pool, target, reason string) {
 	if m == nil || m.ConnectionErrors == nil {
 		return

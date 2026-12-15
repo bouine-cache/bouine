@@ -20,14 +20,14 @@ import (
 	"github.com/valyala/fasthttp"
 )
 
-// broadcastTimeout is the per-call timeout for HTTP fan-out. Enforced
-// via context.WithTimeout so the shared client has no global Timeout
-// (which would cancel in-flight requests across all goroutines).
+// broadcastTimeout is the per-call timeout for HTTP fan-out, enforced via
+// context.WithTimeout so the shared client has no global Timeout (which
+// would cancel in-flight requests across all goroutines).
 const broadcastTimeout = 2 * time.Second
 
 // broadcastMaxConnsPerHost caps persistent connections per peer for the
-// broadcast fan-out client. Broadcast sends one request per peer per
-// event; 128 is a generous ceiling for large clusters and burst purges.
+// fan-out client; 128 is a generous ceiling for large clusters and burst
+// purges.
 const broadcastMaxConnsPerHost = 128
 
 // countPeers returns the number of live peers excluding the local node.
@@ -49,9 +49,9 @@ type Broadcaster struct {
 	fetcher *PeerFetcher
 	client  *transport.Client // shared across all postBinary calls for connection reuse
 	metrics *Metrics
-	// batcher coalesces purge/refresh events into batch frames per
-	// ADR-0044. nil in tests that construct Broadcaster directly; the
-	// enqueue helpers treat nil as "send unbatched".
+	// batcher coalesces purge/refresh events into batch frames per ADR-0044;
+	// nil in tests that construct Broadcaster directly — the enqueue helpers
+	// treat nil as "send unbatched".
 	batcher *invalidationBatcher
 	logger  observability.Logger
 	token   string
@@ -67,18 +67,17 @@ func NewBroadcaster(c *Cluster, fetcher *PeerFetcher, token ...string) *Broadcas
 	if len(token) > 0 {
 		tok = token[0]
 	}
-	// Broadcast is fire-and-forget (one request per peer), so it uses
-	// a standalone non-pipelined client. The PeerFetcher's PipelineClient
-	// is per-peer-address and optimized for request collapsing, not
-	// one-shot fan-out. TLS is inherited from the fetcher when present.
+	// Broadcast is fire-and-forget (one request per peer), so it uses a
+	// standalone non-pipelined client; the PeerFetcher's PipelineClient is
+	// per-peer-address and optimized for request collapsing. TLS is
+	// inherited from the fetcher when present.
 	var tlsCfg *tls.Config
 	if fetcher != nil && fetcher.useTLS {
 		tlsCfg = fetcher.tlsConfig
 	}
-	// The fetcher also carries the peer-bound DialControl (outbound TCP
-	// Fast Open, cluster.peer_tcp_fast_open): every peer-bound dial —
-	// pipelined fetch/put and broadcast fan-out alike — must get the
-	// same socket options.
+	// The fetcher also carries the peer-bound DialControl (outbound TCP Fast
+	// Open, cluster.peer_tcp_fast_open): every peer-bound dial — pipelined
+	// fetch/put and broadcast fan-out alike — must get the same socket options.
 	var dialControl func(network, addr string, c syscall.RawConn) error
 	if fetcher != nil {
 		dialControl = fetcher.dialControl
@@ -113,26 +112,25 @@ func NewBroadcaster(c *Cluster, fetcher *PeerFetcher, token ...string) *Broadcas
 	return b
 }
 
-// Close stops the batcher's flush loop and flushes pending events.
-// Called during engine shutdown so final purges reach all peers.
+// Close stops the batcher's flush loop and flushes pending events, so
+// final purges reach all peers during engine shutdown.
 func (b *Broadcaster) Close() {
 	if b.batcher != nil {
 		b.batcher.close()
 	}
 }
 
-// BroadcastPurgeAsync enqueues a purge event for coalesced delivery
-// without ever fanning out synchronously on the idle queue: the flush
-// loop delivers it within broadcastBatchFlushInterval. This is the
-// variant for callers that live inside a proxied client request — the
-// data-plane invalidation hook (POST/PUT/DELETE, RFC 9111 §4.4) — where
-// the idle-path synchronous flush would block the client's response on
-// per-peer HTTP fan-out (up to broadcastTimeout per peer in strong
-// mode) and tax every invalidating request with the cluster's slowest
-// peer. The ≤10 ms propagation delay is the same bound every coalesced
-// event already accepts (ADR-0044), and it removes an invalidation gap
-// that was measured in TTL, not milliseconds. The admin API keeps the
-// synchronous BroadcastPurge: a returned purge has already fanned out.
+// BroadcastPurgeAsync enqueues a purge event for coalesced delivery without
+// ever fanning out synchronously on the idle queue: the flush loop delivers
+// it within broadcastBatchFlushInterval. This is the variant for callers
+// inside a proxied client request — the data-plane invalidation hook
+// (POST/PUT/DELETE, RFC 9111 §4.4) — where the idle-path synchronous flush
+// would block the client's response on per-peer fan-out (up to
+// broadcastTimeout per peer in strong mode) and tax every invalidating
+// request with the cluster's slowest peer. The ≤10 ms propagation delay is
+// the same bound every coalesced event already accepts (ADR-0044). The
+// admin API keeps the synchronous BroadcastPurge: a returned purge has
+// already fanned out.
 func (b *Broadcaster) BroadcastPurgeAsync(key api.Key, varyKey string) {
 	evt := api.PurgeEvent{
 		Key:      key,
@@ -149,23 +147,22 @@ func (b *Broadcaster) BroadcastPurgeAsync(key api.Key, varyKey string) {
 		return
 	}
 	if batch, ok := b.batcher.enqueuePurgeAsync(evt); ok {
-		// Queue full: the documented overflow contract (unbatched
-		// immediate send) preserves delivery; same fallback as
-		// enqueuePurge, not a silent drop.
+		// Queue full: the documented overflow contract (unbatched immediate
+		// send) preserves delivery — same fallback as enqueuePurge, not a
+		// silent drop.
 		b.flushPurgeBatch(batch)
 		b.batcher.donePurgeFlush()
 	}
 }
 
-// BroadcastPurge sends a purge event for key to all live peers.
-// In strong mode it posts to each peer's admin API and also enqueues
-// via gossip for redundant delivery. In eventual mode it sends via
-// gossip only (no HTTP fan-out).
+// BroadcastPurge sends a purge event for key to all live peers: strong
+// mode posts to each peer's admin API and also enqueues via gossip for
+// redundant delivery; eventual mode gossips only.
 func (b *Broadcaster) BroadcastPurge(ctx context.Context, key api.Key, varyKey string) {
-	// Detach from the caller's context so peer fan-out is bounded only
-	// by broadcastTimeout, not by the engine lifecycle or per-request
-	// cancellation. This ensures final purges during shutdown reach all
-	// peers. The caller's ctx still governs local store operations.
+	// Detach from the caller's context so peer fan-out is bounded only by
+	// broadcastTimeout, not by the engine lifecycle or per-request
+	// cancellation — final purges during shutdown still reach all peers.
+	// The caller's ctx still governs local store operations.
 	_ = context.WithoutCancel(ctx)
 
 	evt := api.PurgeEvent{
@@ -178,10 +175,9 @@ func (b *Broadcaster) BroadcastPurge(ctx context.Context, key api.Key, varyKey s
 
 	if b.batcher != nil {
 		if batch, deliver := b.batcher.enqueuePurge(evt); deliver {
-			// Idle queue or overflow: synchronous delivery preserves
-			// the guarantee that a returned purge has already fanned
-			// out (the admin API relies on it). Storms coalesce behind
-			// the flush window.
+			// Idle queue or overflow: synchronous delivery preserves the
+			// guarantee that a returned purge has already fanned out (the
+			// admin API relies on it). Storms coalesce behind the flush window.
 			b.flushPurgeBatch(batch)
 			b.batcher.donePurgeFlush()
 		}
@@ -190,14 +186,13 @@ func (b *Broadcaster) BroadcastPurge(ctx context.Context, key api.Key, varyKey s
 	b.flushPurgeBatch([]api.PurgeEvent{evt})
 }
 
-// BroadcastPurges sends one purge event per key in a single batch
-// frame (ADR-0044). It is the fan-out counterpart of the admin
-// /v1/purge/batch endpoint: N keys produce one POST per peer instead
-// of N. Delivery is synchronous, like BroadcastPurge on an idle
-// queue, so a returned call has already fanned out.
+// BroadcastPurges sends one purge event per key in a single batch frame
+// (ADR-0044) — the fan-out counterpart of the admin /v1/purge/batch
+// endpoint: N keys, one POST per peer. Delivery is synchronous like
+// BroadcastPurge on an idle queue, so a returned call has already fanned out.
 func (b *Broadcaster) BroadcastPurges(ctx context.Context, keys []api.Key) {
-	// Detached like BroadcastPurge: bounded by broadcastTimeout, not
-	// the engine lifecycle or per-request cancellation.
+	// Detached like BroadcastPurge: bounded by broadcastTimeout, not the
+	// engine lifecycle or per-request cancellation.
 	_ = context.WithoutCancel(ctx)
 
 	if len(keys) == 0 {
@@ -217,9 +212,9 @@ func (b *Broadcaster) BroadcastPurges(ctx context.Context, keys []api.Key) {
 }
 
 // broadcastEvent fans one pre-encoded body out to every live peer's
-// adminAddr at path (strong mode only), one goroutine per peer,
-// recording per-peer metrics under typ. The fan-out context must be
-// detached from request scopes by the caller.
+// adminAddr at path (strong mode only), one goroutine per peer, recording
+// per-peer metrics under typ. The fan-out context must be detached from
+// request scopes by the caller.
 func (b *Broadcaster) broadcastEvent(fanoutCtx context.Context, typ, path string, body []byte) {
 	if b.mode != config.ClusterModeStrong {
 		return
@@ -257,8 +252,8 @@ func (b *Broadcaster) broadcastEvent(fanoutCtx context.Context, typ, path string
 // In strong mode it posts to each peer's admin API. In eventual
 // mode it sends via gossip only.
 func (b *Broadcaster) BroadcastBan(ctx context.Context, expr api.BanExpr) {
-	// Detach from the caller's context so peer fan-out is bounded only
-	// by broadcastTimeout, not by the engine lifecycle or per-request
+	// Detach from the caller's context so peer fan-out is bounded only by
+	// broadcastTimeout, not by the engine lifecycle or per-request
 	// cancellation. Same rationale as BroadcastPurge.
 	fanoutCtx := context.WithoutCancel(ctx)
 
@@ -289,10 +284,9 @@ func (b *Broadcaster) BroadcastBan(ctx context.Context, expr api.BanExpr) {
 	)
 }
 
-// BroadcastRefresh sends a soft-purge (refresh) event for key to all
-// live peers. In strong mode it posts to each peer's admin API and also
-// enqueues via gossip for redundant delivery. In eventual mode it sends
-// via gossip only.
+// BroadcastRefresh sends a soft-purge (refresh) event for key to all live
+// peers: strong mode posts to each peer's admin API and also enqueues via
+// gossip for redundant delivery; eventual mode gossips only.
 func (b *Broadcaster) BroadcastRefresh(ctx context.Context, key api.Key) {
 	_ = context.WithoutCancel(ctx)
 
@@ -313,14 +307,13 @@ func (b *Broadcaster) BroadcastRefresh(ctx context.Context, key api.Key) {
 	b.flushRefreshBatch([]api.RefreshEvent{evt})
 }
 
-// BroadcastRefreshSurrogate sends one surrogate-key refresh event to
-// all live peers. Unlike BroadcastRefresh it is never batched: the
-// event is a single small frame (the tag, not the resolved keys), so
-// coalescing would save nothing, and each peer resolves the tag against
-// its own store at apply time. Strong mode posts to each peer's
-// /v1/peer/refresh/surrogate and also enqueues via gossip; eventual
-// mode gossips only. Fan-out is detached from the caller's context so
-// the event survives request cancellation, same as the other
+// BroadcastRefreshSurrogate sends one surrogate-key refresh event to all
+// live peers. Unlike BroadcastRefresh it is never batched: the event is a
+// single small frame (the tag, not the resolved keys), and each peer
+// resolves the tag against its own store at apply time. Strong mode posts
+// to each peer's /v1/peer/refresh/surrogate and also enqueues via gossip;
+// eventual mode gossips only. Fan-out is detached from the caller's context
+// so the event survives request cancellation, same as the other
 // invalidations.
 //
 //nolint:contextcheck // fan-out deliberately detached from the caller's request context, same as flushBatch
@@ -352,15 +345,14 @@ func (b *Broadcaster) BroadcastRefreshSurrogate(ctx context.Context, surrogateKe
 	)
 }
 
-// BroadcastHotSet propagates a hot-config point mutation
-// (bouine config set) to every live peer and returns the number that
-// acknowledged it. Strong mode only: runtime knobs ride no gossip, so
-// eventual-mode clusters do not fan out (the issuing node alone
-// carries the override — check `bouine config diff` per node). The
-// peer route applies locally without re-broadcasting, so this cannot
-// loop. Fan-out is synchronous within broadcastTimeout per peer so
-// the CLI can report honest coverage; failures are logged and
-// counted, never fatal — matching the invalidation precedent.
+// BroadcastHotSet propagates a hot-config point mutation (bouine config
+// set) to every live peer and returns the number that acknowledged it.
+// Strong mode only: runtime knobs ride no gossip, so eventual-mode clusters
+// do not fan out (the issuing node alone carries the override — check
+// `bouine config diff` per node). The peer route applies locally without
+// re-broadcasting, so this cannot loop. Fan-out is synchronous within
+// broadcastTimeout per peer so the CLI can report honest coverage;
+// failures are logged and counted, never fatal — the invalidation precedent.
 func (b *Broadcaster) BroadcastHotSet(ctx context.Context, key, value string) int {
 	if b.mode != config.ClusterModeStrong {
 		return 0
@@ -418,24 +410,24 @@ func (b *Broadcaster) BroadcastHotSet(ctx context.Context, key, value string) in
 	return int(acknowledged.Load())
 }
 
-// ConfigReloadPeerResult is one peer's answer to a config-reload
-// fan-out: its name and the ack status ("applied", "current",
-// "stale_config") or the transport error that prevented an answer.
+// ConfigReloadPeerResult is one peer's answer to a config-reload fan-out:
+// its name and the ack status ("applied", "current", "stale_config") or the
+// transport error that prevented an answer.
 type ConfigReloadPeerResult struct {
 	Err    error
 	Peer   string
 	Status string
 }
 
-// BroadcastConfigReload fans a config reload (gen + resolved-config
-// hash) out to every live peer, synchronously collecting each peer's
-// ack — the BroadcastPurge-style pattern, NOT BroadcastHotSet's
-// fire-and-forget goroutines, because the key-form gate requires every
-// live peer to ack before the change is reported applied_all
-// (issue #951 decision 7). Strong mode only. The peer route applies
-// locally and never re-broadcasts, so this cannot loop. The fan-out
-// context is detached from the caller's so a reload issued during
-// shutdown still reaches peers, bounded per peer by broadcastTimeout.
+// BroadcastConfigReload fans a config reload (gen + resolved-config hash)
+// out to every live peer, synchronously collecting each ack — the
+// BroadcastPurge-style pattern, NOT BroadcastHotSet's fire-and-forget
+// goroutines, because the key-form gate requires every live peer to ack
+// before the change is reported applied_all (issue #951 decision 7). Strong
+// mode only. The peer route applies locally and never re-broadcasts, so
+// this cannot loop. The fan-out context is detached from the caller's so a
+// reload issued during shutdown still reaches peers, bounded per peer by
+// broadcastTimeout.
 func (b *Broadcaster) BroadcastConfigReload(ctx context.Context, gen uint64, configSHA256 string) []ConfigReloadPeerResult {
 	if b.mode != config.ClusterModeStrong {
 		return nil
@@ -497,9 +489,9 @@ func (b *Broadcaster) BroadcastConfigReload(ctx context.Context, gen uint64, con
 	return results
 }
 
-// PushConfigReloadToPeer sends one (gen, hash) catch-up push to a
-// single peer — used by the NotifyJoin rejoin path (issue #951
-// decision 13) so a peer that missed the original fan-out converges.
+// PushConfigReloadToPeer sends one (gen, hash) catch-up push to a single
+// peer — the NotifyJoin rejoin path (issue #951 decision 13) so a peer that
+// missed the original fan-out converges.
 func (b *Broadcaster) PushConfigReloadToPeer(ctx context.Context, peer api.PeerInfo, gen uint64, configSHA256 string) (api.ConfigReloadAck, error) {
 	if b.mode != config.ClusterModeStrong {
 		return api.ConfigReloadAck{}, fmt.Errorf("config reload push: not strong mode")
@@ -519,8 +511,8 @@ func (b *Broadcaster) PushConfigReloadToPeer(ctx context.Context, peer api.PeerI
 	return b.postConfigReloadAck(fanoutCtx, peer.AdminAddr, body)
 }
 
-// postConfigReloadAck posts one reload frame and decodes the peer's
-// ack, unlike postBinary which only checks the status code.
+// postConfigReloadAck posts one reload frame and decodes the peer's ack
+// (unlike postBinary, which only checks the status code).
 func (b *Broadcaster) postConfigReloadAck(ctx context.Context, addr string, body []byte) (api.ConfigReloadAck, error) {
 	ctx, cancel := context.WithTimeout(ctx, broadcastTimeout)
 	defer cancel()
@@ -550,8 +542,8 @@ func (b *Broadcaster) postConfigReloadAck(ctx context.Context, addr string, body
 	code := resp.StatusCode()
 	respBody := append([]byte(nil), resp.Body()...)
 	if code == fasthttp.StatusBadRequest {
-		// stale_config is reported as a 400 with the status in the body
-		// so the initiator can distinguish it from a malformed frame.
+		// stale_config is reported as a 400 with the status in the body, so
+		// the initiator can distinguish it from a malformed frame.
 		if ack, decErr := DecodeConfigReloadAck(respBody); decErr == nil && ack.Status == "stale_config" {
 			return ack, nil
 		}
@@ -567,9 +559,9 @@ func (b *Broadcaster) postConfigReloadAck(ctx context.Context, addr string, body
 	return ack, nil
 }
 
-// flushPurgeBatch delivers one batch of purge events: a single batch
-// frame posted to each live peer (strong mode) plus one gossip batch
-// frame. Encoding happens once and the body is shared across peers.
+// flushPurgeBatch delivers one batch of purge events: one batch frame
+// posted to each live peer (strong mode) plus one gossip batch frame;
+// encoding happens once and the body is shared across peers.
 //
 //nolint:contextcheck // fan-out deliberately detached from request contexts
 func (b *Broadcaster) flushPurgeBatch(evts []api.PurgeEvent) {
@@ -609,12 +601,11 @@ func flushBatch[E any](b *Broadcaster, typ, path string, evts []E, issuer string
 		b.broadcastEvent(fanoutCtx, typ, path, body)
 	}
 
-	// All modes: enqueue via gossip. In strong mode this is redundant
-	// delivery (peer admin may be temporarily unreachable). In eventual
-	// mode this is the sole delivery path for invalidations. Frames are
-	// split to gossipFrameBudget: memberlist never returns a frame larger
-	// than its UDP window, so an oversized frame would be re-queued
-	// forever (issue #754).
+	// All modes: enqueue via gossip — redundant delivery in strong mode
+	// (peer admin may be temporarily unreachable), the sole delivery path in
+	// eventual mode. Frames are split to gossipFrameBudget: memberlist never
+	// returns a frame larger than its UDP window, so an oversized frame
+	// would be re-queued forever (issue #754).
 	if frames, err := gossipEncodeBudgeted(evts, gossipFrameBudget); err == nil {
 		for _, frame := range frames {
 			b.cluster.QueueBroadcast(frame)
@@ -629,11 +620,11 @@ func flushBatch[E any](b *Broadcaster, typ, path string, evts []E, issuer string
 	)
 }
 
-// broadcastFailureReason maps a broadcast error to a short label
-// for use as a Prometheus dimension.
+// broadcastFailureReason maps a broadcast error to a short label for a
+// Prometheus dimension.
 func broadcastFailureReason(err error) string {
-	// fasthttp errors are plain errors (not *url.Error), so check
-	// for common patterns in the error message.
+	// fasthttp errors are plain errors (not *url.Error), so check for common
+	// patterns in the message.
 	errStr := err.Error()
 	if strings.Contains(errStr, "timeout") || strings.Contains(errStr, "deadline") {
 		return "timeout"

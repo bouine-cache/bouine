@@ -5,30 +5,28 @@ import (
 	"time"
 )
 
-// seqTrackerTTL bounds how long an issuer's dedup state stays
-// remembered without being refreshed. A node reusing an issuer name
-// (in practice a restarted pod with the same name) starts a new Seq
-// sequence at 1; after this TTL its old state expires and the new
-// sequence is accepted instead of dropped.
+// seqTrackerTTL bounds how long an issuer's dedup state stays remembered.
+// A node reusing an issuer name (a restarted pod) starts a new Seq sequence
+// at 1; after this TTL the old state expires and the new sequence is
+// accepted instead of dropped.
 const seqTrackerTTL = time.Hour
 
 // seqTrackers bounds the number of tracked issuers. More issuers than
 // this is a misconfiguration (issuers are cluster node names).
 const seqTrackers = 256
 
-// seqDedupWindow is the number of recent Seq values per issuer for
-// which exact duplicates are detected. Split batch frames travel as
-// separate UDP datagrams and memberlist processes its message handoff
-// queue LIFO, so events legitimately arrive out of order: a Seq below
-// the issuer's high-watermark may be a not-yet-seen event rather than
-// a replay. Seqs further below the watermark than this window are
-// treated as stale replays and dropped (issue #754).
+// seqDedupWindow is the number of recent Seq values per issuer for which
+// exact duplicates are detected. Split batch frames travel as separate UDP
+// datagrams and memberlist processes its handoff queue LIFO, so events
+// legitimately arrive out of order: a Seq below the issuer's high-watermark
+// may be unseen rather than a replay. Seqs further below than this window
+// are dropped as stale replays (issue #754).
 const seqDedupWindow = 4096
 
 // seqWindow is the per-issuer dedup state: the high-watermark plus a
-// bitmap of the Seq values seen in [high-seqDedupWindow+1, high].
-// Slot collisions are impossible within the window because any two
-// seqs in it differ by less than seqDedupWindow.
+// bitmap of Seqs seen in [high-seqDedupWindow+1, high]. Slot collisions
+// are impossible within the window (any two seqs in it differ by less
+// than seqDedupWindow).
 type seqWindow struct {
 	high uint64
 	bits [seqDedupWindow / 8]byte
@@ -49,10 +47,9 @@ func (w *seqWindow) unmark(seq uint64) {
 	w.bits[i/8] &^= 1 << (i % 8)
 }
 
-// slideTo advances the high-watermark to seq, clearing the slots the
-// newly covered range maps to: they may still hold bits for seqs that
-// just slid out of the window. Amortized O(1): each slot is cleared at
-// most once per window traversal.
+// slideTo advances the high-watermark to seq, clearing slots the newly
+// covered range maps to (they may still hold bits for seqs that just slid
+// out). Amortized O(1): each slot is cleared at most once per traversal.
 func (w *seqWindow) slideTo(seq uint64) {
 	if seq-w.high >= seqDedupWindow {
 		clear(w.bits[:])
@@ -64,12 +61,11 @@ func (w *seqWindow) slideTo(seq uint64) {
 	w.high = seq
 }
 
-// seqTracker dedups invalidation events per issuer using their
-// monotonic Seq (ADR-0044). Strong mode delivers every event twice —
-// once via HTTP fan-out, once via gossip — so the receive path drops
-// any event whose Seq was already seen. Exact duplicates are detected
-// across the last seqDedupWindow Seqs; older Seqs below the
-// high-watermark are dropped as stale replays.
+// seqTracker dedups invalidation events per issuer using their monotonic
+// Seq (ADR-0044). Strong mode delivers every event twice — HTTP fan-out +
+// gossip — so the receive path drops any event whose Seq was already seen.
+// Exact duplicates are detected across the last seqDedupWindow Seqs; older
+// Seqs below the high-watermark are dropped as stale replays.
 //
 // The zero value is ready to use.
 type seqTracker struct {
@@ -88,10 +84,9 @@ func newSeqTracker() *seqTracker {
 }
 
 // peek reports whether (issuer, seq) was already recorded, without
-// recording it. Used on paths that may drop an event after checking:
-// the seq must be recorded only once the event is actually accepted
-// for apply, otherwise a dropped event is deduped forever and a
-// redelivery is silently swallowed.
+// recording it. Used on paths that may drop an event after checking: the
+// seq must be recorded only once the event is accepted for apply, or a
+// dropped event is deduped forever and a redelivery silently swallowed.
 func (t *seqTracker) peek(issuer string, seq uint64) bool {
 	if issuer == "" {
 		return false
@@ -114,8 +109,8 @@ func (t *seqTracker) peek(issuer string, seq uint64) bool {
 	return w.has(seq)
 }
 
-// seen reports whether (issuer, seq) was already applied and records
-// it otherwise. Returns true when the event is a duplicate.
+// seen reports whether (issuer, seq) was already applied and records it
+// otherwise; true means duplicate.
 func (t *seqTracker) seen(issuer string, seq uint64) bool {
 	if issuer == "" {
 		// Events without an issuer cannot be deduped; never drop them.
@@ -126,8 +121,8 @@ func (t *seqTracker) seen(issuer string, seq uint64) bool {
 	defer t.mu.Unlock()
 	w, ok := t.wins[issuer]
 	if ok && now.Sub(t.lastSeen[issuer]) > seqTrackerTTL {
-		// Dedup state expired: this issuer restarted with a fresh
-		// sequence. Drop the stale state and accept.
+		// Dedup state expired: the issuer restarted with a fresh sequence.
+		// Drop the stale state and accept.
 		delete(t.wins, issuer)
 		delete(t.lastSeen, issuer)
 		ok = false
@@ -156,23 +151,24 @@ func (t *seqTracker) recordLocked(w *seqWindow, ok bool, issuer string, seq uint
 		return false
 	}
 	if w.high-seq >= seqDedupWindow {
-		// Older than the dedup window: a stale replay, not an
-		// out-of-order delivery. Drop it.
+		// Older than the dedup window: a stale replay, not out-of-order
+		// delivery. Drop it.
 		return true
 	}
 	if w.has(seq) {
 		return true
 	}
-	// Below the high-watermark but not yet seen: an out-of-order
-	// delivery (split batch frames, LIFO handoff). Accept it.
+	// Below the high-watermark but not yet seen: an out-of-order delivery
+	// (split batch frames, LIFO handoff). Accept it.
 	w.mark(seq)
 	t.lastSeen[issuer] = now
 	return false
 }
 
-// pruneLocked drops the oldest half of the tracked issuers. Called
-// with t.mu held only on the rare overflow path; steady state is
-// bounded by cluster size (≪ seqTrackers).
+// pruneLocked drops expired issuers, then — if none expired — the least
+// recently seen one, bounding memory under adversarial issuer cardinality.
+// Only called on the rare overflow path; steady state is bounded by
+// cluster size (≪ seqTrackers).
 func (t *seqTracker) pruneLocked(now time.Time) {
 	expired := 0
 	for issuer, last := range t.lastSeen {
@@ -183,8 +179,8 @@ func (t *seqTracker) pruneLocked(now time.Time) {
 		}
 	}
 	if expired == 0 {
-		// No expired entries: drop the least recently seen issuer to
-		// bound memory even under adversarial issuer cardinality.
+		// No expired entries: drop the least recently seen issuer to bound
+		// memory even under adversarial issuer cardinality.
 		var oldest string
 		var oldestTime time.Time
 		first := true

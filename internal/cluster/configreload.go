@@ -8,12 +8,12 @@ import (
 	"github.com/bouine-cache/bouine/pkg/api"
 )
 
-// Config-reload fan-out codec (issue #951, phase 2): the reload
-// payload is a generation counter plus a config hash — never the file
-// contents, which keeps secrets out of the gossip channel — so it
-// rides JSON like the hot-set frame. The receiving endpoint applies
-// through the same reload path the admin API uses and never
-// re-broadcasts, so the fan-out cannot loop.
+// Config-reload fan-out codec (issue #951, phase 2): the reload payload is
+// a generation counter plus a config hash — never the file contents, which
+// keeps secrets out of the gossip channel — so it rides JSON like the
+// hot-set frame. The receiving endpoint applies through the same reload
+// path the admin API uses and never re-broadcasts, so the fan-out cannot
+// loop.
 
 const configReloadHashMaxLen = 64 // hex SHA-256
 
@@ -26,9 +26,9 @@ func EncodeConfigReloadHTTP(evt api.ConfigReloadEvent) ([]byte, error) {
 	return json.Marshal(evt)
 }
 
-// DecodeConfigReloadHTTP parses a POST /v1/peer/config/reload body.
-// Unknown fields are rejected so a newer sender cannot smuggle fields
-// an older receiver would silently ignore.
+// DecodeConfigReloadHTTP parses a POST /v1/peer/config/reload body. Unknown
+// fields are rejected so a newer sender cannot smuggle fields an older
+// receiver would silently ignore.
 func DecodeConfigReloadHTTP(body []byte) (api.ConfigReloadEvent, error) {
 	dec := json.NewDecoder(bytes.NewReader(body))
 	dec.DisallowUnknownFields()

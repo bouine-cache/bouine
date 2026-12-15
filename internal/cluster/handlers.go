@@ -14,10 +14,9 @@ import (
 // maxPeerInvalidationBody caps single-event peer invalidation bodies.
 const maxPeerInvalidationBody = 1 << 20
 
-// newPeerInvalidationHandler is the shared body of every single-event
-// peer invalidation endpoint: size-check the body, decode the binary
-// frame, delegate, and write the JSON ack. Only the decoder and the
-// status string differ per event kind.
+// newPeerInvalidationHandler is the shared body of every single-event peer
+// invalidation endpoint: size-check the body, decode the binary frame,
+// delegate, write the JSON ack. Only the decoder and status string differ.
 func newPeerInvalidationHandler[E any](
 	decode func([]byte) (E, error),
 	fn func(E) error,
@@ -60,15 +59,14 @@ func NewPeerRefreshHandler(fn func(api.RefreshEvent) error) fasthttp.RequestHand
 	return newPeerInvalidationHandler(DecodeRefreshHTTP, fn, "refreshed")
 }
 
-// maxPeerSurrogateKeyLen caps the surrogate key in a peer refresh
-// frame. The admin plane already enforces 256 bytes
-// (admin.maxSurrogateKeyLen); this is the peer-side guard against a
-// corrupted or hostile frame asking every node to scan its stores for
-// an unbounded string.
+// maxPeerSurrogateKeyLen caps the surrogate key in a peer refresh frame
+// (the admin plane already enforces 256 bytes): the peer-side guard against
+// a corrupted or hostile frame asking every node to scan its stores for an
+// unbounded string.
 const maxPeerSurrogateKeyLen = 256
 
-// validPeerSurrogateKey applies the same token rules as the admin
-// plane: exact opaque token, no whitespace, commas, or control bytes.
+// validPeerSurrogateKey applies the same token rules as the admin plane:
+// exact opaque token, no whitespace, commas, or control bytes.
 func validPeerSurrogateKey(sk string) bool {
 	if sk == "" || len(sk) > maxPeerSurrogateKeyLen {
 		return false
@@ -82,12 +80,12 @@ func validPeerSurrogateKey(sk string) bool {
 	return true
 }
 
-// NewPeerRefreshSurrogateHandler returns a fasthttp.RequestHandler that
-// decodes binary RefreshSurrogateEvent frames and delegates to fn.
-// Mounted at POST /v1/peer/refresh/surrogate; the receiving node
-// resolves the tag locally, so the fan-out stays one frame per peer.
-// The tag is re-validated here (400 on garbage) because the frame may
-// come from gossip replay or a misbehaving peer, not just the admin API.
+// NewPeerRefreshSurrogateHandler returns a handler that decodes binary
+// RefreshSurrogateEvent frames and delegates to fn. Mounted at POST
+// /v1/peer/refresh/surrogate; the receiving node resolves the tag locally,
+// so the fan-out stays one frame per peer. The tag is re-validated here
+// (400 on garbage) because the frame may come from gossip replay or a
+// misbehaving peer, not just the admin API.
 func NewPeerRefreshSurrogateHandler(fn func(api.RefreshSurrogateEvent) error) fasthttp.RequestHandler {
 	return func(ctx *fasthttp.RequestCtx) {
 		body := ctx.PostBody()
@@ -112,10 +110,10 @@ func NewPeerRefreshSurrogateHandler(fn func(api.RefreshSurrogateEvent) error) fa
 	}
 }
 
-// NewPeerHotSetHandler returns a fasthttp.RequestHandler that decodes
-// HotSetEvent JSON frames and delegates to fn. Mounted at POST
-// /v1/peer/config/hot: the receiving node applies the runtime knob
-// locally and never re-broadcasts (loop-safe by construction).
+// NewPeerHotSetHandler returns a handler that decodes HotSetEvent JSON
+// frames and delegates to fn. Mounted at POST /v1/peer/config/hot: the
+// receiving node applies the runtime knob locally and never re-broadcasts
+// (loop-safe by construction).
 func NewPeerHotSetHandler(fn func(api.HotSetEvent) error) fasthttp.RequestHandler {
 	return newPeerInvalidationHandler(DecodeHotSetHTTP, fn, "set")
 }
@@ -133,8 +131,8 @@ func writePeerOK(ctx *fasthttp.RequestCtx, status string) {
 }
 
 // newPeerInvalidationBatchHandler is the batch counterpart of
-// newPeerInvalidationHandler: decode a batch frame and delegate each
-// event to fn (ADR-0044).
+// newPeerInvalidationHandler: decode a batch frame and delegate each event
+// to fn (ADR-0044).
 func newPeerInvalidationBatchHandler[E any](
 	decode func([]byte) ([]E, error),
 	fn func(E) error,
@@ -177,20 +175,19 @@ func NewPeerRefreshBatchHandler(fn func(api.RefreshEvent) error) fasthttp.Reques
 	return newPeerInvalidationBatchHandler(DecodeRefreshBatchHTTP, fn, "refreshed")
 }
 
-// ErrStaleConfig is returned by a peer reload applier when its own
-// resolved config hash differs from the fan-out event's — ${VAR} env
-// divergence or a different boot file (issue #951 decision 8). The
-// handler maps it to 400 with a stale_config ack so the initiator can
-// tell it apart from a malformed frame.
+// ErrStaleConfig is returned by a peer reload applier when its own resolved
+// config hash differs from the fan-out event's — ${VAR} env divergence or a
+// different boot file (issue #951 decision 8). The handler maps it to 400
+// with a stale_config ack so the initiator can tell it apart from a
+// malformed frame.
 var ErrStaleConfig = fmt.Errorf("stale_config")
 
-// NewPeerConfigReloadHandler returns a fasthttp.RequestHandler that
-// decodes ConfigReloadEvent JSON frames and delegates to fn, writing
-// the fn-returned ack as the response body. Mounted at POST
-// /v1/peer/config/reload: the receiving node applies locally and never
-// re-broadcasts (loop-free, decision 9). A fn error of ErrStaleConfig
-// answers 400 with {"status":"stale_config"}; any other error answers
-// 500.
+// NewPeerConfigReloadHandler returns a handler that decodes ConfigReloadEvent
+// JSON frames and delegates to fn, writing the fn-returned ack as the
+// response. Mounted at POST /v1/peer/config/reload: the receiving node
+// applies locally and never re-broadcasts (loop-free, decision 9). A fn
+// error of ErrStaleConfig answers 400 with {"status":"stale_config"}; any
+// other error answers 500.
 func NewPeerConfigReloadHandler(fn func(api.ConfigReloadEvent) (api.ConfigReloadAck, error)) fasthttp.RequestHandler {
 	return func(ctx *fasthttp.RequestCtx) {
 		body := ctx.PostBody()

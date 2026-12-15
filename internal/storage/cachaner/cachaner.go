@@ -1,45 +1,25 @@
-// Package cachaner implements the cachaner eviction policy — SIEVE
-// with a 3-bit saturating frequency counter.
+// Package cachaner implements the cachaner eviction policy — SIEVE with a 3-bit saturating
+// frequency counter packed into evictor.Entry's ioBits (unused under plain SIEVE), giving hot
+// objects up to 7 second chances per sweep pass vs SIEVE's 1.
 //
-// This extends SIEVE's 1-bit visited field with a 3-bit frequency
-// counter packed into the evictor.Entry's ioBits field (unused under
-// plain SIEVE). The counter gives hot objects up to 7 second chances
-// across sweep passes, vs SIEVE's 1.
-//
-// freq (bits 0-2): 0-7, incremented on each slow-path Access (first
-// access after a sweep pass clears the visited bit). Saturates at
-// maxFreq (7).
-//
-// Eviction sweep (EvictBounded):
-//   - visited=true: clear visited, skip (same as SIEVE — one free pass).
-//   - visited=false, freq>0: freq--, skip (extra second chance from freq).
-//   - visited=false, freq=0: evict (cold entry).
-//
-// The fast path (Get under RLock) checks Entry.Visited() exactly as
-// SIEVE does — zero allocations, no ioBits read. freq is only touched
-// on the slow path (write lock) and during eviction, so no atomic CAS
-// is needed; ioBits is a plain uint32 accessed only under the shard
-// write lock.
-//
-// See ADR-0031 for the pluggable eviction framework.
+// freq (bits 0-2, saturating at 7) increments on each slow-path Access. Eviction sweep:
+// visited=true → clear visited, skip (SIEVE's free pass); visited=false, freq>0 → freq--, skip;
+// visited=false, freq=0 → evict. The RLock fast path checks Visited() exactly like SIEVE (no
+// ioBits read); freq is touched only under the write lock, so no atomics. Framework: ADR-0031.
 package cachaner
 
 import (
 	"github.com/bouine-cache/bouine/internal/storage/evictor"
 )
 
-// ioBits layout: bits 0-2 = freq (0-7). Bits 3-31 are always zero.
-// Because the upper bits are zero, ioBits *is* freq as a raw uint32 —
-// incrementFreq and the eviction decrement use plain arithmetic (+1 /
-// -1) instead of unpack-mask-pack, avoiding the mask, truncate, and
-// OR instructions on every slow-path access and eviction probe.
+// ioBits layout: bits 0-2 = freq (0-7), upper bits always zero — so ioBits *is* freq as a raw
+// uint32 and inc/dec use plain arithmetic (+1/-1), avoiding mask-truncate-pack on every access.
 const (
 	freqMask uint32 = 0x7
 	maxFreq  uint8  = 7
 )
 
-// List is a cachaner eviction list. It is NOT goroutine-safe; the
-// caller (per-shard hot tier) must hold the appropriate lock.
+// List is a cachaner eviction list; NOT goroutine-safe — the caller holds the lock.
 type List[K comparable] struct {
 	head *evictor.Entry[K]
 	tail *evictor.Entry[K]
@@ -71,9 +51,8 @@ func (l *List[K]) Clear() {
 // Len returns the number of entries.
 func (l *List[K]) Len() int { return l.len }
 
-// Access records an access to key. If the key already exists, its freq
-// is incremented (saturating at 7) and visited is set. If not, a new
-// entry is inserted at the head with freq=0.
+// Access records an access: existing entries increment freq (saturating at 7) and set visited;
+// new keys insert at the head with freq=0.
 func (l *List[K]) Access(key K, lookup func(K) *evictor.Entry[K]) (*evictor.Entry[K], bool) {
 	if e := lookup(key); e != nil {
 		l.incrementFreq(e)
@@ -86,19 +65,14 @@ func (l *List[K]) Access(key K, lookup func(K) *evictor.Entry[K]) (*evictor.Entr
 	return e, true
 }
 
-// Evict removes and returns the key of the evicted entry. The probe
-// budget is l.len * (maxFreq + 2): one sweep to clear visited bits,
-// plus up to maxFreq sweeps to exhaust freq second chances, plus one
-// to find a cold entry. This bounds the worst case at O(maxFreq * len)
-// rather than SIEVE's O(2 * len), accounting for the extra second
-// chances the freq counter provides.
+// Evict removes and returns an evicted key. The budget is len*(maxFreq+2): one sweep to clear
+// visited bits, up to maxFreq to exhaust freq chances, one to find a cold entry — O(maxFreq*len)
+// worst case vs SIEVE's O(2*len).
 func (l *List[K]) Evict() (K, bool) {
 	return l.EvictBounded(l.len * (int(maxFreq) + 2))
 }
 
-// EvictBounded removes and returns the key of the evicted entry,
-// scanning at most maxProbes entries. The caller must hold the write
-// lock.
+// EvictBounded removes and returns an evicted key, scanning at most maxProbes (write lock held).
 func (l *List[K]) EvictBounded(maxProbes int) (K, bool) {
 	if l.len == 0 || maxProbes <= 0 {
 		var zero K
@@ -132,9 +106,7 @@ func (l *List[K]) EvictBounded(maxProbes int) (K, bool) {
 
 		bits := cur.IOBits()
 		if bits > 0 {
-			// Extra second chance from freq counter. bits is freq (upper
-			// bits are zero), so a plain decrement is safe — no underflow
-			// because bits > 0 here.
+			// Extra second chance from freq; bits is freq (upper bits zero), so a plain decrement is safe.
 			cur.SetIOBits(bits - 1)
 			l.hand = cur.Prev()
 			if l.hand == nil {
@@ -155,8 +127,7 @@ func (l *List[K]) EvictBounded(maxProbes int) (K, bool) {
 	return zero, false
 }
 
-// Remove explicitly removes an entry from the list (for Delete / reaper
-// / ban operations, not eviction).
+// Remove explicitly removes an entry (Delete/reaper/ban, not eviction).
 func (l *List[K]) Remove(e *evictor.Entry[K]) {
 	if e == nil {
 		return
@@ -168,9 +139,8 @@ func (l *List[K]) Remove(e *evictor.Entry[K]) {
 	l.pool.Put(e)
 }
 
-// Defer moves an entry to the head without changing its visited bit or
-// freq counter, and without returning it to the pool. Used by eviction
-// policies that want to skip an entry and give it another chance.
+// Defer moves an entry to the head unchanged (no pool return) — policies skipping an entry
+// and giving it another chance use this.
 func (l *List[K]) Defer(e *evictor.Entry[K]) {
 	if e == nil {
 		return
@@ -182,13 +152,8 @@ func (l *List[K]) Defer(e *evictor.Entry[K]) {
 	l.pushHead(e)
 }
 
-// incrementFreq increments the freq portion of ioBits, saturating at
-// maxFreq. Called under the write lock; ioBits is a plain uint32 so no
-// atomic operation is needed.
-//
-// Because ioBits holds only freq (upper bits are zero), we can use
-// plain arithmetic: bits+1 is safe as long as bits < 7 (no carry into
-// upper bits), and the early return guarantees that.
+// incrementFreq increments freq, saturating at maxFreq (write lock; plain uint32, no atomics).
+// Upper bits are zero, so bits+1 cannot carry while bits < 7 — the early return guarantees it.
 func (l *List[K]) incrementFreq(e *evictor.Entry[K]) {
 	bits := e.IOBits()
 	if bits >= uint32(maxFreq) {

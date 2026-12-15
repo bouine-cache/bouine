@@ -11,56 +11,23 @@ import (
 	"github.com/bouine-cache/bouine/pkg/header"
 )
 
-// objCodecVersion is the warm-tier object encoding version. It is the
-// first byte of every encoded blob so the decoder can reject blobs
-// written by an incompatible codec (including legacy JSON blobs, which
-// begin with '{' = 0x7B and therefore never collide with a version byte).
-// Version 7 adds PairedKey (16 raw bytes, zero when absent) after the
-// transient-field block (ADR-0068): the Vary resolver's pointer to the
-// variant key whose body it mirrors. It MUST survive the wire — a
-// peer-put of a metadata-only resolver without it stores a resolver
-// that can never serve its mirror. Version 6 added the transient-field
-// block after Pool: the pre-merged CacheControl string, OriginAge, and
-// the gate/serialization flags (HasDate, RespNoCache, RespMustRevalidate,
-// HasConnectionList, HasNoCacheFields). They MUST survive the wire: the
-// peer-put path stored v5-decoded objects with all five flags false,
-// which served a duplicate Date header on every fast-path hit and
-// silently disabled RFC 9111 §5.2.2 revalidation for
-// no-cache/must-revalidate responses (ADR-0053). v5 blobs backfill
-// HasDate and the gate flags from the header map at decode time; v4 and
-// v3 blobs decode as before with KeepGrace=false, Pool="" and an empty
-// VaryValue (v3 only). v6-and-older blobs decode with a zero PairedKey
-// — such resolvers are legacy entries that may still carry their own
-// body.
+// objCodecVersion is the warm-tier object encoding version, the first byte of every blob (legacy
+// JSON blobs start with '{' and never collide). v7: PairedKey (ADR-0068); v6: transient (ADR-0053).
 const objCodecVersion byte = 7
 
-// objCodecVersionV6 is the transient-field-block encoding version,
-// still accepted by the decoder so warm-tier blobs and peer-wire frames
-// written before PairedKey survive a rolling deploy. The v6 layout is
-// identical to v5 plus the transient block; the v7 PairedKey bytes are
-// simply absent.
+// objCodecVersionV6: still accepted (rolling deploys); v5 layout plus the transient block.
 const objCodecVersionV6 byte = 6
 
-// objCodecVersionV5 is the grace-stamps encoding version, still
-// accepted by the decoder so warm-tier blobs and peer-wire frames
-// written before the transient-field block survive a rolling deploy.
-// The v5 layout is identical to v4 plus KeepGrace/Pool; the v6
-// transient block is simply absent.
+// objCodecVersionV5: still accepted (rolling deploys); v4 layout plus KeepGrace/Pool stamps.
 const objCodecVersionV5 byte = 5
 
-// objCodecVersionV4 is the previous encoding version, still accepted by
-// the decoder so warm-tier blobs written before the grace-retention
-// stamps survive an upgrade. New writes always use objCodecVersion.
+// objCodecVersionV4: still accepted so pre-grace-stamp warm blobs survive an upgrade.
 const objCodecVersionV4 byte = 4
 
-// objCodecVersionV3 is the encoding version before VaryValue was added to
-// the wire format. Still accepted: v3 blobs decode with an empty
-// VaryValue (re-derivable from the stored headers on load).
+// objCodecVersionV3: still accepted; blobs decode with an empty VaryValue (re-derived on load).
 const objCodecVersionV3 byte = 3
 
-// objFlagsV6 packs the Object's transient boolean flags into one wire
-// byte (codec v6, ADR-0053). Bit order is arbitrary but fixed; bit 7
-// through bit 5 are reserved for future flags and must be written 0.
+// objFlagsV6 packs the transient boolean flags into one wire byte (ADR-0053); bits 7-5 reserved 0.
 const (
 	objFlagHasDate           byte = 1 << 0
 	objFlagRespNoCache       byte = 1 << 1
@@ -69,57 +36,29 @@ const (
 	objFlagHasNoCacheFields  byte = 1 << 4
 )
 
-// errCorrupt is returned when an encoded object blob is truncated or
-// otherwise malformed. TieredStore.Get treats it as a durable eviction:
-// the blob is removed from the warm tier (tombstone + WAL delete) and
-// the call returns a clean miss so the next Put rewrites it. This is
-// distinct from warm.Get errors (CRC mismatch, segment-not-found),
-// which still propagate as hard errors.
+// errCorrupt marks a malformed blob: TieredStore.Get durably evicts it (tombstone + WAL delete)
+// and returns a clean miss; warm-tier CRC/segment errors still propagate as hard errors.
 var errCorrupt = errors.New("storage: corrupt object blob")
 
-// EncodeObject is the exported form of encodeObject. It serialises an
-// Object into the compact binary form used by the warm tier and the
-// peer-fetch wire protocol (issue #187): a varint-framed metadata header
-// followed by the raw body bytes. The body is written last and
-// length-prefixed so the decoder can alias it directly out of the
-// backing blob without a copy.
-//
-// Stable.
+// EncodeObject serialises an Object into the compact binary form shared by the warm tier and the
+// peer-fetch wire (issue #187); body last, length-prefixed, so the decoder aliases it. Stable.
 func EncodeObject(obj *api.Object) []byte {
 	return encodeObject(obj)
 }
 
-// EncodeObjectInto serialises an Object into the provided buffer,
-// appending to it. Callers can use a sync.Pool to reuse buffers
-// across calls, eliminating per-request allocation on the peer-fetch
-// server path.
-//
-// Stable.
+// EncodeObjectInto appends the encoding to buf for caller-side buffer reuse. Stable.
 func EncodeObjectInto(obj *api.Object, buf []byte) []byte {
 	return encodeObjectInto(obj, buf)
 }
 
-// DecodeObject is the exported form of decodeObject. The returned
-// Object's Body aliases blob (no copy); callers must treat blob as
-// immutable for the object's lifetime. BodySize is set to the inline
-// body length. The transient CacheControl / OriginAge fields are left
-// zero for the caller to re-derive from the headers.
-//
-// Stable.
+// DecodeObject decodes a blob; the returned Body aliases blob (no copy) so it must stay immutable.
+// Transient CacheControl/OriginAge are left zero for the caller to re-derive. Stable.
 func DecodeObject(blob []byte) (*api.Object, error) {
 	return decodeObject(blob)
 }
 
-// encodeObject serialises an Object into the compact binary form used by
-// the warm tier: a varint-framed metadata header followed by the raw
-// body bytes. This replaces json.Marshal, which base64-encoded the body
-// (~33% inflation) and paid reflection cost on every demotion. The body
-// is written last and length-prefixed so decodeObject can alias it
-// directly out of the backing blob without a copy.
-//
-// Fields tagged json:"-" on api.Object (CacheControl, OriginAge) are not
-// stored; they are re-derived from the headers on load, exactly as the
-// JSON path did.
+// encodeObject serialises an Object for the warm tier (replaces json.Marshal's base64 body and
+// reflection cost). Body last and length-prefixed so decodeObject aliases it without a copy.
 func encodeObject(obj *api.Object) []byte {
 	return encodeObjectInto(obj, make([]byte, 0, len(obj.Body)+256))
 }
@@ -135,14 +74,10 @@ func encodeObjectInto(obj *api.Object, buf []byte) []byte {
 	buf = binary.AppendVarint(buf, int64(obj.StaleIfError))
 	buf = appendTime(buf, obj.StoredAt)
 	buf = appendTime(buf, obj.LastModified)
-	// Atomic load: hot.Get increments Hits under the shard lock while
-	// this encoder runs outside it (tiered.writeHotOnlyToWarm), so the
-	// read must pair with the increment's atomic store (issue #218).
+	// Atomic load pairs with hot.Get's locked increment — this encoder runs outside the lock (#218).
 	buf = binary.AppendUvarint(buf, atomic.LoadUint64(&obj.Hits))
 	buf = appendString(buf, obj.ETag)
-	// Grace-retention stamps (ADR-0051, codec v5): 1-byte KeepGrace flag
-	// followed by the Pool name. Written for every object (graced or
-	// not) so the field position is version-stable.
+	// Grace stamps (ADR-0051, v5): KeepGrace flag then Pool name; always written for stable position.
 	if obj.KeepGrace {
 		buf = append(buf, 1)
 	} else {
@@ -150,14 +85,8 @@ func encodeObjectInto(obj *api.Object, buf []byte) []byte {
 	}
 	buf = appendString(buf, obj.Pool)
 
-	// Transient-field block (ADR-0053, codec v6): the pre-merged
-	// Cache-Control string, OriginAge, and the gate/serialization
-	// flags. The header map alone cannot re-derive these faithfully on
-	// every path: buildObject merges multi-line Cache-Control values
-	// and applies CDN-Cache-Control precedence (RFC 9213) at fill time,
-	// so re-deriving from the map can disagree with what was evaluated
-	// at store time. Carrying them also keeps decodeObject O(1) in
-	// header count instead of re-parsing Cache-Control per blob.
+	// Transient block (ADR-0053, v6): the header map cannot re-derive these (fill-time merge and
+	// CDN-Cache-Control precedence, RFC 9213); carrying them also keeps decode O(1) per blob.
 	buf = appendString(buf, obj.CacheControl)
 	buf = binary.AppendVarint(buf, int64(obj.OriginAge))
 	var flags byte
@@ -178,8 +107,7 @@ func encodeObjectInto(obj *api.Object, buf []byte) []byte {
 	}
 	buf = append(buf, flags)
 
-	// PairedKey (codec v7, ADR-0068): fixed 16 bytes, zero when absent.
-	// Written for every object so the field position is version-stable.
+	// PairedKey (v7, ADR-0068): fixed 16 bytes, zero when absent; always written for stable position.
 	buf = append(buf, obj.PairedKey[:]...)
 
 	// Header map: count, then (key, value) per entry.
@@ -202,11 +130,8 @@ func encodeObjectInto(obj *api.Object, buf []byte) []byte {
 	return buf
 }
 
-// decodeObject is the inverse of encodeObject. The returned Object's Body
-// aliases blob (no copy); callers must treat blob as immutable for the
-// object's lifetime. BodySize is set to the inline body length. The
-// transient CacheControl / OriginAge fields are left zero for the caller
-// to re-derive from the headers.
+// decodeObject is the inverse of encodeObject; the returned Body aliases blob (no copy, treat as
+// immutable). Transient CacheControl/OriginAge stay zero for the caller to re-derive.
 func decodeObject(blob []byte) (*api.Object, error) {
 	r := objReader{b: blob}
 
@@ -214,18 +139,10 @@ func decodeObject(blob []byte) (*api.Object, error) {
 	if r.err != nil {
 		return nil, r.err
 	}
-	// v4 adds VaryValue after VaryKey; v3 blobs (pre-upgrade warm tier)
-	// decode unchanged with an empty VaryValue — the field is re-derivable
-	// from the stored headers on load, matching the v3 behavior.
-	// v5 adds the grace-retention stamps after ETag; v4 and v3 blobs
-	// decode with KeepGrace=false and Pool="" — grace cannot engage on
-	// them, matching their pre-upgrade reap behavior (ADR-0051).
-	// v6 adds the transient-field block after Pool (ADR-0053); v5-and
-	// older blobs backfill HasDate and the gate flags from the header
-	// map below.
-	// v7 adds PairedKey after the flags byte (ADR-0068); v6-and-older
-	// blobs decode with a zero PairedKey — a resolver without one is a
-	// legacy entry whose own Body may still be present.
+	// Version compat: v4 added VaryValue (v3 decodes empty, re-derived on load); v5 the grace
+	// stamps — older blobs get KeepGrace=false, Pool="" (ADR-0051); v6 the transient block,
+	// backfilled below for older blobs (ADR-0053); v7 PairedKey — older blobs get zero, a legacy
+	// resolver that may still carry its own body (ADR-0068).
 	if ver != objCodecVersion && ver != objCodecVersionV6 && ver != objCodecVersionV5 && ver != objCodecVersionV4 && ver != objCodecVersionV3 {
 		return nil, fmt.Errorf("storage: unknown object codec version %d", ver)
 	}
@@ -264,11 +181,8 @@ func decodeObject(blob []byte) (*api.Object, error) {
 
 	obj.Header = decodeHeaderMap(&r, r.count())
 
-	// Pre-v6 blobs (rolling-deploy warm tier, in-flight peer frames)
-	// carry no flags byte: backfill via the header map so the fast path
-	// does not synthesize a second Date header on top of the stored one
-	// (the duplicate-Date bug) and the RFC 9111 §5.2.2 gate is restored
-	// for no-cache/must-revalidate responses.
+	// Pre-v6 blobs carry no flags byte: backfill via the header map so the fast path does not
+	// synthesize a duplicate Date and the RFC 9111 §5.2.2 gate is restored.
 	if ver < objCodecVersionV6 {
 		backfillPreV6Flags(obj)
 	}
@@ -298,8 +212,7 @@ func appendString(buf []byte, s string) []byte {
 	return append(buf, s...)
 }
 
-// decodeHeaderMap reads nh (key, value) pairs from r into a sorted
-// header.Map. A zero count yields the empty Map.
+// decodeHeaderMap reads nh (key, value) pairs into a sorted header.Map; zero count yields empty.
 func decodeHeaderMap(r *objReader, nh int) header.Map {
 	if nh <= 0 {
 		return header.Map{}
@@ -314,18 +227,8 @@ func decodeHeaderMap(r *objReader, nh int) header.Map {
 	return hm
 }
 
-// backfillPreV6Flags re-derives the transient flags that codec v6
-// added to the wire format (ADR-0053) for blobs written by older
-// builds: warm-tier entries from before an upgrade and peer frames
-// in flight during a rolling deploy.
-//
-// HasDate comes straight from the header map so the fast path does not
-// synthesize a second Date header on top of the stored one. The
-// RFC 9111 §5.2.2 gate flags are re-parsed from the stored
-// Cache-Control so a no-cache/must-revalidate response never degrades
-// into an unvalidated fresh hit. Bare no-cache="fields" lists set
-// neither gate flag — matching buildObject, which keeps RespNoCache
-// false for field-list no-cache and only pre-computes HasNoCacheFields.
+// backfillPreV6Flags re-derives the v6 transient flags (ADR-0053) for older-build blobs: HasDate
+// from the header map, gate flags from Cache-Control (RFC 9111 §5.2.2) — field-list no-cache sets neither flag.
 func backfillPreV6Flags(obj *api.Object) {
 	obj.HasDate = obj.Header.Has(header.Date)
 	cc := obj.Header.GetAll(header.CacheControl)
@@ -338,9 +241,8 @@ func backfillPreV6Flags(obj *api.Object) {
 	obj.HasNoCacheFields = parsed.NoCacheFields != ""
 }
 
-// appendTime writes a 1-byte presence flag (0 = zero time) followed, when
-// present, by the varint UnixNano. This preserves IsZero() across a round
-// trip, which UnixNano alone cannot (the zero time has no meaningful nanos).
+// appendTime writes a presence flag then varint UnixNano; the flag preserves IsZero() across
+// the round trip (zero time has no meaningful nanos).
 func appendTime(buf []byte, t time.Time) []byte {
 	if t.IsZero() {
 		return append(buf, 0)
@@ -349,9 +251,8 @@ func appendTime(buf []byte, t time.Time) []byte {
 	return binary.AppendVarint(buf, t.UnixNano())
 }
 
-// objReader is a cursor over an encoded blob. Once err is set every
-// subsequent read is a no-op, so callers can decode optimistically and
-// check err once at the end (or at each allocation-sizing boundary).
+// objReader is a cursor over an encoded blob; once err is set every read is a no-op, so callers
+// decode optimistically and check err once at the end.
 type objReader struct {
 	err error
 	b   []byte
@@ -419,14 +320,12 @@ func (r *objReader) time() time.Time {
 	if r.err != nil || present == 0 {
 		return time.Time{}
 	}
-	// Reconstruct in UTC: only the instant matters for freshness math, and
-	// callers that format LastModified already normalise to UTC.
+	// Reconstruct in UTC: only the instant matters for freshness math.
 	return time.Unix(0, r.varint()).UTC()
 }
 
-// count reads a uvarint element count and rejects values larger than the
-// number of bytes remaining. Since every element consumes at least one
-// byte, this bounds allocation sizes against a crafted or corrupt blob.
+// count reads a uvarint element count and rejects values larger than the bytes remaining — every
+// element consumes at least one byte, bounding allocations against corrupt blobs.
 func (r *objReader) count() int {
 	v := r.uvarint()
 	if r.err != nil {

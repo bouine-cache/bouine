@@ -13,15 +13,9 @@ import (
 	"github.com/bouine-cache/bouine/pkg/api"
 )
 
-// tryMmap mmaps the segment file read-only for zero-syscall point reads.
-// Only called on inactive (sealed) segments. The mapping uses MAP_SHARED
-// with MADV_RANDOM for random-access workloads. On failure, seg.mmap stays
-// nil and the segment falls back to pread.
-//
-// seg.mu is acquired to serialize concurrent tryMmap calls from multiple
-// Get goroutines holding s.mu.RLock. Without seg.mu, two goroutines would
-// both pass the atomic nil check, both call Mmap, and waste one mapping.
-// The double-check after acquiring seg.mu prevents the duplicate.
+// tryMmap maps the sealed segment read-only (MAP_SHARED, MADV_RANDOM) for zero-syscall reads;
+// on failure seg.mmap stays nil and reads fall back to pread. seg.mu serializes concurrent
+// callers — the double-check after Lock prevents duplicate mappings.
 func (seg *Segment) tryMmap() {
 	if seg.mmap.Load() != nil {
 		return
@@ -40,10 +34,8 @@ func (seg *Segment) tryMmap() {
 	seg.mmap.Store(&mmapRef{data: data})
 }
 
-// munmap removes the mmap mapping for a segment. The caller MUST hold
-// s.mu.Lock() (Store-level), which prevents concurrent reads and
-// tryMmap calls. Swap(nil) atomically retrieves the old mapping for
-// munmap while clearing the pointer.
+// munmap removes the mapping; caller MUST hold s.mu.Lock (blocks readers and tryMmap).
+// Swap(nil) retrieves the old mapping for munmap while clearing the pointer.
 func (seg *Segment) munmap() {
 	ref := seg.mmap.Swap(nil)
 	if ref == nil {
@@ -52,23 +44,16 @@ func (seg *Segment) munmap() {
 	_ = unix.Munmap(ref.data)
 }
 
-// munmapAll removes mmap mappings for all segments. Used by Compact and Close.
-// The caller MUST hold s.mu.Lock().
+// munmapAll removes all mappings (Compact, Close); caller MUST hold s.mu.Lock().
 func munmapAll(segs []*Segment) {
 	for _, seg := range segs {
 		seg.munmap()
 	}
 }
 
-// readRecordAtMmap reads a record from the mmap'd region. Returns nil, nil
-// if the segment is not mmap'd (caller should fall back to pread).
-// The body is copied out of the mmap region because Compact may munmap
-// the segment after s.mu.RLock is released.
-//
-// seg.mmap.Load() is atomic and race-free. The returned *mmapRef is
-// immutable (set once in tryMmap, never mutated). The underlying mmap
-// memory is valid for the duration of the caller's s.mu.RLock because
-// munmap only happens under s.mu.Lock (in Compact/Close).
+// readRecordAtMmap reads a record from the mapping; nil,nil when unmapped (caller falls back
+// to pread). The body is copied out — Compact may munmap once s.mu.RLock is released. mmap.Load()
+// is race-free, *mmapRef is immutable, and the memory is valid while the caller holds RLock.
 func readRecordAtMmap(seg *Segment, offset int64, size int64) (*Record, error) {
 	ref := seg.mmap.Load()
 	if ref == nil || size <= 0 {
@@ -109,11 +94,8 @@ func readRecordAtMmap(seg *Segment, offset int64, size int64) (*Record, error) {
 	}, nil
 }
 
-// ensureMmapOpened ensures the segment has an mmap mapping if it is inactive.
-// Called lazily from Get for segments that were not mmap'd at creation time
-// (e.g., segments created by compaction or startup WAL replay).
-// The caller MUST hold s.mu (RLock or Lock) and must have already called
-// seg.readers.Add(1) so that fdCache eviction cannot close the fd mid-mmap.
+// ensureMmapOpened lazily maps inactive segments not mmap'd at creation (compaction/replay);
+// caller holds s.mu and has already done seg.readers.Add(1) so the fd survives fdCache eviction.
 func (seg *Segment) ensureMmapOpened(isActive bool) {
 	if isActive || seg.mmap.Load() != nil {
 		return

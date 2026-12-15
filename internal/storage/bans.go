@@ -12,70 +12,37 @@ import (
 	"github.com/bouine-cache/bouine/pkg/header"
 )
 
-// banSnapshot is a compiled, O(1)-rejectable view of the active
-// non-surrogate bans (host, path, prefix, regex, multi-condition).
-// Surrogate-key-only bans — the high-rate tag-invalidation shape — are
-// not compiled here: they live in the incrementally maintained
-// surrogateSet, so a storm of tag bans never recompiles this view.
-// Registration keeps the ordered list (source of truth, used for
-// eager scans); matchesActiveBan consults this snapshot and the
-// surrogate set instead of walking the list.
-//
-// Soundness argument (why rejection is safe): every ban requires at
-// least one non-empty condition — a host pattern, a path pattern, or a
-// surrogate key (admin validation rejects all-empty expressions). A
-// literal ban with host pattern H can only match an object whose
-// X-Bouine-Host equals H; an anchored-prefix ban ^P can only match a
-// host/path with that prefix. So when an object's host and path
-// appear in none of the sets/tries, no literal or prefix ban can match
-// it and only the opaqueBans need evaluation.
-//
-// The check is allocation-free: header values are read once and
-// compared against immutable set members.
+// banSnapshot is the compiled O(1)-rejectable view of non-surrogate bans; surrogate-only bans
+// live in surrogateSet (immune to tag storms). Rejection is sound: every ban carries a non-empty
+// condition, so a full set miss leaves only opaqueBans to evaluate.
 type banSnapshot struct {
-	// hosts/paths map each literal condition to the ban's exemption
-	// time (the normalized registration instant from registerBan: the
-	// original CreatedAt when set, otherwise the moment the ban was
-	// registered). An object matches the ban iff its value equals the
-	// literal AND it is subject (StoredAt not after the exemption
-	// time).
+	// hosts/paths map each literal condition to its ban's exemption time; a match needs equality
+	// AND StoredAt not after the exemption.
 	hosts map[string]time.Time
 	paths map[string]time.Time
-	// hostPrefixes and pathPrefixes hold anchored prefix patterns
-	// ("^/foo/", "^api\\."). A subject matches only if its host/path
-	// starts with the literal prefix; non-matching subjects can be
-	// rejected without regexp evaluation.
+	// hostPrefixes/pathPrefixes hold anchored prefix patterns; HasPrefix pre-filters, the full
+	// predicate decides (the pattern may carry multiple conditions).
 	hostPrefixes []prefixBan
 	pathPrefixes []prefixBan
-	// opaqueBans are the bans that cannot be rejected cheaply: regex
-	// patterns that are not pure anchored literals, or bans carrying
-	// multiple conditions (host AND path AND surrogate) where each
-	// individual condition must be checked in combination. They are
-	// evaluated in registration (oldest-first) order via the stored
-	// predicate, after the cheap sets fail to reject.
+	// opaqueBans cannot be rejected cheaply (non-literal regexes, multi-condition bans); evaluated
+	// oldest-first via the stored predicate after the cheap sets fail to reject.
 	opaqueBans []opaqueBan
 }
 
-// prefixBan is an anchored-prefix pattern compiled to its literal
-// prefix, so membership testing is strings.HasPrefix instead of
-// regexp evaluation.
+// prefixBan is an anchored-prefix pattern compiled to its literal prefix (HasPrefix, not regexp).
 type prefixBan struct {
 	exemptAfter time.Time
 	pred        banPredicate
 	prefix      string
 }
 
-// opaqueBan is a ban evaluated by full predicate, with its exemption
-// instant captured at compile time (a refresh marks the snapshot dirty
-// and recompiles it).
+// opaqueBan is a ban evaluated by full predicate; exemptAfter is captured at compile time.
 type opaqueBan struct {
 	exemptAfter time.Time
 	pred        banPredicate
 }
 
-// compileBanSnapshot derives the O(1) view from the non-surrogate
-// bans, skipping any already past ttl at now (they are pruned from the
-// list by the next sweep; they must not keep matching meanwhile).
+// compileBanSnapshot derives the O(1) view, skipping bans past ttl (the next sweep prunes them).
 func compileBanSnapshot(bans []*activeBan, now time.Time, ttl time.Duration) *banSnapshot {
 	snap := &banSnapshot{}
 	for _, b := range bans {
@@ -107,17 +74,14 @@ func compileBanSnapshot(bans []*activeBan, now time.Time, ttl time.Duration) *ba
 				exemptAfter: exempt,
 			})
 		default:
-			// Opaque, and defensively any surrogate-only ban that
-			// reached the compiler: the predicate walk is always sound.
+			// Opaque, and defensively any surrogate-only ban that reached the compiler: the predicate walk is sound.
 			snap.opaqueBans = append(snap.opaqueBans, opaqueBan{pred: b.pred, exemptAfter: exempt})
 		}
 	}
 	return snap
 }
 
-// literalHostPattern normalizes a literal-classified host pattern to
-// the exact string it matches: plain literals map to themselves,
-// anchored-exact patterns map to their unescaped body.
+// literalHostPattern maps a literal-class host pattern to the exact string it matches.
 func literalHostPattern(pattern string) string {
 	if isAnchoredExact(pattern) {
 		return anchoredExact(pattern)
@@ -133,11 +97,8 @@ func literalPathPattern(pattern string) string {
 	return pattern
 }
 
-// matches reports whether obj is subject to any ban in the snapshot.
-// The cheap checks run first: literal set membership for host and
-// path, then anchored-prefix HasPrefix scans. Only when every cheap
-// check fails to reject does it fall through to the opaqueBans
-// predicate walk.
+// matches reports whether obj is subject to any snapshot ban: literal sets, then prefix scans,
+// then the opaqueBans predicate walk (cheap checks first).
 func (s *banSnapshot) matches(obj *api.Object) bool {
 	if s == nil {
 		return false
@@ -148,11 +109,9 @@ func (s *banSnapshot) matches(obj *api.Object) bool {
 	if s.prefixMatch(obj) {
 		return true
 	}
-	// Opaque bans: full predicate walk, gated by the same exemption
-	// rule as the cheap sets. The predicate's own CreatedAt check only
-	// fires when the ORIGINAL expr.CreatedAt was non-zero; for bans
-	// registered without one (the admin API path), exemptAfter carries
-	// the normalized registration time instead.
+	// Opaque bans: full predicate walk, gated by the same exemption rule as the cheap sets. The
+	// predicate's own CreatedAt check only fires when the ORIGINAL expr.CreatedAt was non-zero;
+	// for bans registered without one (the admin API path) exemptAfter carries registration time.
 	for _, b := range s.opaqueBans {
 		if subjectTo(obj, b.exemptAfter) && b.pred(obj) {
 			return true
@@ -161,9 +120,7 @@ func (s *banSnapshot) matches(obj *api.Object) bool {
 	return false
 }
 
-// literalMatch evaluates the literal set checks: host and path
-// membership with per-ban exemption times. These are the O(1)
-// rejections; a miss here rules out every literal-classified ban.
+// literalMatch evaluates the literal set checks: host/path membership with per-ban exemption times.
 func (s *banSnapshot) literalMatch(obj *api.Object) bool {
 	if len(s.hosts) > 0 {
 		if exempt, hit := s.hosts[obj.Header.Get(header.XBouineHost)]; hit && subjectTo(obj, exempt) {
@@ -178,9 +135,7 @@ func (s *banSnapshot) literalMatch(obj *api.Object) bool {
 	return false
 }
 
-// prefixMatch evaluates the anchored-prefix bans: HasPrefix is a
-// sound pre-filter, and on a hit the full predicate applies (the
-// pattern may carry multiple conditions).
+// prefixMatch evaluates anchored-prefix bans; HasPrefix pre-filters, the full predicate decides.
 func (s *banSnapshot) prefixMatch(obj *api.Object) bool {
 	if len(s.hostPrefixes) > 0 {
 		host := obj.Header.Get(header.XBouineHost)
@@ -201,12 +156,8 @@ func (s *banSnapshot) prefixMatch(obj *api.Object) bool {
 	return false
 }
 
-// subjectTo reports whether obj is subject to a ban whose exemption
-// time is exempt (the ban's normalized registration instant; zero
-// would mean the ban has no exemption and everything is subject).
-// Objects stored after the exemption time are not subject — RFC 9111
-// §4.4 invalidation only removes responses that existed at
-// invalidation time.
+// subjectTo reports whether obj is subject to a ban exempted at exempt (zero means all subject):
+// objects stored after the exemption are not (RFC 9111 §4.4 invalidation semantics).
 func subjectTo(obj *api.Object, exempt time.Time) bool {
 	return exempt.IsZero() || !obj.StoredAt.After(exempt)
 }
@@ -217,15 +168,11 @@ type banClass int
 const (
 	// banClassOpaque means the ban needs full predicate evaluation.
 	banClassOpaque banClass = iota
-	// banClassLiteralHost: single literal host pattern, no other
-	// conditions — membership via hosts set.
+	// banClassLiteralHost: single literal host pattern, no other conditions (hosts set).
 	banClassLiteralHost
-	// banClassLiteralPath: single literal path pattern, no other
-	// conditions — membership via paths set.
+	// banClassLiteralPath: single literal path pattern, no other conditions (paths set).
 	banClassLiteralPath
-	// banClassLiteralSurrogate: single surrogate key, no patterns —
-	// membership via the surrogateSet (never compiled into the
-	// snapshot).
+	// banClassLiteralSurrogate: single surrogate key (surrogateSet; never compiled into the snapshot).
 	banClassLiteralSurrogate
 	// banClassPrefixHost: single anchored-prefix host pattern.
 	banClassPrefixHost
@@ -233,12 +180,8 @@ const (
 	banClassPrefixPath
 )
 
-// classifyBan inspects the compiled ban's pattern fields. A ban with
-// exactly one non-empty condition is classified by that condition;
-// multi-condition bans are opaque (each set check alone cannot decide
-// them, and misclassifying them would wrongly reject... rather, would
-// wrongly MATCH objects whose other conditions fail — a soundness
-// break — so they take the predicate path).
+// classifyBan classifies a single-condition ban by that condition; multi-condition bans are
+// opaque (a set check alone cannot decide them — misclassifying would wrongly match objects).
 func classifyBan(e banPattern) banClass {
 	n := 0
 	var class banClass
@@ -273,19 +216,14 @@ func classifyBan(e banPattern) banClass {
 			return banClassPrefixPath
 		}
 	case banClassLiteralSurrogate:
-		// A surrogate key is an exact token, never a pattern: a
-		// surrogate-only ban is always a literal set member.
+		// A surrogate key is an exact token: surrogate-only bans are always literal set members.
 		return banClassLiteralSurrogate
 	}
 	return banClassOpaque
 }
 
-// isAnchoredPrefix reports whether pattern is a regexp of the form
-// ^literal where literal consists only of literal characters and
-// escaped characters (\. is the common case in hostnames). Such a
-// pattern matches exactly the strings with the given literal prefix,
-// so strings.HasPrefix is a sound equivalent for rejection (and a
-// sound pre-filter for matching).
+// isAnchoredPrefix reports whether pattern is ^literal (literals and escapes only, \. the common
+// host case); HasPrefix is then a sound equivalent for rejection and pre-filter for matching.
 func isAnchoredPrefix(pattern string) bool {
 	if len(pattern) < 2 || pattern[0] != '^' || pattern[len(pattern)-1] == '$' {
 		return false
@@ -294,16 +232,13 @@ func isAnchoredPrefix(pattern string) bool {
 	return ok
 }
 
-// anchoredPrefix strips the ^ anchor and unescapes the body. Callers
-// must have verified isAnchoredPrefix.
+// anchoredPrefix strips the ^ anchor and unescapes; callers must have verified isAnchoredPrefix.
 func anchoredPrefix(pattern string) string {
 	lit, _ := literalOfBody(pattern[1:])
 	return lit
 }
 
-// isAnchoredExact reports whether pattern is ^literal$ where the body
-// consists only of literal and escaped characters. Such a pattern
-// matches exactly one string, so map equality is a sound equivalent.
+// isAnchoredExact reports whether pattern is ^literal$ — it matches exactly one string.
 func isAnchoredExact(pattern string) bool {
 	if len(pattern) < 3 || pattern[0] != '^' || pattern[len(pattern)-1] != '$' {
 		return false
@@ -312,23 +247,17 @@ func isAnchoredExact(pattern string) bool {
 	return ok
 }
 
-// anchoredExact strips ^/$ and unescapes the body. Callers must have
-// verified isAnchoredExact.
+// anchoredExact strips ^/$ and unescapes; callers must have verified isAnchoredExact.
 func anchoredExact(pattern string) string {
 	lit, _ := literalOfBody(pattern[1 : len(pattern)-1])
 	return lit
 }
 
-// regexpMetachars lists the characters that carry special meaning when
-// unescaped in a Go regexp.
+// regexpMetachars lists characters with special meaning unescaped in a Go regexp.
 const regexpMetachars = `\.+*?()|[]{}^$`
 
-// literalOfBody scans a pattern body (anchors stripped) and returns
-// its literal interpretation: every unescaped ordinary character and
-// every escaped character (\\. is the hostname case) contributes its
-// literal byte. It reports ok=false when the body contains an
-// unescaped metacharacter — the pattern then has real regex operators
-// and cannot be represented as a literal or prefix.
+// literalOfBody returns a pattern body's literal interpretation (escaped chars contribute their
+// literal byte); ok=false when an unescaped metachar makes it a real regex.
 func literalOfBody(body string) (string, bool) {
 	var b strings.Builder
 	b.Grow(len(body))
@@ -351,54 +280,25 @@ func literalOfBody(body string) (string, bool) {
 	return b.String(), true
 }
 
-// banListState is the lazy ban state: the authoritative ordered ban
-// list plus the two read-side views the hit path consults without the
-// mutex — the compiled snapshot of non-surrogate bans and the
-// surrogate set.
-//
-// Cost model (all writers hold mu; readers never do):
-//   - register: O(1) amortized. Dedup is a map lookup, eviction drops
-//     the list head by reslicing, expired heads are popped as they
-//     surface. A surrogate-only ban touches one surrogate-set shard; any
-//     other ban marks the snapshot dirty.
-//   - snapshot rebuild: O(non-surrogate bans), lazy (next read after a
-//     dirty mark), so tag-invalidation storms never pay it.
-//   - pruneExpired (reaper tick): O(list) sweep, off the hit and
-//     registration paths.
-//
-// A ban whose TTL lapses while it is not at the list head keeps
-// matching until the next reaper sweep or until it reaches the head.
-// That only over-invalidates (the ban was active and still exempts
-// objects stored after it); it never under-invalidates.
+// banListState holds the authoritative ban list plus the mutex-free views (compiled snapshot,
+// surrogate set) the hit path consults; lapsed non-head bans over-invalidate until the next sweep.
 type banListState struct {
-	// snap is published atomically so the hit path reads it without
-	// the mutex: every cache hit (hot and warm tiers, fast path
-	// included) consults it, and the mutex serializes all cores on one
-	// cache line where an uncontended load does not (issue #757).
+	// snap is atomic so every hit reads it lock-free; a mutex would serialize all cores (#757).
 	snap atomic.Pointer[banSnapshot]
-	// index maps each active pattern to its ban: O(1) dedup of
-	// re-issued bans, and the membership test for list-derived views.
+	// index maps each active pattern to its ban: O(1) dedup of re-issued bans.
 	index map[banPattern]*activeBan
 	// surr enforces surrogate-only bans, the high-rate shape.
 	surr surrogateSet
-	// list holds every active ban in registration order (oldest
-	// first). Evicting the head reslices (O(1)); append's growth
-	// reallocates and drops the consumed prefix, so the backing array
-	// stays bounded at a small multiple of the cap.
+	// list holds every active ban, oldest-first; head eviction reslices, append drops the prefix.
 	list []*activeBan
-	// rest is the non-surrogate subset of list, in registration order:
-	// the only input of the snapshot compile.
+	// rest is the non-surrogate subset of list in order — the snapshot compile's only input.
 	rest []*activeBan
-	// ttl is how long a ban stays in the list before prune paths drop
-	// it. Zero applies DefaultBanTTL. Configured per store via
-	// HotConfig.BanTTL (invalidation.ban_ttl) so operators can bound the
-	// blast radius of an over-broad ban.
+	// ttl bounds a ban's list lifetime; zero applies DefaultBanTTL (HotConfig.BanTTL).
 	ttl time.Duration
 	// capacity bounds the list. Zero applies banListCap.
 	capacity int
 	mu       sync.Mutex
-	// dirty records that rest changed since snap was compiled. Atomic
-	// so the lock-free snapshot() can check it without the mutex.
+	// dirty records rest changed since snap was compiled; atomic so snapshot() checks it lock-free.
 	dirty atomic.Bool
 }
 
@@ -416,49 +316,28 @@ func (b *banListState) capOrDefault() int {
 	return b.capacity
 }
 
-// setTTL replaces the configured ban TTL at runtime (the hot-config
-// surface, `bouine config set cluster.ban_ttl`). The mutex makes the
-// swap atomic with the prune and register paths that read it; a new
-// TTL also re-bounds bans already in the list on their next prune.
+// setTTL replaces the ban TTL at runtime (bouine config set cluster.ban_ttl); atomic under mu.
 func (b *banListState) setTTL(d time.Duration) {
 	b.mu.Lock()
 	b.ttl = d
 	b.mu.Unlock()
 }
 
-// currentTTL reports the configured TTL; zero means the built-in
-// default (DefaultBanTTL) applies.
+// currentTTL reports the configured TTL; zero means DefaultBanTTL applies.
 func (b *banListState) currentTTL() time.Duration {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	return b.ttl
 }
 
-// register adds (or refreshes) a ban in O(1) amortized time.
-//
-// A re-issued pattern refreshes the existing ban in place: its TTL
-// anchor and exemption instant move to createdAt, keeping its list
-// position. A new pattern appends; a full list evicts its head (the
-// oldest registration). Expired bans at the head are popped first.
-//
-// Surrogate-only bans are published to the surrogate set immediately,
-// so the very next lookup enforces them. Other bans mark the snapshot
-// dirty; the rebuild happens on the next snapshot() read, which
-// amortizes a registration batch into one compile — enforcement is
-// unchanged, the first lookup after registration reads a fresh
-// snapshot and sees the new ban.
+// register adds or refreshes a ban in O(1) amortized (re-issues refresh in place; a full list
+// evicts its head). Surrogate-only bans publish immediately; others just mark the snapshot dirty.
 func (b *banListState) register(expr api.BanExpr, pred banPredicate, createdAt time.Time) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	pat := patternOf(expr)
-	// exemptAfter is the normalized createdAt: the ban's original
-	// CreatedAt when set, or the registration instant otherwise (the
-	// admin API path — registerBan normalizes zero to time.Now()).
-	// Objects stored after it are not subject to the ban (RFC 9111
-	// §4.4: invalidation only removes responses that existed at
-	// invalidation time). A zero value here would mean "no exemption
-	// ever", which turned any over-broad ban (e.g. host_regex ".*")
-	// into a permanent poison for every later fill.
+	// exemptAfter is the normalized createdAt (RFC 9111 §4.4: objects stored later are not
+	// subject); zero would let an over-broad ban (host_regex ".*") poison every later fill.
 	exemptAfter := createdAt
 	b.popExpiredHeadLocked(time.Now())
 	if ban := b.index[pat]; ban != nil {
@@ -492,9 +371,7 @@ func (b *banListState) register(expr api.BanExpr, pred banPredicate, createdAt t
 	b.dirty.Store(true)
 }
 
-// popExpiredHeadLocked evicts expired bans from the head of the list.
-// Amortized O(1): each ban is popped at most once. The mutex must be
-// held.
+// popExpiredHeadLocked evicts expired head bans, amortized O(1); the mutex must be held.
 func (b *banListState) popExpiredHeadLocked(now time.Time) {
 	ttl := b.ttlOrDefault()
 	for len(b.list) > 0 && now.Sub(b.list[0].created) >= ttl {
@@ -502,8 +379,7 @@ func (b *banListState) popExpiredHeadLocked(now time.Time) {
 	}
 }
 
-// evictHeadLocked drops the oldest ban from the list and every view.
-// The mutex must be held and the list non-empty.
+// evictHeadLocked drops the oldest ban from the list and every view; mutex held, list non-empty.
 func (b *banListState) evictHeadLocked() {
 	ban := b.list[0]
 	b.list[0] = nil // release the ban for GC; the slot is unreachable after the reslice
@@ -513,9 +389,7 @@ func (b *banListState) evictHeadLocked() {
 		b.surr.remove(ban.pattern.surrogateKey, ban)
 		return
 	}
-	// rest keeps list order and the list head is the oldest ban of
-	// all, so an evicted non-surrogate head is rest's head too: reslice
-	// it off in O(1), like the list.
+	// An evicted non-surrogate head is also rest's head (same order); reslice it off in O(1).
 	if len(b.rest) > 0 && b.rest[0] == ban {
 		b.rest[0] = nil
 		b.rest = b.rest[1:]
@@ -525,10 +399,8 @@ func (b *banListState) evictHeadLocked() {
 	b.dirty.Store(true)
 }
 
-// pruneExpired sweeps every ban older than the TTL out of the list
-// and its views, then recompiles the snapshot. Called by the TTL
-// reaper each tick so a quiet day after a storm does not keep taxing
-// hits for the full 24 h window. O(list), off the hit path.
+// pruneExpired sweeps bans older than the TTL out of the list and views, then recompiles; called
+// by the TTL reaper each tick (O(list), off the hit path).
 func (b *banListState) pruneExpired(now time.Time) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -557,22 +429,11 @@ func (b *banListState) pruneExpired(now time.Time) {
 	b.rebuildLocked(now)
 }
 
-// emptyBanSnapshot is the shared zero-view served before the first
-// compile (a zero-value banListState never rebuilt its snapshot).
+// emptyBanSnapshot is the shared zero view served before the first compile.
 var emptyBanSnapshot = &banSnapshot{}
 
-// snapshot returns the current compiled view without ever parking the
-// caller on the mutex. Clean (steady) state: one atomic load. When
-// registrations have marked the state dirty, exactly one caller wins the
-// TryLock and recompiles while the rest keep serving the previous
-// snapshot — enforcement lags by at most one rebuild (~µs) during a
-// registration batch, where the previous design parked every concurrent
-// hit behind that same rebuild. The TryLock loser's fallback chain
-// covers the pre-first-compile zero value.
-//
-// The amortization contract is preserved: a batch of N registrations
-// still costs one rebuild, now paid by whichever hit first observes the
-// dirty flag instead of by all of them (issue #757).
+// snapshot returns the compiled view lock-free: clean state is one atomic load; a dirty state has
+// one TryLock winner rebuild while the rest keep serving the previous view (amortized, #757).
 func (b *banListState) snapshot() *banSnapshot {
 	if s := b.snap.Load(); s != nil && !b.dirty.Load() {
 		return s
@@ -589,16 +450,13 @@ func (b *banListState) snapshot() *banSnapshot {
 	return emptyBanSnapshot
 }
 
-// rebuildLocked recompiles the snapshot from the non-surrogate bans
-// and clears the dirty flag. O(len(rest)). The mutex must be held.
+// rebuildLocked recompiles the snapshot from rest and clears dirty; the mutex must be held.
 func (b *banListState) rebuildLocked(now time.Time) {
 	b.snap.Store(compileBanSnapshot(b.rest, now, b.ttlOrDefault()))
 	b.dirty.Store(false)
 }
 
-// matches reports whether obj is subject to any active ban: the
-// compiled snapshot first, then one surrogate-set lookup per surrogate
-// key on obj. Lock-free and allocation-free.
+// matches reports whether obj is subject to any active ban (snapshot + surrogate set); lock-free.
 func (b *banListState) matches(obj *api.Object) bool {
 	return b.snapshot().matches(obj) || b.surr.matches(obj)
 }
@@ -610,11 +468,8 @@ func (b *banListState) len() int {
 	return len(b.list)
 }
 
-// descriptors returns the active bans obj is subject to, in
-// registration (oldest-first) order, shaped for the wire (issue #814's
-// explain plane). Read-only: no pruning, no eviction, no dirty
-// marking — the same exemption rule and predicates the hit path
-// enforces, asked as a question instead of applied as an action.
+// descriptors returns the active bans obj is subject to, oldest-first, wire-shaped for the
+// explain plane (#814); read-only — the same rules the hit path enforces, asked not applied.
 func (b *banListState) descriptors(obj *api.Object, now time.Time) []BanDescriptor {
 	if obj == nil {
 		return nil
@@ -641,14 +496,10 @@ func (b *banListState) descriptors(obj *api.Object, now time.Time) []BanDescript
 	return out
 }
 
-// surrogateSetMinShards is the surrogate set's minimum shard count.
-// The table is sized to about two bans per shard at the list's
-// capacity (see newSurrogateTable), so both a registration's shard
-// copy and a lookup's binary search stay O(1) at any cap.
+// surrogateSetMinShards floors the shard count; ~2 bans per shard keeps updates/lookups O(1).
 const surrogateSetMinShards = 1024
 
-// surrogateSetSeed keys the shard hash. Process-wide: shard placement
-// only needs to be stable within one process.
+// surrogateSetSeed keys the shard hash; placement only needs in-process stability.
 var surrogateSetSeed = maphash.MakeSeed()
 
 // surrogateEntry maps one surrogate key to its ban.
@@ -657,19 +508,14 @@ type surrogateEntry struct {
 	key string
 }
 
-// surrogateShard is one immutable shard: entries sorted by key. A
-// small sorted slice instead of a map keeps the read to one hash
-// (shard selection) plus a short scan over contiguous memory, and makes
-// a copy-on-write update a single allocation.
+// surrogateShard is one immutable sorted shard: contiguous reads, single-allocation copy-on-write.
 type surrogateShard []surrogateEntry
 
 func compareSurrogateEntry(e surrogateEntry, key string) int {
 	return strings.Compare(e.key, key)
 }
 
-// find returns the ban for key, or nil. Shards hold ~2 entries, so a
-// linear scan (length check first, then bytes) beats a binary search's
-// call overhead; larger shards fall back to the search.
+// find returns the ban for key; ~2-entry shards favor a linear scan, larger ones binary search.
 func (sh surrogateShard) find(key string) *activeBan {
 	if len(sh) <= 8 {
 		for i := range sh {
@@ -685,19 +531,13 @@ func (sh surrogateShard) find(key string) *activeBan {
 	return nil
 }
 
-// surrogateSet enforces surrogate-only bans with lock-free,
-// allocation-free reads. Each shard is an immutable sorted slice
-// published through an atomic pointer; writers (serialized by
-// banListState.mu) copy the one shard they change and swap it in, so a
-// registration costs one small copy instead of a full snapshot
-// recompile, and is visible to the very next read. A refresh rewrites
-// the shared ban's atomic exemption instant and copies nothing.
+// surrogateSet enforces surrogate-only bans with lock-free, alloc-free reads: writers copy the
+// one shard they change and swap it in (visible to the next read); a refresh copies nothing.
 type surrogateSet struct {
 	table atomic.Pointer[surrogateTable]
 }
 
-// surrogateTable is the shard array, allocated on the first put and
-// sized from the list capacity; it is never resized.
+// surrogateTable is the shard array, allocated on first put from the list capacity; never resized.
 type surrogateTable struct {
 	shards []atomic.Pointer[surrogateShard]
 	mask   uint64
@@ -726,9 +566,7 @@ func (t *surrogateTable) load(key string) surrogateShard {
 	return nil
 }
 
-// put publishes key → ban, allocating the table for capacity on first
-// use. Caller holds banListState.mu and guarantees key is not already
-// present (the pattern index dedups first).
+// put publishes key → ban; caller holds mu and guarantees the key is absent (index dedups first).
 func (s *surrogateSet) put(key string, ban *activeBan, capacity int) {
 	t := s.table.Load()
 	if t == nil {
@@ -744,8 +582,7 @@ func (s *surrogateSet) put(key string, ban *activeBan, capacity int) {
 	t.shard(key).Store(&next)
 }
 
-// remove unpublishes key if it still maps to ban. Caller holds
-// banListState.mu.
+// remove unpublishes key if it still maps to ban; caller holds banListState.mu.
 func (s *surrogateSet) remove(key string, ban *activeBan) {
 	t := s.table.Load()
 	if t == nil {
@@ -766,8 +603,7 @@ func (s *surrogateSet) remove(key string, ban *activeBan) {
 	t.shard(key).Store(&next)
 }
 
-// matches reports whether any of obj's surrogate keys has an active
-// ban obj is subject to.
+// matches reports whether any of obj's surrogate keys has an active ban obj is subject to.
 func (s *surrogateSet) matches(obj *api.Object) bool {
 	if len(obj.SurrogateKeys) == 0 {
 		return false
@@ -784,10 +620,8 @@ func (s *surrogateSet) matches(obj *api.Object) bool {
 	return false
 }
 
-// subjectToNanos is subjectTo for an exemption instant encoded as by
-// activeBan.setExemptAfter (noExemption = zero time). It compares
-// time.Time values rather than obj.StoredAt.UnixNano(), which is
-// undefined for a zero StoredAt.
+// subjectToNanos is subjectTo for an exemption encoded by activeBan.setExemptAfter; it compares
+// time.Time values because obj.StoredAt.UnixNano() is undefined for a zero StoredAt.
 func subjectToNanos(obj *api.Object, exempt int64) bool {
 	return exempt == noExemption || !obj.StoredAt.After(time.Unix(0, exempt))
 }

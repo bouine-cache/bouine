@@ -1,27 +1,17 @@
-// Package sieve implements the SIEVE cache eviction policy.
-//
-// SIEVE is a simple, near-LRU-K algorithm with O(1) amortized per
-// operation and O(maxSweepProbes) worst case. It uses a doubly-linked
-// list of entries with a single "visited" bit. A hand pointer sweeps
-// the list; entries with visited=true get a second chance (visited
-// cleared), entries with visited=false are evicted.
-//
-// This package implements ONLY the SIEVE policy. Both hot and warm tiers
-// use it via the evictor.List interface. See ADR-0031 for the pluggable
-// eviction framework.
-//
-// Reference: "SIEVE is Simpler than LRU: an Efficient Turn-Key
-// Eviction Algorithm for Web Caches" (Zhang et al., NSDI 2024).
+// Package sieve implements the SIEVE cache eviction policy: near-LRU-K, O(1) amortized with
+// O(maxSweepProbes) worst case, over a doubly-linked list with a single visited bit and a hand
+// pointer — visited entries get a second chance (bit cleared), unvisited ones are evicted. Only
+// SIEVE lives here; both tiers use it via evictor.List (pluggable framework: ADR-0031).
+// Reference: "SIEVE is Simpler than LRU: an Efficient Turn-Key Eviction Algorithm for Web
+// Caches" (Zhang et al., NSDI 2024).
 package sieve
 
 import (
 	"github.com/bouine-cache/bouine/internal/storage/evictor"
 )
 
-// List is a SIEVE eviction list. It is NOT goroutine-safe; the caller
-// (the per-shard hot tier or the warm tier) must hold the appropriate
-// lock for all mutations. Reads of the visited bit via Entry.Visited()
-// are safe under the shard read lock.
+// List is a SIEVE eviction list; NOT goroutine-safe — the caller (per-shard hot tier or warm
+// tier) holds the lock for mutations. Visited() reads are safe under the shard read lock.
 type List[K comparable] struct {
 	head *evictor.Entry[K]
 	tail *evictor.Entry[K]
@@ -35,10 +25,7 @@ func NewList[K comparable]() *List[K] {
 	return &List[K]{pool: evictor.NewEntryPool[K]()}
 }
 
-// Clear removes all entries from the list, returning them to the pool.
-// The hand, head, and tail are reset to nil and len to 0. Use this to
-// rebuild a list in-place (e.g. during compaction) without allocating a
-// fresh List and losing the pooled entries.
+// Clear removes all entries to the pool, resetting the list in place (compaction reuse).
 func (l *List[K]) Clear() {
 	for l.head != nil {
 		e := l.head
@@ -54,10 +41,7 @@ func (l *List[K]) Clear() {
 // Len returns the number of entries.
 func (l *List[K]) Len() int { return l.len }
 
-// Access records an access to key. If the key already exists in the
-// list its visited bit is set. If not, a new entry is inserted at the
-// head and returned.
-//
+// Access records an access: existing entries get visited set; new keys insert at the head.
 // Returns the entry and whether it was newly inserted.
 func (l *List[K]) Access(key K, lookup func(K) *evictor.Entry[K]) (*evictor.Entry[K], bool) {
 	if e := lookup(key); e != nil {
@@ -70,20 +54,11 @@ func (l *List[K]) Access(key K, lookup func(K) *evictor.Entry[K]) (*evictor.Entr
 	return e, true
 }
 
-// EvictBounded removes and returns the key of the evicted entry,
-// scanning at most maxProbes entries. The caller must hold the write
-// lock as for Evict.
-//
-// When maxProbes is smaller than the list length, the sweep may return
-// (zero, false) even if evictable entries exist elsewhere in the list.
-// The caller handles this by treating it as a temporary budget
-// overshoot (hot tier) or an ErrOverBudget rejection (warm tier). The
-// hand advances and clears visited bits during the capped sweep, so
-// the next call resumes from the advanced position and typically finds
-// an evictable entry within a few probes.
-//
-// Returns the evicted key and true, or the zero value and false if
-// the list is empty or no evictable entry is found within maxProbes.
+// EvictBounded removes and returns an evicted key, scanning at most maxProbes entries (write
+// lock held as for Evict). A capped sweep may return (zero, false) with evictable entries
+// elsewhere — callers treat that as a budget overshoot (hot tier) or ErrOverBudget (warm tier).
+// The hand advances and clears visited during the sweep, so the next call resumes near its
+// position and typically finds a victim within a few probes.
 func (l *List[K]) EvictBounded(maxProbes int) (K, bool) {
 	if l.len == 0 || maxProbes <= 0 {
 		var zero K
@@ -124,8 +99,7 @@ func (l *List[K]) EvictBounded(maxProbes int) (K, bool) {
 	return zero, false
 }
 
-// Remove explicitly removes an entry from the list (for Delete
-// operations, not eviction).
+// Remove explicitly removes an entry (Delete operations, not eviction).
 func (l *List[K]) Remove(e *evictor.Entry[K]) {
 	if e == nil {
 		return

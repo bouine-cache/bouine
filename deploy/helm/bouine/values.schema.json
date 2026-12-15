@@ -721,8 +721,9 @@
       "default": 30
     },
     "goMemLimit": {
-      "description": "Go runtime GOMEMLIMIT. Leave empty to auto-compute as 75% of resources.limits.memory.",
+      "description": "Go runtime GOMEMLIMIT. Leave empty to auto-compute as 75% of resources.limits.memory, or set \"off\" to disable the limit. Otherwise an integer byte count with an optional binary (KiB, MiB, GiB, TiB) or decimal (KB, MB, GB, TB) suffix. Fractional values such as 1.8GiB are rejected: the Go runtime throws before main runs, so bouine cannot validate them at startup.",
       "type": "string",
+      "pattern": "^(off|[0-9]+([KMGT]i?B)?)?$",
       "default": ""
     },
     "goGC": {

@@ -2,30 +2,20 @@ package cache
 
 import "strings"
 
-// uaBypass holds a route's compiled cache.bypass_on_user_agent
-// patterns (issue #771, ADR-0055). nil (or empty globs) means the route
-// has no patterns: both request-path gates are then a single nil
-// check, and pattern-less routes are bit-for-bit unchanged.
+// uaBypass holds a route's compiled cache.bypass_on_user_agent patterns (issue #771, ADR-0055);
+// nil means no patterns — both request-path gates are then a single nil check.
 type uaBypass struct {
 	globs []uaGlob
 }
 
-// uaGlob is one compiled pattern: the literal runs between `*`
-// wildcards, ASCII-lowercased at compile time (handler build, cold
-// path). Matching is ASCII-case-insensitive against the full
-// User-Agent string: `*` matches any run of bytes (including `/` —
-// deliberately unlike path.Match, whose `*` stops at `/` and would
-// break `Bot/1.0`-shaped patterns). All other characters are literal.
+// uaGlob is one compiled pattern: literal runs between `*` wildcards, ASCII-lowercased at compile.
+// `*` matches any byte run including `/` (path.Match's `*` would break `Bot/1.0` patterns).
 type uaGlob struct {
 	segs [][]byte
 }
 
-// compileUABypass compiles the validated pattern list into a matcher.
-// The config layer (validateBypassOnUserAgent) rejects malformed
-// entries at load time; defensively, compile skips empty patterns and
-// any pattern made only of `*` wildcards (lone `*`, `**`, `***` — all
-// segments empty) so a hand-built HandlerConfig can never turn into
-// "bypass everything".
+// compileUABypass compiles the validated pattern list; defensively skips empty and all-wildcard
+// patterns (lone `*`, `**`) so a hand-built HandlerConfig can never become "bypass everything".
 func compileUABypass(patterns []string) *uaBypass {
 	if len(patterns) == 0 {
 		return nil
@@ -49,10 +39,7 @@ func compileUABypass(patterns []string) *uaBypass {
 		}
 		segs := make([][]byte, len(rawSegs))
 		for i, seg := range rawSegs {
-			// ASCII-fold, not strings.ToLower: the matcher folds the
-			// subject with the same byte-wise rule, so non-ASCII bytes
-			// compare byte-exact on both sides (a Unicode-aware lower
-			// here would over-match subjects the matcher cannot fold).
+			// ASCII-fold, not ToLower: the subject folds likewise; non-ASCII stays byte-exact.
 			b := []byte(seg)
 			for j := range b {
 				b[j] = foldASCII(b[j])
@@ -67,9 +54,7 @@ func compileUABypass(patterns []string) *uaBypass {
 	return &uaBypass{globs: globs}
 }
 
-// matchBytes reports whether the User-Agent (slow path: fasthttp Peek
-// bytes) matches any compiled pattern. Zero allocations: the loop
-// reads the caller's slice directly.
+// matchBytes reports whether the User-Agent (slow path: fasthttp Peek bytes) matches; zero allocs.
 func (b *uaBypass) matchBytes(ua []byte) bool {
 	for i := range b.globs {
 		if uaGlobMatch(b.globs[i], ua) {
@@ -79,10 +64,7 @@ func (b *uaBypass) matchBytes(ua []byte) bool {
 	return false
 }
 
-// matchString reports whether the User-Agent (fast path:
-// RawRequest.Header string, an alias of the connection read buffer)
-// matches any compiled pattern. Zero allocations: no []byte
-// conversion.
+// matchString is matchBytes over the fast path's RawRequest.Header string; zero allocs.
 func (b *uaBypass) matchString(ua string) bool {
 	for i := range b.globs {
 		if uaGlobMatch(b.globs[i], ua) {
@@ -92,13 +74,8 @@ func (b *uaBypass) matchString(ua string) bool {
 	return false
 }
 
-// uaGlobMatch reports whether ua matches g. Generic over the two
-// representations the request path holds the User-Agent in: []byte
-// (slow path Peek) and string (fast path RawRequest.Header) — two
-// static instantiations of the same loop, no boxing, no allocation.
-// An exact pattern (no `*`) must match the whole string, not a
-// substring; operators wanting substring semantics write
-// `*Pattern*`.
+// uaGlobMatch reports whether ua matches g — generic over []byte and string (no boxing, no alloc).
+// An exact pattern (no `*`) must match the whole string; substring semantics need `*Pattern*`.
 func uaGlobMatch[S []byte | ~string](g uaGlob, ua S) bool {
 	n := len(g.segs)
 	if n == 1 {
@@ -125,10 +102,7 @@ func uaGlobMatch[S []byte | ~string](g uaGlob, ua S) bool {
 	return true
 }
 
-// asciiEqualFold compares a with the compiled (lowercased) segment b,
-// ignoring ASCII case. Bytes >= 0x80 compare exactly: User-Agent
-// products are ASCII in practice, and a byte-exact fallback never
-// over-matches.
+// asciiEqualFold compares a with the compiled lowercased b ignoring ASCII case; bytes ≥ 0x80 exact.
 func asciiEqualFold[S []byte | ~string](a S, b []byte) bool {
 	if len(a) != len(b) {
 		return false
@@ -141,10 +115,7 @@ func asciiEqualFold[S []byte | ~string](a S, b []byte) bool {
 	return true
 }
 
-// asciiIndex returns the first index at or after which the lowercased
-// sub appears in s (ASCII-case-insensitive), or -1. Naive scan: this
-// runs only on bypass-configured routes' requests, bounded by 16
-// patterns and the 8 KiB per-header budget (threat-model T37).
+// asciiIndex finds sub in s ASCII-case-insensitively, or -1; naive scan, bounded (T37).
 func asciiIndex[S []byte | ~string](s S, sub []byte) int {
 outer:
 	for i := 0; i+len(sub) <= len(s); i++ {

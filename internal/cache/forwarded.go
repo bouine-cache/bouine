@@ -1,28 +1,5 @@
-// forwarded.go implements per-route client-identity header injection
-// (request.forwarded, issue #769): X-Forwarded-For (append-only),
-// X-Forwarded-Proto, X-Forwarded-Host, and Via (RFC 9110 §7.6.3) on
-// origin-bound requests.
-//
-// Placement contract: injection happens at origin-bound request
-// construction only — doFetchFast, revalidate, invalidateAndProxy,
-// doFetchStream (miss/bypass/SSE), and the stored-RequestInfo background
-// fetchers (doBackgroundRevalidate, doBackgroundRefresh, doShedRefill).
-// It never touches the live *fasthttp.RequestCtx headers, so:
-//
-//   - the cache-hit path is untouched (zero headers added, zero cost —
-//     the policy check is a single bool on routes without the block);
-//   - the cache key and the Vary variant key cannot see the injected
-//     values (threat-model T06: no implicit header keying);
-//   - the stored RequestInfo headers carry no per-client data, so a
-//     background refresh can never replay one user's identity for
-//     another user's request.
-//
-// Spoofing model (threat-model T04): a client-supplied X-Forwarded-For
-// chain is untrusted input. bouine appends the address of its immediate
-// peer — the connection it actually received the request on — and never
-// parses or acts on the existing entries. X-Forwarded-Proto and
-// X-Forwarded-Host are SET (replacing any client-supplied value) because
-// bouine is authoritative about what it itself received.
+// forwarded.go: client-identity injection (request.forwarded, #769) on origin-bound requests only —
+// never the hit path or key (T06); XFF appends the peer, Proto/Host SET (T04), Via (§7.6.3).
 
 package cache
 
@@ -35,28 +12,17 @@ import (
 	"github.com/valyala/fasthttp"
 )
 
-// forwardedMaxHeaderBytes is the per-header budget for the injected
-// X-Forwarded-For / Via chains (threat-model T37: per-header ≤ 8 KiB).
-// The max_append entry cap normally keeps chains far below it; the byte
-// cap is the hard backstop against a client sending a single ~8 KiB
-// "entry" that would otherwise ride through at cap × 8 KiB.
+// forwardedMaxHeaderBytes is the per-header budget for injected XFF/Via chains (T37, ≤ 8 KiB); a
+// backstop against a single ~8 KiB "entry" riding through at cap × 8 KiB.
 const forwardedMaxHeaderBytes = 8 << 10
 
-// defaultForwardedMaxAppend mirrors config.DefaultForwardedMaxAppend.
-// Duplicated because this package compiles route policies without
-// importing the config package; if you change one, change the other.
+// defaultForwardedMaxAppend mirrors config.DefaultForwardedMaxAppend — change both.
 const defaultForwardedMaxAppend = 5
 
-// viaEntry is what bouine appends to Via (RFC 9110 §7.6.3): the received
-// protocol version and this proxy. The fixed pseudonym keeps origins
-// from fingerprinting per-node versions; cluster-internal loop detection
-// uses Bouine-Hop, not Via.
+// viaEntry: bouine's Via append (RFC 9110 §7.6.3); loop detection uses Bouine-Hop, not Via.
 const viaEntry = "1.1 bouine"
 
-// ForwardedPolicy is the compiled request.forwarded directive
-// (config.ForwardedConfig). The zero value disables injection; the
-// enabled check is a single bool read on routes without the block.
-// Unstable.
+// ForwardedPolicy is the compiled request.forwarded directive; zero value disables. Unstable.
 type ForwardedPolicy struct {
 	// ClientIP appends the immediate peer address to X-Forwarded-For.
 	ClientIP bool
@@ -66,30 +32,23 @@ type ForwardedPolicy struct {
 	Host bool
 	// Via appends "1.1 bouine" to Via (RFC 9110 §7.6.3).
 	Via bool
-	// MaxAppend caps the XFF/Via chain length; DefaultForwardedMaxAppend
-	// semantics are applied by the caller (config validation or the
-	// builder) so this is never 0 when any flag is set.
+	// MaxAppend caps the XFF/Via chain; never 0 when any flag is set (caller applies the default).
 	MaxAppend int
 }
 
-// Enabled reports whether any forwarded header is configured. Kept as a
-// method (not a field) so the disable check cannot drift from the flag
-// set.
+// Enabled reports whether any forwarded header is configured; a method so the check cannot drift.
 func (p ForwardedPolicy) Enabled() bool {
 	return p.ClientIP || p.Proto || p.Host || p.Via
 }
 
-// forwardedProto is the pre-materialised X-Forwarded-Proto values; byte
-// slices so the hot injection avoids string→[]byte per call.
+// Pre-materialized X-Forwarded-Proto values; []byte avoids string→[]byte per hot call.
 var (
 	protoHTTP  = []byte("http")
 	protoHTTPS = []byte("https")
 )
 
-// applyForwardedCtx injects the configured client-identity headers onto
-// an origin-bound request built from a live *fasthttp.RequestCtx. Called
-// only on miss/bypass/revalidate/streaming paths, never the hit path.
-// No-op on routes without request.forwarded.
+// applyForwardedCtx injects client-identity headers onto an origin-bound request from a live ctx;
+// miss/bypass/revalidate/stream paths only, never the hit path. No-op without request.forwarded.
 func (h *Handler) applyForwardedCtx(dst *fasthttp.RequestHeader, ctx *fasthttp.RequestCtx) {
 	if !h.forwarded.Enabled() {
 		return
@@ -112,16 +71,8 @@ func (h *Handler) applyForwardedCtx(dst *fasthttp.RequestHeader, ctx *fasthttp.R
 	}
 }
 
-// applyForwardedInfo injects the client-identity headers that stay
-// truthful without a live client connection onto an origin-bound request
-// rebuilt from a stored RequestInfo (background revalidate / refresh /
-// shed refill). X-Forwarded-For is deliberately NOT appended: there is no
-// live peer for this fetch, and replaying the original requester's
-// address would attribute one user's identity to an anonymous
-// background refresh. Proto and Host come from the captured request
-// (ri.TLS / ri host), which keeps origin-side rendering decisions
-// (locale, absolute URLs) consistent with the original fetch. Via is
-// appended: this fetch is still a bouine→origin hop.
+// applyForwardedInfo injects identity headers onto a request rebuilt from stored RequestInfo
+// fetches). XFF never appended — no live peer, replay would misattribute; Via still appended.
 func (h *Handler) applyForwardedInfo(dst *fasthttp.RequestHeader, ri RequestInfo) {
 	if !h.forwarded.Enabled() {
 		return
@@ -141,14 +92,8 @@ func (h *Handler) applyForwardedInfo(dst *fasthttp.RequestHeader, ri RequestInfo
 	}
 }
 
-// appendForwardedValue appends addend to the comma-separated chain in the
-// named header, replacing the header with the joined result. The chain is
-// capped two ways: at most maxAppend entries (rightmost — nearest, most
-// recent — kept, matching the trust direction of XFF chains), and under
-// forwardedMaxHeaderBytes total (oldest entries dropped first; our own
-// appended entry is always kept, so the header never grows unbounded
-// across bouine hops). Existing values are carried verbatim — never
-// parsed, never rewritten (threat-model T04).
+// appendForwardedValue appends addend to the chain: ≤ maxAppend entries (rightmost kept — XFF trust
+// direction), ≤ forwardedMaxHeaderBytes (oldest dropped; ours kept). Verbatim, never parsed (T04).
 func appendForwardedValue(dst *fasthttp.RequestHeader, name, addend string, maxAppend int) {
 	entries := make([]string, 0, maxAppend)
 	for _, line := range dst.PeekAll(name) {
@@ -178,10 +123,7 @@ func appendForwardedValue(dst *fasthttp.RequestHeader, name, addend string, maxA
 	dst.Set(name, strings.Join(entries, ", "))
 }
 
-// peerIP extracts the host part of addr — the address of the peer that
-// opened the connection to bouine (the edge in the issue #769 chain).
-// The port is dropped: XFF carries addresses, not ports, and the peer
-// port is ephemeral noise.
+// peerIP extracts the peer's address, dropping the port: XFF carries addresses, not ports.
 func peerIP(addr net.Addr) string {
 	if addr == nil {
 		return ""

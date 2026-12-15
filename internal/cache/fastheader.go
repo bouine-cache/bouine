@@ -10,24 +10,8 @@ import (
 	"github.com/bouine-cache/bouine/pkg/header"
 )
 
-// fastheader.go provides zero-allocation fast-path variants of cache
-// functions that read request headers directly from *fasthttp.RequestCtx
-// via Peek, avoiding the headerFromCtx allocation (which constructs a
-// header.Map with string conversions for every header on every request).
-//
-// These functions are used on the cache-hit path where only a few specific
-// headers are needed (Cache-Control, Pragma, If-None-Match,
-// If-Modified-Since, Range). Most requests don't carry these headers,
-// so Peek returns nil and no string allocation occurs.
-//
-// The miss/revalidate paths continue to use requestInfoFromCtx which
-// builds a full header.Map (needed for Vary matching, cacheability
-// checks, storage, etc.).
-
-// evaluateFast runs the RFC 9111 state machine via the shared evaluate,
-// reading request directives straight from the *fasthttp.RequestCtx via
-// Peek (zero-alloc) and deriving the response gate from the pre-parsed
-// object flags — no ParseCacheControl on the hit path.
+// evaluateFast runs the RFC 9111 state machine via the shared evaluate, reading request directives
+// via zero-alloc Peek and the response gate from pre-parsed object flags — no hit-path parsing.
 func evaluateFast(ctx *fasthttp.RequestCtx, obj *api.Object, now time.Time) Disposition {
 	method := ctx.Method()
 	if !bytes.Equal(method, []byte("GET")) && !bytes.Equal(method, []byte("HEAD")) {
@@ -46,15 +30,8 @@ func evaluateFast(ctx *fasthttp.RequestCtx, obj *api.Object, now time.Time) Disp
 	return evaluate(obj, reqCC, respGateFromObject(obj), now)
 }
 
-// tryConditional304Fast checks if the client's conditional headers match
-// the cached object, using direct Peek calls. Returns true if a 304
-// response was sent. xCache labels the response with the X-Cache value
-// of the serving path ("HIT" for hits, "REVALIDATED" after a successful
-// revalidation); result selects the synthesized CDN-Cache-Control cap
-// for downstream_freshness: sync routes (ADR-0063 I4) — a StaleHit
-// conditional gets cacheStale, so the 304 carries the mirror cap and
-// Warning: 110. rw applies the route's response header rewrite
-// directives to the 304; nil for routes without directives.
+// tryConditional304Fast answers client conditionals via Peek; true when a 304 was sent. xCache
+// labels X-Cache; result picks the sync CDC cap (ADR-0063 I4); rw applies rewrites, nil if none.
 func (h *Handler) tryConditional304Fast(ctx *fasthttp.RequestCtx, obj *api.Object, src api.Source, xCache string, result cacheResult, now time.Time, rw func(*fasthttp.ResponseHeader)) bool {
 	inm := ctx.Request.Header.Peek(header.IfNoneMatch)
 	if len(inm) > 0 {
@@ -86,14 +63,8 @@ func (h *Handler) tryConditional304Fast(ctx *fasthttp.RequestCtx, obj *api.Objec
 	return false
 }
 
-// write304Fast sets the headers and status code for a 304 Not Modified
-// response using SetCanonical to skip key normalization. Under
-// downstream_freshness: sync the 304 carries the same synthesized
-// CDN-Cache-Control cap as the corresponding 200 serve (ADR-0063 I4:
-// RFC 9111 §4.3.4 — a 304's headers update the downstream stored entry,
-// so an uncapped 304 would let a downstream cache re-freshen unboundedly)
-// plus Warning: 110 when the 304 is stale-sourced, mirroring the 200
-// stale serve. X-Cache keeps today's label ("HIT"/"REVALIDATED").
+// write304Fast writes the 304 head via SetCanonical. Under sync it carries the same synthesized CDC
+// cap as the 200 serve (ADR-0063 I4; RFC 9111 §4.3.4: an uncapped 304 re-freshens downstream).
 func (h *Handler) write304Fast(ctx *fasthttp.RequestCtx, obj *api.Object, src api.Source, xCache string, result cacheResult, now time.Time, rw func(*fasthttp.ResponseHeader)) {
 	if obj.ETag != "" {
 		ctx.Response.Header.SetCanonical(header.S2b(header.ETag), header.S2b(obj.ETag))
@@ -114,19 +85,13 @@ func (h *Handler) write304Fast(ctx *fasthttp.RequestCtx, obj *api.Object, src ap
 	}
 }
 
-// hasRangeHeader returns true if the request has a Range header, using
-// a zero-allocation Peek.
+// hasRangeHeader reports a Range header via zero-alloc Peek.
 func hasRangeHeader(ctx *fasthttp.RequestCtx) bool {
 	return len(ctx.Request.Header.Peek(header.Range)) > 0
 }
 
-// setSourceUserValue records the served source on the XBouineSource
-// UserValue for the metrics layer, skipping the UserValue store when the
-// source is empty (bouine-synthesized responses). Each case stores a
-// string literal, which the compiler keeps in the binary's read-only
-// data: boxing it into any is free, so steady-state hits stay
-// zero-alloc (the router's existing XBouineRoute/XBouinePool stores
-// follow the same shape).
+// setSourceUserValue records the served source on XBouineSource for metrics, skipping the store
+// when empty (bouine-synthesized). String literals box into any for free — hits stay zero-alloc.
 func setSourceUserValue(ctx *fasthttp.RequestCtx, src api.Source) {
 	switch src {
 	case api.SourceHot:

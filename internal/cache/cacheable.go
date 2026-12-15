@@ -8,74 +8,52 @@ import (
 	"github.com/bouine-cache/bouine/pkg/header"
 )
 
-// cacheable.go contains the cache storage eligibility functions.
-// IsCacheable is the main entry point; the rest are helpers.
-
-// isCDNCCCharForbidden reports whether b is a character that is not allowed
-// in a CDN-Cache-Control value (RFC 9213 §2.1 defines the field as a
-// Dictionary Structured Field per RFC 8941, so values use sf-token keys).
+// isCDNCCCharForbidden reports b forbidden in a CDN-Cache-Control value (RFC 9213 §2.1: a
+// Dictionary Structured Field per RFC 8941 — sf-token keys only).
 func isCDNCCCharForbidden(b byte) bool {
 	return b == '&' || b == '@' || b == '[' || b == ']' || b == '{' || b == '}' || b == '"'
 }
 
-// hasMeaningfulCDNCCDirective reports whether d contains at least one directive
-// that can influence caching behaviour. Values with no meaningful directives are
-// treated as absent: RFC 9213 §2.1 requires that a targeted field that is
-// empty or unparseable behaves as if the field were not present.
+// hasMeaningfulCDNCCDirective reports a caching-relevant directive in d; empty/unparseable
+// targeted fields behave as absent (RFC 9213 §2.1).
 func hasMeaningfulCDNCCDirective(d Directives) bool {
 	return d.MaxAgeSet || d.SMaxAgeSet || d.NoStore || d.Private || d.NoCache
 }
 
-// cdnCacheControl returns the effective Cache-Control directives for a
-// shared cache (CDN tier) per RFC 9213. When CDN-Cache-Control is
-// present it takes precedence over Cache-Control for all shared-cache
-// decisions; otherwise Cache-Control is used.
-// RFC 9213 §2.1: if the targeted field is empty or fails to parse, it
-// MUST be ignored by the cache — treat the header as absent.
+// cdnCacheControl returns the effective shared-cache directives per RFC 9213: CDN-Cache-Control
+// takes precedence when present; empty or unparseable targeted fields are ignored (§2.1).
 func cdnCacheControl(respHeader header.Map) (Directives, bool) {
 	v := respHeader.GetAll(header.CDNCacheControl)
 	if v == "" {
 		return Directives{}, false
 	}
-	// Reject values containing characters that cannot appear in an
-	// sf-token. The invalid value means the field fails to parse, and
-	// RFC 9213 §2.1 requires that a field with a parse error be ignored
-	// entirely, falling back to Cache-Control.
+	// Non-sf-token chars = parse failure: ignore the field entirely, fall back to CC (§2.1).
 	for _, b := range []byte(v) {
-		// RFC 7230 §3.2.6 token chars: VCHAR except delimiters.
-		// We reject &, invalid bytes and other non-token noise.
 		if b < 0x21 || b > 0x7e {
 			continue // spaces / commas are legal separators
 		}
 		if isCDNCCCharForbidden(b) {
-			// Quoted-string values — RFC 9213 §2.1 requires durations in a
-			// targeted field to be sf-integer, so this is a parse failure.
+			// Quoted strings can't be sf-integers (§2.1 durations) — parse failure.
 			return Directives{}, false
 		}
 	}
 	d := ParseCacheControl(v)
-	// If the parsed directives contain no meaningful directives, treat absent.
+	// No meaningful directives → treat as absent (§2.1).
 	if !hasMeaningfulCDNCCDirective(d) {
 		return Directives{}, false
 	}
 	return d, true
 }
 
-// IsCacheable determines whether an origin response should be stored.
-// neg, when non-nil, enables negative caching for error statuses via
-// the per-status TTL policy.
+// IsCacheable determines whether an origin response should be stored; neg enables per-status
+// negative caching for error statuses.
 func IsCacheable(status int, reqHeader, respHeader header.Map, neg *StatusTTL) bool {
-	// RFC 9110 §15.4.5: a 304 is only ever valid in reply to a
-	// conditional request. It carries no body, so a stored 304 can
-	// satisfy no later request — storing one from a miss fetch (the
-	// origin answered the client's own conditional, forwarded verbatim)
-	// would serve bare 304s to subsequent unconditional clients. The
-	// revalidation paths consume their 304s before any store gate.
+	// A 304 satisfies no later request (RFC 9110 §15.4.5): storing one from a miss fetch would
+	// serve bare 304s to unconditional clients. Revalidation paths consume their 304s pre-gate.
 	if status == fasthttp.StatusNotModified {
 		return false
 	}
-	// CDN-Cache-Control overrides Cache-Control for shared-cache
-	// decisions (RFC 9213). Use it when present.
+	// CDN-Cache-Control overrides CC for shared-cache decisions (RFC 9213).
 	var respCC Directives
 	var hasCDN bool
 	if cdnCC, ok := cdnCacheControl(respHeader); ok {
@@ -94,63 +72,39 @@ func IsCacheable(status int, reqHeader, respHeader header.Map, neg *StatusTTL) b
 		return true
 	}
 
-	// When CDN-Cache-Control is absent, also check the plain CC header
-	// for max-age/s-maxage directives (captured above in respCC).
-	// Explicit freshness:
-
-	// Valid Expires header: only a syntactically correct date counts as
-	// explicit freshness. An invalid Expires must not prevent heuristic
-	// caching (RFC 9111 §4.2.1 “do not use invalid Expires in calculations”).
+	// Valid Expires counts as explicit freshness; invalid Expires must not prevent
+	// heuristics (RFC 9111 §4.2.1: don't use invalid Expires in calculations).
 	if exp := respHeader.Get(header.Expires); exp != "" {
 		if !parseHTTPDate(exp).IsZero() {
 			return true
 		}
 	}
 
-	// Heuristic freshness: only if the response has Last-Modified AND the
-	// status code is heuristically cacheable (RFC 9111 §4.2.2). When
-	// Cache-Control: public is present, unknown status codes (e.g. 599) are
-	// also eligible — the server is explicitly opting in to caching.
+	// Heuristic: Last-Modified + a heuristically-cacheable status (RFC 9111 §4.2.2); public
+	// opts unknown statuses (e.g. 599) in too.
 	if respHeader.Get(header.LastModified) != "" && (isHeuristicStatus(status) || respCC.Public) {
 		return true
 	}
 
-	// RFC 9111 §5.2.2.4: no-cache forbids reuse without successful
-	// validation, not storage (§3 permits storing the response). A
-	// validator-bearing no-cache response is therefore storable with a
-	// zero freshness lifetime — the engine's Revalidate decision sends
-	// the stored validator on every use. Restricted to heuristically
-	// cacheable statuses so origin errors are never silently cached by
-	// this branch; the negative-TTL policy still governs those.
+	// no-cache forbids reuse without validation, not storage (RFC 9111 §5.2.2.4/§3): a
+	// validator-bearing no-cache response is storable at zero freshness; errors stay with neg.
 	if respCC.NoCache && respHeader.Get(header.ETag) != "" && isHeuristicStatus(status) {
 		return true
 	}
 
-	// Negative caching: cache error responses with a configured TTL.
+	// Negative caching: error responses with a configured TTL.
 	if neg.Cacheable(status) {
 		return true
 	}
 
-	// RFC 9111 §4: A POST response MAY be stored if it has explicit
-	// freshness (max-age or Expires). Covered above by the explicit
-	// freshness checks; nothing extra needed for the method itself.
+	// RFC 9111 §4: a POST response MAY be stored with explicit freshness — covered above.
 
 	return false
 }
 
-// IsCacheableWithDefault extends IsCacheable with the operator-configured
-// default-TTL fallback. When the strict RFC 9111 decision is "not
-// cacheable" purely because the response carries no freshness information
-// (no max-age/s-maxage, no valid Expires, no Last-Modified) and defaultTTL
-// is > 0, an otherwise-unblocked response with a heuristically-cacheable
-// status becomes eligible — the operator has explicitly opted in by
-// configuring ttl_default. This mirrors nginx's proxy_cache_valid: a
-// cache lifetime supplied for responses the origin left unspecified.
-//
-// All RFC 9111 blocking directives are still honoured: no-store, private,
-// Pragma: no-cache, Vary: *, Set-Cookie (without explicit freshness), and
-// Authorization (without public/must-revalidate/s-maxage) all prevent
-// storage regardless of defaultTTL.
+// IsCacheableWithDefault extends IsCacheable with the operator default-TTL fallback (nginx
+// proxy_cache_valid semantics): freshness-less but unblocked heuristically-cacheable responses
+// become eligible when ttl_default > 0. All RFC 9111 blocking directives still apply.
 func IsCacheableWithDefault(status int, reqHeader, respHeader header.Map, neg *StatusTTL, defaultTTL time.Duration) bool {
 	if IsCacheable(status, reqHeader, respHeader, neg) {
 		return true
@@ -169,16 +123,11 @@ func IsCacheableWithDefault(status int, reqHeader, respHeader header.Map, neg *S
 	if isCacheBlocked(status, respCC, hasCDN, reqHeader, respHeader) {
 		return false
 	}
-	// Only successful / heuristically-cacheable statuses are eligible for
-	// the default-TTL fallback; 5xx and other error statuses are excluded
-	// so origin errors are never silently cached by an operator default.
+	// Heuristically-cacheable statuses only: operator defaults never silently cache errors.
 	return isHeuristicStatus(status)
 }
 
-// parsedResponse holds pre-parsed cache-control directives so callers can
-// avoid re-parsing the same headers up to 6 times per miss (IsCacheable
-// parses, isCacheBlocked re-parses for hasCDN, IsCacheableWithDefault
-// re-parses again).
+// parsedResponse holds pre-parsed directives, avoiding up to 6 re-parses per miss.
 type parsedResponse struct {
 	reqHeader  header.Map
 	respHeader header.Map
@@ -187,8 +136,7 @@ type parsedResponse struct {
 	hasCDN     bool
 }
 
-// newParsedResponse constructs a parsedResponse from the response and
-// request headers, parsing Cache-Control/CDN-Cache-Control exactly once.
+// newParsedResponse parses Cache-Control/CDN-Cache-Control exactly once.
 func newParsedResponse(status int, reqHeader, respHeader header.Map) parsedResponse {
 	p := parsedResponse{
 		status:     status,
@@ -204,11 +152,9 @@ func newParsedResponse(status int, reqHeader, respHeader header.Map) parsedRespo
 	return p
 }
 
-// isCacheable checks cacheability using pre-parsed directives.
-// This is the zero-reparse path for callers that have already called
-// cdnCacheControl or ParseCacheControl (e.g. buildObject).
+// isCacheable is the zero-reparse path for callers holding pre-parsed directives.
 func (p *parsedResponse) isCacheable(neg *StatusTTL) bool {
-	// 304s are never storable — see IsCacheable (RFC 9110 §15.4.5).
+	// 304s are never storable (RFC 9110 §15.4.5 — see IsCacheable).
 	if p.status == fasthttp.StatusNotModified {
 		return false
 	}
@@ -226,9 +172,7 @@ func (p *parsedResponse) isCacheable(neg *StatusTTL) bool {
 	if p.respHeader.Get(header.LastModified) != "" && (isHeuristicStatus(p.status) || p.respCC.Public) {
 		return true
 	}
-	// Validator-bearing no-cache responses are storable with zero
-	// freshness — see the corresponding branch in IsCacheable (RFC 9111
-	// §5.2.2.4 / §3).
+	// Validator-bearing no-cache storable at zero freshness (RFC 9111 §5.2.2.4/§3).
 	if p.respCC.NoCache && p.respHeader.Get(header.ETag) != "" && isHeuristicStatus(p.status) {
 		return true
 	}
@@ -244,8 +188,7 @@ func (p *parsedResponse) explicitlyFresh() bool {
 	return exp != "" && !parseHTTPDate(exp).IsZero()
 }
 
-// isCacheableWithDefault extends isCacheable with the
-// operator-configured default-TTL fallback, using pre-parsed directives.
+// isCacheableWithDefault adds the operator default-TTL fallback over pre-parsed directives.
 func (p *parsedResponse) isCacheableWithDefault(neg *StatusTTL, defaultTTL time.Duration) bool {
 	if p.isCacheable(neg) {
 		return true
@@ -260,9 +203,7 @@ func (p *parsedResponse) isCacheableWithDefault(neg *StatusTTL, defaultTTL time.
 }
 
 func isCacheBlocked(status int, respCC Directives, hasCDN bool, reqHeader, respHeader header.Map) bool {
-	// RFC 9111 §5.2.2.3: must-understand means the cache MAY store even when
-	// no-store is present, but ONLY if the cache understands the status code.
-	// Unknown status codes (e.g. 599) do NOT satisfy must-understand.
+	// must-understand MAY store despite no-store, but only for understood statuses (§5.2.2.3).
 	if respCC.NoStore {
 		if !respCC.MustUnderstand || !isUnderstoodStatus(status) {
 			return true
@@ -271,19 +212,14 @@ func isCacheBlocked(status int, respCC Directives, hasCDN bool, reqHeader, respH
 	if respCC.Private {
 		return true
 	}
-	// Only check Pragma in the response when using the plain CC path;
-	// CDN-CC completely replaces the CC semantics so Pragma doesn't apply.
+	// Pragma only on the plain-CC path: CDN-CC replaces CC semantics entirely.
 	if !hasCDN {
 		if isBlockedByPragma(respCC, respHeader) {
 			return true
 		}
 	}
-	// RFC 9111 §4.1: a stored response with Vary:* "always fails to
-	// match." RFC 9111 permits storing such responses but forbids
-	// serving without revalidation; bouine refuses to store them at
-	// all. This is the sole gate — VariantKey/VariantKeyFromRaw return
-	// primary for Vary:* (a no-op), relying on this gate to prevent
-	// storage.
+	// Vary:* always fails to match (RFC 9111 §4.1); bouine refuses storage outright — this
+	// is the sole gate (VariantKey returns primary for Vary:*, a no-op).
 	if hasVaryStar(respHeader) {
 		return true
 	}
@@ -299,9 +235,7 @@ func isCacheBlocked(status int, respCC Directives, hasCDN bool, reqHeader, respH
 }
 
 func isBlockedByPragma(respCC Directives, h header.Map) bool {
-	// RFC 9111 §5.4: Pragma: no-cache in a response blocks caching only when
-	// there is no explicit freshness information. If Last-Modified or Expires
-	// is present, heuristic or explicit freshness overrides Pragma.
+	// Pragma: no-cache blocks only without freshness info (RFC 9111 §5.4).
 	return h.Get(header.Pragma) == "no-cache" &&
 		!respCC.MaxAgeSet && !respCC.SMaxAgeSet &&
 		h.Get(header.Expires) == "" &&
@@ -309,10 +243,8 @@ func isBlockedByPragma(respCC Directives, h header.Map) bool {
 }
 
 func hasVaryStar(h header.Map) bool {
-	// GetAll, not Get: multiple Vary field lines combine per RFC 9110
-	// §5.2, so a "*" on any line must block storage. Get returns only
-	// the first value and missed "Vary: Accept" + "Vary: *" split across
-	// lines (caught by cache-tests vary-syntax-empty-star-lines).
+	// GetAll: Vary lines combine (RFC 9110 §5.2) — a "*" on any line blocks. Get missed
+	// split lines (vary-syntax-empty-star-lines).
 	return varyContainsStar(h.GetAll(header.Vary))
 }
 
@@ -320,40 +252,29 @@ func isBlockedByClientState(respCC Directives, h header.Map) bool {
 	if !clientStateInMap(h) {
 		return false
 	}
-	// A shared cache MAY store responses with Set-Cookie if the
-	// response has explicit freshness (max-age or s-maxage); Set-Login
-	// (WICG Sign-In Cookies) carries the same per-user session state and
-	// follows the same rule (ADR-0067).
+	// Set-Cookie/Set-Login (same per-user session state, ADR-0067) block unless explicitly fresh.
 	return !respCC.MaxAgeSet && !respCC.SMaxAgeSet
 }
 
-// clientStateInMap reports whether a header.Map carries a client-state
-// header (ADR-0067): Set-Cookie (RFC 6265 §4.1) or Set-Login (WICG
-// Sign-In Cookies). Such a response is minted for the requester's
-// session — it may be served only to the client whose request produced
-// it: never stored unstripped, never handed to another caller in-flight.
+// clientStateInMap reports a client-state header (ADR-0067): Set-Cookie (RFC 6265 §4.1) or
+// Set-Login. Session-minted: never stored unstripped, never handed to another caller in-flight.
 func clientStateInMap(m header.Map) bool {
 	return m.Get(header.SetCookie) != "" || m.Get(header.SetLogin) != ""
 }
 
-// clientStateInFastHTTP is clientStateInMap over a raw fasthttp
-// response header (Peek-based, zero allocation). Multiple Set-Cookie
-// field lines are covered by Peek's any-value semantics.
+// clientStateInFastHTTP is clientStateInMap over a raw fasthttp header (zero-alloc Peek).
 func clientStateInFastHTTP(hdr *fasthttp.ResponseHeader) bool {
 	return len(hdr.Peek(header.SetCookie)) > 0 || len(hdr.Peek(header.SetLogin)) > 0
 }
 
-// carriesClientState is clientStateInMap over a headerLookup (either
-// raw fasthttp response headers or an owned header.Map). The in-flight
-// sharing gates read it before handing a fetchResult to another caller
-// (ADR-0067).
+// carriesClientState is clientStateInMap over a headerLookup; the in-flight sharing gates
+// read it before handing a fetchResult to another caller (ADR-0067).
 func carriesClientState(hl headerLookup) bool {
 	return hl.Has(header.SetCookie) || hl.Has(header.SetLogin)
 }
 
-// isUnderstoodStatus reports whether this cache understands the given
-// status code well enough to satisfy RFC 9111 §5.2.2.3 must-understand.
-// Only explicitly enumerated status codes count as "understood".
+// isUnderstoodStatus reports an explicitly enumerated status this cache understands (RFC 9111
+// §5.2.2.3 must-understand).
 func isUnderstoodStatus(status int) bool {
 	switch status {
 	case 200, 203, 204, 206,
@@ -365,9 +286,8 @@ func isUnderstoodStatus(status int) bool {
 	return false
 }
 
-// isHeuristicStatus reports whether the status code permits heuristic
-// freshness per RFC 9110 §15. The list is intentionally conservative;
-// 5xx codes are excluded (origin errors should not be silently cached).
+// isHeuristicStatus reports a status permitting heuristic freshness (RFC 9110 §15); conservative,
+// 5xx excluded — origin errors must not be silently cached.
 func isHeuristicStatus(status int) bool {
 	switch status {
 	case 200, 203, 204, 206,

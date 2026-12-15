@@ -16,19 +16,14 @@ import (
 	"github.com/bouine-cache/bouine/pkg/api"
 )
 
-// NewKey computes the 128-bit cache key from canonical bytes via a single
-// XXH128 hash. The result is stored in the canonical big-endian layout
-// from xxhash.Uint128.Bytes() (high 64 bits first, then low 64 bits).
-// The full [16]byte is a 128-bit collision check when used as a map key.
-// Zero allocations: Sum128 is a one-shot function with no heap state.
+// NewKey computes the 128-bit cache key from canonical bytes via one XXH128 hash (big-endian
+// layout, high 64 bits first); zero allocations. The full [16]byte is the collision check.
 func NewKey(canonical []byte) api.Key {
 	h := xxhash.Sum128(canonical)
 	return api.NewKeyFromBytes(h.Bytes())
 }
 
-// BuildKeyFromURL computes the canonical cache key from a raw URL
-// string. Used by admin purge/refresh endpoints where no
-// request context is available.
+// BuildKeyFromURL computes the canonical cache key from a raw URL string (admin purge/refresh).
 func BuildKeyFromURL(rawURL string, policy *KeyPolicy) api.Key {
 	if rawURL == "" {
 		return api.Key{}
@@ -38,15 +33,8 @@ func BuildKeyFromURL(rawURL string, policy *KeyPolicy) api.Key {
 		return api.Key{}
 	}
 	path := u.Path
-	// Align the admin-plane key with the data-plane key (issue #847):
-	// net/url decodes percent escapes but does NOT resolve dot
-	// segments, while every data-plane key hashes fasthttp's normalized
-	// path (decode + resolve). Without this, `bouine keys find` and
-	// `bouine purge` of /a/../b computed a key nothing was ever stored
-	// under. Percent escapes are already decoded in u.Path, so only dot
-	// segments (and non-origin forms) can diverge; resolve them through
-	// fasthttp's own parser on the raw URL so the result is byte-equal
-	// to what BuildKeyFast produced for the same request.
+	// net/url decodes but does not resolve dot segments; data-plane keys hash fasthttp's
+	// normalized path (#847). Resolve through fasthttp so `keys find`/`purge` of /a/../b works.
 	if pathNeedsNormalization(path) {
 		fu := fasthttp.AcquireURI()
 		if err := fu.Parse(nil, []byte(rawURL)); err == nil {
@@ -59,51 +47,27 @@ func BuildKeyFromURL(rawURL string, policy *KeyPolicy) api.Key {
 	return BuildKey(ri, policy)
 }
 
-// BuildKey constructs the canonical primary cache key from a
-// request. The key is deterministic and stable across nodes.
-// Delegates the assembly to buildKey — the single primary-key
-// builder every serving path shares.
-//
-// Zero-alloc on the hot path: 512-byte stack buffer in the core;
-// heap only when the canonical key overflows it (rare — the project
-// caps URLs at 8 KiB).
+// BuildKey constructs the canonical primary cache key from a request — deterministic, stable
+// across nodes; delegates to buildKey, the single builder every serving path shares.
 func BuildKey(ri RequestInfo, policy *KeyPolicy) api.Key {
 	return buildKey(schemeFromTLS(ri.TLS), ri.GetHost(), ri.GetPath(),
 		extractRawQuery(ri.GetURI()), ri.GetMethod(), policy)
 }
 
-// BuildKeyFast constructs the canonical primary cache key directly
-// from *fasthttp.RequestCtx byte slices. Same decision as BuildKey —
-// buildKey over the same fields. The method/host/path conversions
-// stay on the stack; the raw-query conversion allocates when a query
-// is present (as before the unification), so the zero-alloc
-// Handler_CacheHit_ReusableWriter gate holds for query-less URLs.
+// BuildKeyFast constructs the primary key from *fasthttp.RequestCtx byte slices — same decision
+// as BuildKey. Zero-alloc for query-less URLs (raw-query conversion allocates when present).
 func BuildKeyFast(method, uri, host, path []byte, tls bool, policy *KeyPolicy) api.Key {
 	return buildKey(schemeFromTLS(tls), string(host), string(path),
 		string(extractRawQueryBytes(uri)), string(method), policy)
 }
 
-// pathNeedsNormalization reports whether fasthttp's URI normalization
-// would change the raw path: it percent-decodes %XX, resolves /./ and
-// /../ segments and trailing /. and /.., strips a fragment, and adds a
-// leading slash. `//` is deliberately NOT flagged: the canonical path
-// builder collapses duplicate slashes itself (appendCanonicalPath), so
-// both key paths agree on that spelling already.
-//
-// This is the parity guard for issue #847 (audit AUD-04): the H1 fast
-// path hashes the raw path while the slow path hashes fasthttp's
-// normalized ctx.Path(), so any spelling this function flags must not
-// take the fast path — and the origin-bound target must be normalized
-// the same way (canonicalOriginTarget), so the origin always receives
-// the identity the key claims.
-//
-// Generic over string and []byte so the fast path (string) and the
-// origin-bound target ([]byte) share one implementation. Zero
-// allocations; a single short-circuiting scan.
+// pathNeedsNormalization reports whether fasthttp's normalization (percent-decode, /./ and
+// /../ resolution, fragment strip, leading slash) would change the raw path. `//` is not flagged
+// (appendCanonicalPath collapses it). Parity guard for #847 (AUD-04): flagged spellings must not
+// take the H1 fast path; canonicalOriginTarget must normalize the same way. Zero-alloc scan.
 func pathNeedsNormalization[path string | []byte](p path) bool {
 	if len(p) == 0 || p[0] != '/' {
-		// Not an origin-form path (absolute-form, asterisk-form, or
-		// empty): normalization rewrites it into parts.
+		// Not origin-form: normalization rewrites it into parts.
 		return true
 	}
 	for i := 1; i < len(p); i++ {
@@ -125,8 +89,7 @@ func pathNeedsNormalization[path string | []byte](p path) bool {
 	return false
 }
 
-// extractRawQueryBytes extracts the raw query string from a URI as []byte.
-// Returns nil if there is no query component.
+// extractRawQueryBytes extracts the raw query string from a URI as []byte; nil when absent.
 func extractRawQueryBytes(uri []byte) []byte {
 	if i := bytes.IndexByte(uri, '?'); i >= 0 {
 		return uri[i+1:]
@@ -134,9 +97,8 @@ func extractRawQueryBytes(uri []byte) []byte {
 	return nil
 }
 
-// appendByte writes a single byte at offset n into dst. If n is past
-// the end of dst the write is skipped but n is still incremented so the
-// caller can detect overflow by comparing n > len(dst).
+// appendByte writes b at offset n, skipping the write past the end but still counting it —
+// callers detect overflow via n > len(dst).
 func appendByte(dst []byte, n int, b byte) int {
 	if n < len(dst) {
 		dst[n] = b
@@ -144,10 +106,8 @@ func appendByte(dst []byte, n int, b byte) int {
 	return n + 1
 }
 
-// copyOverflow copies src into dst starting at offset n. The copy is
-// best-effort: only bytes that fit within dst are written. The return
-// value is always len(src), allowing callers to track the true canonical
-// size for overflow detection regardless of whether the copy was partial.
+// copyOverflow best-effort copies src into dst at n; returns len(src) so callers track the
+// true canonical size regardless of partial copy.
 func copyOverflow(dst []byte, n int, src string) int {
 	if n < len(dst) {
 		copy(dst[n:], src)
@@ -163,9 +123,7 @@ func hasSuffix(buf []byte, n int, s string) bool {
 	return string(buf[n-len(s):n]) == s
 }
 
-// sortPairs insertion-sorts kvPair slices by key, then by value.
-// Used by both the policy and no-policy fast paths to ensure
-// identical ordering. Zero allocations.
+// sortPairs insertion-sorts kvPair slices by key then value (both fast paths); zero allocations.
 func sortPairs(pairs []kvPair) {
 	for i := 1; i < len(pairs); i++ {
 		for j := i; j > 0; j-- {
@@ -195,11 +153,8 @@ func writeSortedPairs(buf []byte, n int, pairs []kvPair) int {
 	return n
 }
 
-// BuildVaryKey constructs the secondary key from the Vary header
-// values in the response and the corresponding request headers.
-// List-valued headers (Accept-Language, Accept-Encoding, Accept) are
-// normalised by sorting their comma-separated tokens so that
-// "en, fr" and "fr, en" produce the same cache key.
+// BuildVaryKey constructs the secondary key from Vary fields and request headers; list-valued
+// headers are token-sorted so "en, fr" and "fr, en" key identically.
 func BuildVaryKey(vary string, reqHeader header.Map, policy *KeyPolicy) string {
 	if vary == "" || vary == "*" {
 		return vary
@@ -210,13 +165,9 @@ func BuildVaryKey(vary string, reqHeader header.Map, policy *KeyPolicy) string {
 	return buildVaryKeySlow(vary, reqHeader, policy)
 }
 
-// varyKeyMatches reports whether BuildVaryKey(vary, src's header map,
-// policy) == want without materializing the map or the hex string: the
-// zero-alloc form of the peer variant gates (fast and slow path). Falls
-// back to the allocating BuildVaryKey on the inputs varyAssertionHash
-// declines (pathological field count, oversized hash input, non-ASCII
-// field names), so the answer is identical on every input (pinned by
-// FuzzVaryKeyMatchesParity).
+// varyKeyMatches reports whether BuildVaryKey(vary, src, policy) == want without materializing
+// the map or hex — the zero-alloc peer variant gates. Falls back to BuildVaryKey on declined
+// inputs (parity pinned by FuzzVaryKeyMatchesParity).
 func varyKeyMatches(vary string, src varyAssertSrc, policy *KeyPolicy, want string) bool {
 	if vary == "" || vary == "*" {
 		return vary == want
@@ -229,28 +180,16 @@ func varyKeyMatches(vary string, src varyAssertSrc, policy *KeyPolicy, want stri
 	return string(strconv.AppendUint(hex[:0], h, 16)) == want
 }
 
-// varyAssertSrc is the request-header view BuildVaryKey's assertion
-// hash reads: a header.Map (the slow path's RequestInfo view) when r
-// is nil, otherwise the H1 fast path's *api.RawRequest read as the map
-// reqHeaderMapFromRaw would build, without building it. A concrete
-// struct rather than a generic constraint: a generic method call via
-// the shape dictionary makes escape analysis assume its string
-// argument escapes, which would heap-move the stack hash buffer the
-// lowercased field name lives in.
-//
-// RawRequest/map equivalences: a lowercase ASCII field name matches
-// the first line (request order; SortEntries is stable) whose
-// canonical key equals the field's canonical form, the same line
-// api.EqualFold selects, since MIME canonicalization only changes
-// ASCII letter case; values carry the same right-trim of OWS
-// reqHeaderMapFromRaw applies.
+// varyAssertSrc is the request-header view the assertion hash reads: a header.Map (slow path)
+// or the H1 fast path's RawRequest as the map reqHeaderMapFromRaw would build, without building
+// it (a generic constraint would heap-move the stack hash buffer). Field lookup mirrors
+// header.Map.Get exactly (first matching line, right-trimmed OWS).
 type varyAssertSrc struct {
 	r *api.RawRequest
 	m header.Map
 }
 
-// getValue returns exactly what header.Map.Get returns for a
-// lowercase Vary field name over the (materialized) map.
+// getValue returns exactly what header.Map.Get returns for a lowercase Vary field name.
 func (s varyAssertSrc) getValue(field string) string {
 	if s.r == nil {
 		return s.m.Get(field)
@@ -266,10 +205,8 @@ func (s varyAssertSrc) toMap() header.Map {
 	return reqHeaderMapFromRaw(s.r)
 }
 
-// cookieAll returns exactly what header.Map.CookieAll returns over the
-// map view: for a RawRequest, right-trimmed Cookie line values, empty
-// lines skipped, one line returned as-is (zero-alloc), several joined
-// with "; ".
+// cookieAll returns exactly what header.Map.CookieAll returns: right-trimmed Cookie line
+// values, empty lines skipped, one line as-is (zero-alloc), several joined with "; ".
 func (s varyAssertSrc) cookieAll() string {
 	if s.r == nil {
 		return s.m.CookieAll()
@@ -307,19 +244,11 @@ func (s varyAssertSrc) cookieAll() string {
 	return string(b)
 }
 
-// varyAssertionHash computes the xxhash64 BuildVaryKey hex-encodes,
-// with zero allocations of its own: Vary fields are split into a stack
-// array, the hash input into a stack buffer. ok is false when the
-// input needs the allocating path (more than maxVaryFields fields, a
-// hash input over 256 bytes, or a non-ASCII field name whose Unicode
-// ToLower/TrimSpace semantics this ASCII mirror does not reproduce);
-// callers then use buildVaryKeySlow, which produces the same digest.
-//
-// Ordering is load-bearing: buildVaryKeySlow sorts the RAW split
-// fields (untrimmed, original case) and only then trims and lowercases
-// each one. Sorting the normalized names instead (variantKeyCore's
-// order) would reorder fields like " b" vs "a" or "B" vs "a" and
-// change every stored assertion hash.
+// varyAssertionHash computes the xxhash64 BuildVaryKey hex-encodes, zero-alloc (stack field array,
+// stack hash buffer). ok=false when the input needs the allocating path (> maxVaryFields fields,
+// > 256-byte input, non-ASCII field name) — buildVaryKeySlow then produces the same digest.
+// Ordering is load-bearing: sort the RAW split fields, then trim/lowercase — sorting normalized
+// names instead would change every stored assertion hash.
 //
 //nolint:gocyclo // 16: mirrors buildVaryKeySlow's per-field branches plus the overflow guards
 func varyAssertionHash(vary string, src varyAssertSrc, policy *KeyPolicy) (uint64, bool) {
@@ -363,10 +292,8 @@ func varyAssertionHash(vary string, src varyAssertSrc, policy *KeyPolicy) (uint6
 		var val string
 		switch {
 		case f == cookieValuesField && policy.hasCookieValues():
-			// Cookie VALUES (issue #870): the same reduced pair string
-			// variantKeyCore hashes, through the same cookieAll
-			// canonicalization — or peers reject every value-keyed
-			// exchange.
+			// Cookie VALUES (#870): the same reduced pair string variantKeyCore hashes — divergence
+			// would make peers reject every value-keyed exchange.
 			val = policy.cookieValuesValue(src.cookieAll())
 		case f == cookiePresenceField && policy.hasCookiePresence():
 			val = policy.cookiePresenceValue(src.cookieAll())
@@ -387,10 +314,8 @@ func varyAssertionHash(vary string, src varyAssertSrc, policy *KeyPolicy) (uint6
 	return xxhash.Sum64(buf[:off]), true
 }
 
-// trimASCIISpace is strings.TrimSpace(strings.ToLower(s))'s trimming
-// half for an all-ASCII s (the ASCII whitespace set TrimSpace uses).
-// ok is false when s carries a non-ASCII byte: Unicode case mapping
-// and Unicode whitespace are left to the allocating path.
+// trimASCIISpace is TrimSpace's ASCII trimming half; ok=false on non-ASCII bytes — Unicode
+// mapping is left to the allocating path.
 func trimASCIISpace(s string) (string, bool) {
 	for i := range len(s) {
 		if s[i] >= 0x80 {
@@ -411,9 +336,8 @@ func isASCIISpaceByte(c byte) bool {
 	return c == ' ' || c == '\t' || c == '\n' || c == '\v' || c == '\f' || c == '\r'
 }
 
-// buildVaryKeySlow is the reference (allocating) BuildVaryKey
-// implementation: the fallback for inputs varyAssertionHash declines,
-// and the oracle its parity tests compare against.
+// buildVaryKeySlow is the reference (allocating) BuildVaryKey — the declined-input fallback
+// and the parity oracle.
 func buildVaryKeySlow(vary string, reqHeader header.Map, policy *KeyPolicy) string {
 	fields := strings.Split(vary, ",")
 	sort.Strings(fields)
@@ -428,9 +352,8 @@ func buildVaryKeySlow(vary string, reqHeader header.Map, policy *KeyPolicy) stri
 	return strconv.FormatUint(xxhash.Sum64(heap), 16)
 }
 
-// buildVaryKeyInto writes the canonical Vary key bytes into dst and
-// returns the total canonical length. If the key exceeds len(dst), the
-// content is truncated but the returned length reflects the full size.
+// buildVaryKeyInto writes the canonical Vary key bytes into dst, returning the full canonical
+// length even when truncated.
 func buildVaryKeyInto(dst []byte, fields []string, reqHeader header.Map, policy *KeyPolicy) int {
 	n := 0
 	for _, f := range fields {
@@ -443,21 +366,13 @@ func buildVaryKeyInto(dst []byte, fields []string, reqHeader header.Map, policy 
 		var val string
 		switch {
 		case f == cookieValuesField && policy.hasCookieValues():
-			// Cookie VALUES (issue #870): the same reduced pair string
-			// the storage variant key hashes (cookieValuesValue over
-			// CookieAll) — the peer gates compare this stored hash to
-			// the freshly computed one, so any divergence rejects every
-			// value-keyed exchange.
+			// Cookie VALUES (#870): the same reduced pair string the storage variant key hashes —
+			// any divergence makes the peer gates reject every value-keyed exchange.
 			val = policy.cookieValuesValue(reqHeader.CookieAll())
 		case f == cookiePresenceField && policy.hasCookiePresence():
-			// Cookie-presence assertion (issue #768): the same
-			// presence-bit string variantKeyCore hashes, or peers
-			// reject every presence-keyed exchange. CookieAll joins
-			// multi-line Cookie entries with the RFC 6265 §4.2
-			// separator — GetAll's ", " join would fold the second
-			// line's first pair into the first line's last value, where
-			// the ";"-split never sees it and the bits hash wrong
-			// (the RawRequest-derived map keeps lines separate).
+			// Cookie presence (#768): the same presence-bit string variantKeyCore hashes. CookieAll
+			// joins lines with the RFC 6265 §4.2 separator; GetAll's ", " fold would hash wrong.
+			// the bits wrong.
 			val = policy.cookiePresenceValue(reqHeader.CookieAll())
 		default:
 			val = varyAssertionValue(f, reqHeader.Get(f), policy)
@@ -468,21 +383,12 @@ func buildVaryKeyInto(dst []byte, fields []string, reqHeader header.Map, policy 
 	return n
 }
 
-// varyAssertionValue normalizes one Vary-nominated request header value
-// for the stored-assertion hash (BuildVaryKey — the hex stored on
-// objects and compared by the peer gates). Accept-Encoding is bucketed
-// by encodingBucket unless the policy pins verbatim, and
-// Accept-Language by langBucket (docs/plans/
-// accept-encoding-bucketing.md §10; an unbucketable value falls back
-// to the legacy normalization) — both rules MUST match varyHeaderValue
-// (vary.go) or the peer gates reject every bucketed-variant exchange
-// (ADR-0061; pinned by
-// TestVaryKeyEncodingBucket_ParityAcrossPaths). Every other field keeps
-// this path's legacy semantics: the four list-valued headers are
-// lowercase+sorted, all other field values pass through verbatim —
-// NOT the normalize-everything rule of varyHeaderValue. The two paths
-// already disagreed before bucketing; unifying them would silently
-// rekey every stored variant on routes with custom Vary headers.
+// varyAssertionValue normalizes one Vary-nominated value for the stored-assertion hash:
+// Accept-Encoding bucketed by encodingBucket unless the policy pins verbatim; Accept-Language by
+// langBucket (docs/plans/accept-encoding-bucketing.md §10) — both MUST match varyHeaderValue
+// (vary.go) or peer gates reject every bucketed exchange (ADR-0061). Other fields keep this
+// path's legacy semantics: list-valued headers sorted, the rest verbatim — NOT varyHeaderValue's
+// normalize-everything rule; unifying would silently rekey stored custom-Vary variants.
 func varyAssertionValue(field, value string, policy *KeyPolicy) string {
 	switch field {
 	case "accept-encoding":
@@ -500,8 +406,7 @@ func varyAssertionValue(field, value string, policy *KeyPolicy) string {
 	return value
 }
 
-// isListValuedVaryField reports whether a Vary field name contains a
-// list of tokens whose order should be normalised for cache key purposes.
+// isListValuedVaryField reports a token-list field whose order should be normalized for keys.
 func isListValuedVaryField(f string) bool {
 	switch f {
 	case "accept-language", "accept-encoding", "accept", "accept-charset":
@@ -510,9 +415,8 @@ func isListValuedVaryField(f string) bool {
 	return false
 }
 
-// normaliseListHeader sorts the comma-separated tokens in a list header
-// value so that equivalent but differently-ordered values produce the
-// same string. Quality factors (q=...) are kept with their token.
+// normaliseListHeader sorts the comma-separated tokens (q=... kept with its token) so
+// differently-ordered equivalents produce the same key string.
 func normaliseListHeader(v string) string {
 	if v == "" || !strings.Contains(v, ",") {
 		return strings.TrimSpace(v)

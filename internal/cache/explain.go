@@ -8,53 +8,29 @@ import (
 	"github.com/bouine-cache/bouine/pkg/header"
 )
 
-// NominalAcceptEncoding is the request context `bouine explain`
-// simulates (issue #814): the browser-dialect Accept-Encoding every
-// realistic br-capable client sends, so the explained variant is the
-// one the dominant request population would select. It is a display
-// constant for the admin plane only — the data plane never sees it.
+// NominalAcceptEncoding is the Accept-Encoding `bouine explain` simulates (issue #814): the browser
+// dialect every realistic br-capable client sends; admin-plane display only, never the data plane.
 const NominalAcceptEncoding = "gzip, deflate, br, zstd"
 
-// EncodingBucket reports the content-coding bucket the data plane
-// negotiates for an Accept-Encoding value (br > zstd > gzip, ties
-// break br; see encodingBucket). Exported for the admin explain
-// plane (issue #814) so the bucket label it shows is produced by the
-// same picker the data plane keys with — a copied approximation
-// would drift. Cold-path use; the hit path keeps calling
-// encodingBucket.
+// EncodingBucket reports the content-coding bucket the data plane negotiates for an Accept-Encoding
+// value (see encodingBucket); exported for the explain plane (issue #814) so labels cannot drift.
 func EncodingBucket(v string) string {
 	return encodingBucket(v)
 }
 
-// CacheableWithRouteDefaults reports whether a response with the
-// given status and headers would be stored by this route: the same
-// IsCacheableWithDefault call the fill path makes, with the route's
-// negative-TTL table and operator default TTL. The reqHeader is the
-// nominal request the admin explain plane pins (issue #814) — explain
-// re-derives the verdict instead of recording it. Read-only; the
-// data plane keeps its own call.
+// CacheableWithRouteDefaults reports whether this route would store the response: the same
+// IsCacheableWithDefault call the fill path makes. Read-only; explain re-derives (issue #814).
 func (h *Handler) CacheableWithRouteDefaults(status int, reqHeader, respHeader header.Map) bool {
 	return IsCacheableWithDefault(status, reqHeader, respHeader, h.fp.neg, h.fp.defaultTTL)
 }
 
-// PoolName returns the route's upstream pool name, or "" for
-// pool-less routes. Read-only accessor for the admin explain plane
-// (issue #814); logUpstreamPool keeps its own "_default" metrics
-// fallback.
+// PoolName returns the route's upstream pool name, "" for pool-less routes (issue #814).
 func (h *Handler) PoolName() string {
 	return h.poolName
 }
 
-// VariantsOf returns the live variant store keys tracked for
-// primaryKey, in no particular order, without touching the store:
-// the variantSets index that purge and MaxVariants enforcement
-// already maintain (populated on the fill path, never consulted on
-// hits). Read-only introspection for the admin explain plane
-// (issue #814), which resolves each key with the side-effect-free
-// store Peek — enumerating this way is O(variants of this key),
-// never a store scan.
-//
-// Unstable.
+// VariantsOf returns the live variant keys tracked for primaryKey (the variantSets index, no store
+// access), unordered; read-only introspection for the admin plane (issue #814). Unstable.
 func (h *Handler) VariantsOf(primaryKey api.Key) []api.Key {
 	h.variantMu.Lock()
 	set := h.variantSets[primaryKey]
@@ -69,13 +45,8 @@ func (h *Handler) VariantsOf(primaryKey api.Key) []api.Key {
 	return out
 }
 
-// StrippedParamNames returns the names of the query parameters the
-// policy strips from rawQuery, in first-appearance order,
-// deduplicated. It evaluates shouldStripParamDecoded — the same
-// decision appendCanonicalQuerySlowString applies — so the
-// derivation explain reports is the key the data plane computes.
-// Dedup never appears here: it trims duplicate values, not names.
-// Exported for the admin explain plane (issue #814); cold-path only.
+// StrippedParamNames returns the query-parameter names the policy strips from rawQuery, in
+// first-appearance order, deduplicated — the same decision the data plane applies (issue #814).
 func (p *KeyPolicy) StrippedParamNames(rawQuery string) []string {
 	if p == nil || !p.HasQueryPolicy() || rawQuery == "" {
 		return nil

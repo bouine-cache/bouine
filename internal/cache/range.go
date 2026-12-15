@@ -19,11 +19,8 @@ type rangeWriter interface {
 	Write([]byte) (int, error)
 }
 
-// serveRange handles a Range request against a fully cached body.
-// Under downstream_freshness: sync the 206 serves carry the same
-// synthesized CDN-Cache-Control cap as the corresponding 200 serve
-// (ADR-0063 behavior matrix), and the origin's CDC-family lines are
-// skipped in the stored-header copy (invariant I3).
+// serveRange handles a Range request against a fully cached body. Under downstream_freshness: sync,
+// 206s carry the same synthesized CDC cap as the 200 serve (ADR-0063); CDC lines skipped (I3).
 func (h *Handler) serveRange(w rangeWriter, ri RequestInfo, obj *api.Object, stale bool, now time.Time) bool {
 	// A stored partial is served as stored by the caller, never re-sliced.
 	if isStoredPartial(obj) {
@@ -99,22 +96,16 @@ func isStoredPartial(obj *api.Object) bool {
 	return obj != nil && obj.StatusCode == fasthttp.StatusPartialContent
 }
 
-// repeatsRange reports whether the request repeats, without If-Range, the
-// Range that fetched the stored partial. RFC 9111 §3.3 forbids answering
-// a request from an incomplete response unless the request is partial and
-// its range lies within the stored one; bouine serves only the identical
-// request. A partial without the stamp predates the rule and is never
-// served.
+// repeatsRange reports whether the request repeats, without If-Range, the Range that fetched the
+// stored partial: RFC 9111 §3.3 permits serving from an incomplete response only for that request.
 func repeatsRange(req *fasthttp.RequestHeader, obj *api.Object) bool {
 	stamp := obj.Header.Get(header.XBouineRange)
 	return stamp != "" && req.Peek(header.IfRange) == nil &&
 		string(req.Peek(header.Range)) == stamp
 }
 
-// copyStoredHeaders copies the stored object's headers to w, skipping
-// Content-Length (recomputed for the served range) and, under
-// downstream_freshness: sync (ADR-0063 I3), the origin's CDC-family
-// lines: the synthesized cap below is authoritative.
+// copyStoredHeaders copies stored headers to w, skipping Content-Length (recomputed for the range)
+// and, under sync (ADR-0063 I3), origin CDC-family lines — the synthesized cap is authoritative.
 func copyStoredHeaders(w rangeWriter, obj *api.Object, syncCDC bool) {
 	obj.Header.Range(func(k, v string) bool {
 		if strings.EqualFold(k, header.ContentLength) {
@@ -128,9 +119,7 @@ func copyStoredHeaders(w rangeWriter, obj *api.Object, syncCDC bool) {
 	})
 }
 
-// setRangeCDC writes the synthesized CDN-Cache-Control on a 206 serve
-// (ADR-0063 behavior matrix: the cap rides along, like Warning: 110).
-// No-op under passthrough.
+// setRangeCDC writes the synthesized CDC cap on a 206 serve (ADR-0063); no-op passthrough.
 func (h *Handler) setRangeCDC(w rangeWriter, obj *api.Object, stale bool, now time.Time) {
 	if !h.syncCDC {
 		return

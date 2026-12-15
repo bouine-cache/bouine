@@ -14,38 +14,22 @@ import (
 	"github.com/bouine-cache/bouine/pkg/header"
 )
 
-// Fill-path edge compression (docs/plans/edge-compression.md): on a
-// cacheable fill whose origin response is identity-encoded and eligible,
-// the body is compressed to the negotiated Accept-Encoding bucket coding
-// before storage. The hit path never calls into this file.
+// Fill-path edge compression (docs/plans/edge-compression.md); the hit path never calls here.
 
-// Compress flush interval: every compressFlushEvery input bytes the writer
-// is sync-flushed so the filling client still sees progressive delivery
-// while the compressed bytes stream to the store buffer. 128 KiB keeps the
-// ratio loss under ~5% while bounding client-side batching.
+// Compress flush interval: sync-flush every 128 KiB of input so the client still sees
+// progressive delivery; ratio loss under ~5%, client-side batching bounded.
 const compressFlushEvery = 128 * 1024
 
-// Compression levels are tuned for latency on bodies up to 1 MiB, not
-// ratio: the fill already pays the origin RTT + transfer.
+// Compression levels tuned for latency on ≤1 MiB bodies, not ratio — the fill already pays RTT.
 const (
-	// gzipLevel 5 balances speed (~15-20 ms/MiB) against ratio; flate's
-	// BestSpeed (1) is roughly 2x faster at ~15% worse ratio and exists
-	// as the fallback if the fill p99 gate is tight.
+	// gzipLevel 5 balances speed (~15-20 ms/MiB) and ratio; BestSpeed is the fallback.
 	gzipLevel = 5
-	// brLevel 4: brotli q11 is an order of magnitude slower and never
-	// acceptable on the fill path.
+	// brLevel 4: q11 is an order of magnitude slower — never acceptable on the fill path.
 	brLevel = 4
 )
 
-// streamCompressor is a pooled, re-usable streaming compressor for one
-// content coding. The encoder writes into two sinks: out (a small scratch
-// buffer the compressor drains from) and, on drain, buf (the store
-// buffer). They MUST be distinct buffers: the encoder's huffman writer
-// holds a reference to out across Write/Flush/Close, and draining does
-// buf.Write(out.Bytes()) followed by out.Reset() — if buf == out, Reset
-// truncates the store copy to zero. Encoders are NOT safe for concurrent
-// use, so all calls on a streamCompressor happen on the single fill
-// goroutine.
+// streamCompressor is a pooled streaming compressor for one coding; out (scratch) and buf
+// (store) MUST be distinct buffers — buf==out would Reset the store copy to zero. Not concurrent.
 type streamCompressor struct {
 	// gz, zs, br hold the active encoder; exactly one is non-nil.
 	gz *gzip.Writer
@@ -53,8 +37,7 @@ type streamCompressor struct {
 	br *brotli.Writer
 	// out is the encoder's output scratch buffer; drained into buf.
 	out *bytes.Buffer
-	// buf is the store buffer receiving the drained compressed bytes.
-	// Set at acquire time together with out; never aliased with out.
+	// buf receives the drained bytes; never aliased with out.
 	buf    *bytes.Buffer
 	coding string
 }
@@ -65,10 +48,8 @@ var (
 	brCompressorPool   = sync.Pool{New: func() any { return &streamCompressor{coding: "br"} }}
 )
 
-// acquireCompressor returns a reset compressor for coding ("gzip",
-// "zstd" or "br") writing into out, or nil for an unknown coding. out is
-// the encoder's scratch sink; storeBuf receives the drained bytes and
-// must NOT be the same buffer as out.
+// acquireCompressor returns a reset compressor for the coding, writing into out (scratch);
+// storeBuf receives the drained bytes and must NOT equal out. nil for unknown codings.
 func acquireCompressor(coding string, out, storeBuf *bytes.Buffer) *streamCompressor {
 	var pool *sync.Pool
 	switch coding {
@@ -100,9 +81,7 @@ func acquireCompressor(coding string, out, storeBuf *bytes.Buffer) *streamCompre
 		}
 	case "zstd":
 		if sc.zs == nil {
-			// Concurrency 1: the fill path is single-goroutine per stream;
-			// a single worker avoids the encoder's internal job queue
-			// (which spawns goroutines per stream) entirely.
+			// Concurrency 1: single-goroutine fill avoids the per-stream job-queue goroutines.
 			e, err := zstd.NewWriter(out, zstd.WithEncoderLevel(zstd.SpeedFastest), zstd.WithEncoderConcurrency(1))
 			if err != nil {
 				pool.Put(sc)
@@ -127,8 +106,7 @@ func acquireCompressor(coding string, out, storeBuf *bytes.Buffer) *streamCompre
 	return sc
 }
 
-// releaseCompressor returns sc to its pool. Encoders are closed only via
-// finish; release does not flush remaining input.
+// releaseCompressor returns sc to its pool; encoders close only via finish — no flush here.
 func releaseCompressor(sc *streamCompressor) {
 	sc.out = nil
 	sc.buf = nil
@@ -182,10 +160,8 @@ func (sc *streamCompressor) close() error {
 	return nil
 }
 
-// compressBytes is the buffered-path one-shot compressor: it compresses
-// src fully and returns the compressed bytes, or ok=false when compression
-// expands the input (incompressible body — the caller keeps the identity
-// bytes). Used by the buffered fill path and by tests.
+// compressBytes one-shot compresses src; ok=false when it expands (incompressible — the
+// caller keeps identity). Buffered fill path and tests.
 func compressBytes(coding string, src []byte) (dst []byte, ok bool) {
 	var out, store bytes.Buffer
 	sc := acquireCompressor(coding, &out, &store)
@@ -200,9 +176,7 @@ func compressBytes(coding string, src []byte) (dst []byte, ok bool) {
 		releaseCompressor(sc)
 		return nil, false
 	}
-	// The encoder wrote straight into out; copy out into dst (store is
-	// unused on this one-shot path — both sinks exist because the pooled
-	// encoder always has the pair, and drain is what fills store).
+	// One-shot path writes straight into out; store stays unused (the pooled pair always exists).
 	res := out.Bytes()
 	releaseCompressor(sc)
 	if len(res) >= len(src) {
@@ -213,10 +187,8 @@ func compressBytes(coding string, src []byte) (dst []byte, ok bool) {
 	return cp, true
 }
 
-// CompressionSpec is the wire shape of routes.*.cache.compression as the
-// cache layer receives it from the builder (the config package's
-// CompressionConfig is mirrored here so internal/cache stays free of
-// config imports). Zero value = disabled.
+// CompressionSpec is the wire shape of routes.*.cache.compression from the builder (mirrored
+// so internal/cache stays free of config imports). Zero value = disabled.
 //
 //nolint:govet // fieldalignment: fields mirror the config-file order
 type CompressionSpec struct {
@@ -227,18 +199,14 @@ type CompressionSpec struct {
 	MaxSize      int64
 }
 
-// compressionPolicy is the boot-compiled per-route compression config:
-// nil when disabled (the common case — one nil check per fill). All
-// matching is precompiled so the fill path does no string parsing beyond
-// the Content-Type essence extraction.
+// compressionPolicy is the boot-compiled per-route compression config; nil when disabled (the
+// common case — one nil check per fill). Matching is precompiled — no fill-path string parsing.
 //
 //nolint:govet // fieldalignment: pointer-heavy fields first
 type compressionPolicy struct {
-	// encodings is the set of codings this route may produce; empty
-	// means all supported. Keyed by the canonical bucket token.
+	// encodings: producible codings; empty = all supported (canonical bucket tokens).
 	encodings map[string]bool
-	// contentTypes holds lower-cased essences; a "type/*" entry is
-	// stored as "type/" prefix matcher via ctWildcardPre.
+	// contentTypes: lowercased essences; "type/*" entries become ctWildcardPre prefixes.
 	contentTypes  map[string]bool
 	ctWildcardPre []string
 	minSize       int64
@@ -277,8 +245,7 @@ func newCompressionPolicy(spec CompressionSpec) *compressionPolicy {
 	return p
 }
 
-// allowsCoding reports whether the route may produce coding (a canonical
-// bucket token: "br", "zstd", "gzip").
+// allowsCoding reports whether the route may produce the canonical bucket token coding.
 func (p *compressionPolicy) allowsCoding(coding string) bool {
 	if len(p.encodings) == 0 {
 		return coding == "br" || coding == "zstd" || coding == "gzip"
@@ -286,9 +253,7 @@ func (p *compressionPolicy) allowsCoding(coding string) bool {
 	return p.encodings[coding]
 }
 
-// allowsContentType reports whether an origin Content-Type essence is
-// compressible per this route's allow-list. The value may carry
-// parameters ("text/html; charset=utf-8"); the essence is cut at ';'.
+// allowsContentType reports a compressible Content-Type essence (parameters cut at ';').
 func (p *compressionPolicy) allowsContentType(contentType string) bool {
 	essence, _, _ := strings.Cut(contentType, ";")
 	essence = strings.ToLower(strings.TrimSpace(essence))
@@ -303,13 +268,9 @@ func (p *compressionPolicy) allowsContentType(contentType string) bool {
 	return false
 }
 
-// fillCompressor is the streaming tee used on the fill path: each origin
-// chunk is fed through the encoder and the compressed bytes are written
-// to the client writer w and appended to buf (store). It sync-flushes
-// every compressFlushEvery input bytes. skipStore is set at finish when
-// the fill must not be stored compressed (expansion / under minSize /
-// body incomplete); the client has already received valid compressed
-// bytes, only the cache write is skipped.
+// fillCompressor is the fill-path tee: origin chunks pass through the encoder to the client
+// and the store buffer, sync-flushed per compressFlushEvery. skipStore: the client already got
+// valid compressed bytes; only the cache write is skipped (expansion / minSize / incomplete).
 type fillCompressor struct {
 	sc *streamCompressor
 	// buf is the store buffer receiving the drained compressed bytes.
@@ -323,8 +284,7 @@ type fillCompressor struct {
 	skipStore  bool
 }
 
-// writeChunk feeds one origin chunk to the encoder and drains the
-// emitted compressed bytes to w (client) and buf (store).
+// writeChunk feeds one origin chunk to the encoder, draining to client (w) and store (buf).
 func (fc *fillCompressor) writeChunk(w io.Writer, p []byte) error {
 	fc.rawSeen += int64(len(p))
 	if err := fc.sc.write(p); err != nil {
@@ -344,9 +304,7 @@ func (fc *fillCompressor) writeChunk(w io.Writer, p []byte) error {
 	return fc.drain(w)
 }
 
-// drain copies whatever the encoder has emitted into sc.out to w and
-// buf, then resets sc.out. w may be a *bufio.Writer whose own buffer has
-// not been flushed yet; the bytes still reach the client in order.
+// drain copies emitted bytes to w and buf, then resets sc.out; w may be unflushed bufio.Writer.
 func (fc *fillCompressor) drain(w io.Writer) error {
 	out := fc.sc.out
 	if out.Len() == 0 {
@@ -363,8 +321,7 @@ func (fc *fillCompressor) drain(w io.Writer) error {
 	return nil
 }
 
-// finish closes the encoder, drains the final bytes to w and buf, and
-// returns the compressed length.
+// finish closes the encoder, drains, and returns the compressed length.
 func (fc *fillCompressor) finish(w io.Writer) (int, error) {
 	if err := fc.sc.close(); err != nil {
 		return 0, err
@@ -375,13 +332,9 @@ func (fc *fillCompressor) finish(w io.Writer) (int, error) {
 	return fc.buf.Len(), nil
 }
 
-// finalizeTeeFill closes the streaming fill's compressor and decides
-// whether the compressed variant is stored: it stamps Content-Encoding
-// on the stored header map (and drops the stale Content-Length) when the
-// body completed cleanly, met minSize, actually shrank, and stayed under
-// every cap; otherwise skipStore is set and the caller treats the fill as
-// unstorable (the client already received valid compressed bytes). The
-// encoder is released back to its pool either way.
+// finalizeTeeFill closes the compressor and decides storage: stamps Content-Encoding (drops
+// stale Content-Length) only when the body completed, met minSize, shrank, and stayed under caps;
+// else skipStore — the client already received valid compressed bytes. Pool released either way.
 func (fc *fillCompressor) finalizeTeeFill(
 	w io.Writer,
 	resMap *header.Map,
@@ -411,22 +364,16 @@ func (fc *fillCompressor) finalizeTeeFill(
 	fc.sc = nil
 }
 
-// stampAEDependentVary adds "Accept-Encoding" to the response's Vary
-// list on both the stored header map (resMap — so effectiveVary computes
-// the bucketed variant key) and the client-facing fasthttp header (dst —
-// so downstream caches and browsers vary too). Idempotent: a field list
-// already containing accept-encoding (case-insensitive) is left alone.
-// Called on cacheable fills of compression-enabled routes, before the
-// variant key is computed (ADR-0075; RFC 9111 §4.1, RFC 9110 §12.5.5).
+// stampAEDependentVary adds Accept-Encoding to Vary on both the stored map (variant key) and
+// the client-facing header (downstream); idempotent, called pre-variant-key (ADR-0075; RFC 9111
+// §4.1, RFC 9110 §12.5.5).
 func stampAEDependentVary(resMap *header.Map, dst *fasthttp.ResponseHeader) {
 	const field = "accept-encoding"
 	joined := resMap.GetAll(header.Vary)
 	if joined != "" {
 		for f := range strings.SplitSeq(joined, ",") {
 			if strings.EqualFold(strings.TrimSpace(f), field) {
-				// Already varies; make sure the client sees it too
-				// (origin may have sent it, which CopyToFastHTTP
-				// already copied to dst).
+				// Already varies; CopyToFastHTTP copied any origin-sent field to dst.
 				return
 			}
 		}

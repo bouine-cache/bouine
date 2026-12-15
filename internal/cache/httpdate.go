@@ -14,13 +14,8 @@ import (
 // httpTimeFormat is the RFC 1123 date format used in HTTP headers.
 const httpTimeFormat = "Mon, 02 Jan 2006 15:04:05 GMT"
 
-// httpdate.go provides HTTP date parsing, age computation, heuristic
-// TTL calculation, and header-value normalization utilities.
-
-// HeuristicTTL computes a heuristic freshness lifetime from
-// Last-Modified per RFC 9111 §4.2.2. The heuristic is 10% of
-// the interval between the Date header (or now as fallback) and
-// Last-Modified. Returns 0 if not applicable.
+// HeuristicTTL computes a heuristic freshness lifetime per RFC 9111 §4.2.2: 10% of the interval
+// between Date (or now) and Last-Modified; 0 when not applicable.
 func HeuristicTTL(h header.Map, now time.Time) time.Duration {
 	lm := h.Get(header.LastModified)
 	if lm == "" {
@@ -30,9 +25,7 @@ func HeuristicTTL(h header.Map, now time.Time) time.Duration {
 	if lmTime.IsZero() {
 		return 0
 	}
-	// RFC 9111 §4.2.2: use the Date header as the reference time so the
-	// freshness lifetime is stable across proxy hops and does not grow
-	// when the response is served from a cache that has held it for a while.
+	// Date as reference keeps the lifetime stable across hops and cache holds (RFC 9111 §4.2.2).
 	refTime := now
 	if dateStr := h.Get(header.Date); dateStr != "" {
 		if dt := parseHTTPDate(dateStr); !dt.IsZero() {
@@ -49,26 +42,13 @@ func HeuristicTTL(h header.Map, now time.Time) time.Duration {
 // ComputeAge calculates the Age header value per RFC 9111 §4.2.3.
 func ComputeAge(obj *api.Object, now time.Time) time.Duration {
 	age := now.Sub(obj.StoredAt)
-	// Also account for any Age the object had at the origin. Prefer the
-	// pre-stored OriginAge field (set once at cache-fill) over re-parsing the
-	// header on every hit; effectiveOriginAge falls back to the header for
-	// warm-tier / legacy objects whose field is zero.
+	// Prefer pre-stored OriginAge over re-parsing per hit; legacy falls back to the header.
 	age += effectiveOriginAge(obj)
 	return age
 }
 
-// correctedInitialAge computes the initial age of a freshly received
-// origin response per RFC 9111 §4.2.3:
-//
-//	corrected_age_value = age_value + response_delay
-//	corrected_initial_age = max(apparent_age, corrected_age_value)
-//
-// responseDelay is the time from sending the request to receiving the
-// response headers — a slow origin makes the response already aged on
-// arrival, even when it sends no Age header of its own. apparentAge
-// derives from the origin's Date header against the receipt time and
-// guards against clock skew between cache and origin (a future or
-// unparseable Date yields no apparent age).
+// correctedInitialAge computes a fresh response's initial age per RFC 9111 §4.2.3: max(apparent_age
+// from Date skew, age_value + response_delay) — a slow origin ages the response on arrival.
 func correctedInitialAge(originAge, responseDelay time.Duration, dateStr string, received time.Time) time.Duration {
 	corrected := originAge + responseDelay
 	if dateStr != "" {
@@ -78,39 +58,26 @@ func correctedInitialAge(originAge, responseDelay time.Duration, dateStr string,
 			}
 		}
 	}
-	// Age is delta-seconds (RFC 9111 §5.1): truncate to whole seconds so
-	// sub-second fetch jitter neither shaves the freshness lifetime nor
-	// makes stored TTLs nondeterministic. Only delays of a full second or
-	// more move the age.
+	// Truncate to whole seconds (RFC 9111 §5.1): sub-second jitter must not shave the lifetime.
 	return corrected.Truncate(time.Second)
 }
 
-// setCorrectedAgeHeader writes the Age header for a freshly received
-// origin response per RFC 9111 §4.2.3 / §5.1: the corrected initial age
-// (origin Age + response delay, floored by apparent age from Date
-// skew) replaces any raw origin Age. Zero allocations in the common
-// no-Age/no-Date case — the seconds land in a stack buffer that
-// SetCanonical copies; the Peek string conversions only allocate when
-// the origin actually sent those headers.
+// setCorrectedAgeHeader writes the Age header for a fresh origin response per RFC 9111 §4.2.3/§5.1:
+// the corrected initial age replaces any raw origin Age. Zero-alloc when Age/Date are absent.
 func setCorrectedAgeHeader(dst *fasthttp.ResponseHeader, lh headerLookup, delay time.Duration) {
 	age := correctedInitialAge(parseOriginAge(lh), delay, lh.Get(header.Date), time.Now())
 	var ageBuf [16]byte
 	dst.SetCanonical(header.S2b(header.Age), strconv.AppendInt(ageBuf[:0], int64(age.Seconds()), 10))
 }
 
-// parseOriginAge parses the Age header from the response, handling
-// malformed values per RFC 9110 §5.6.1. Invalid, negative, or
-// non-integer values (e.g. floats like "7200.0") return 0.
-// Values > 2^31 are treated as stale (RFC 9111 §5.1).
+// parseOriginAge parses Age, handling malformed values per RFC 9110 §5.6.1: invalid, negative, or
+// non-integer values return 0; values > 2^31 are treated as stale (RFC 9111 §5.1).
 func parseOriginAge[H headerGetter](h H) time.Duration {
 	ageStr := strings.TrimSpace(h.Get(header.Age))
 	if ageStr == "" {
 		return 0
 	}
-	// RFC 9111 §5.1: Age = delta-seconds = 1*DIGIT. Reject float values
-	// (e.g. "7200.0") because a decimal point makes the value non-conformant.
-	// Other non-digit suffixes (e.g. "7200;foo", "7200, 0") are tolerated
-	// via the normal parseIntNoAlloc stop-at-non-digit behaviour.
+	// RFC 9111 §5.1: delta-seconds has no decimal point; other suffixes are tolerated.
 	for i := 0; i < len(ageStr); i++ {
 		if ageStr[i] == '.' {
 			return 0
@@ -127,11 +94,8 @@ func parseOriginAge[H headerGetter](h H) time.Duration {
 	return time.Duration(secs) * time.Second
 }
 
-// parseHTTPDate tries multiple date formats used in HTTP headers
-// (RFC 1123, RFC 850, ANSI C asctime). Also handles case-insensitive
-// timezone (e.g., "gmt" → "GMT"). Returns zero time on failure.
-// Rejects dates with non-standard time fields (e.g., 1-digit hour)
-// or multiple consecutive spaces (malformed).
+// parseHTTPDate tries RFC 1123, RFC 850, ANSI C asctime, and case-insensitive timezones;
+// zero time on failure. Rejects odd time fields and (for comma formats) double spaces.
 func parseHTTPDate(s string) time.Time {
 	s = strings.TrimSpace(s)
 	if s == "" {
@@ -140,10 +104,7 @@ func parseHTTPDate(s string) time.Time {
 	if !validHTTPTimeField(s) {
 		return time.Time{}
 	}
-	// Reject RFC 1123/850-style dates with multiple consecutive spaces
-	// (malformed). ANSI C asctime has a legitimate "  " before
-	// single-digit days so only reject when a comma is present (RFC
-	// 1123/850 indicator).
+	// asctime legitimately double-spaces single-digit days; reject only comma (RFC 1123/850) forms.
 	if strings.Contains(s, ",") && strings.Contains(s, "  ") {
 		return time.Time{}
 	}
@@ -164,25 +125,19 @@ func parseHTTPDate(s string) time.Time {
 	return time.Time{}
 }
 
-// validHTTPTimeField checks that the time portion (HH:MM:SS) in an
-// HTTP date has 2-digit fields. Rejects "0:00:00" but accepts
-// "00:00:00".
+// validHTTPTimeField checks the HH:MM:SS fields are 2-digit: rejects "0:00:00", accepts "00:00:00".
 func validHTTPTimeField(s string) bool {
-	// Find the time portion by looking for the pattern NN:NN:NN.
-	// In RFC 1123 format, the time is after the year and a space.
 	idx := strings.Index(s, ":")
 	if idx < 2 {
 		return true // no colon or too early — let time.Parse decide
 	}
-	// Check that the char before the first colon is a digit (2-digit hour).
 	if s[idx-2] < '0' || s[idx-2] > '9' {
 		return false // 1-digit hour: the char 2 positions before ':' is not a digit
 	}
 	return true
 }
 
-// normalizeTZ uppercases common timezone abbreviations at the end of
-// a date string so "gmt" and "Gmt" become "GMT".
+// normalizeTZ uppercases a trailing "gmt" so "gmt" and "Gmt" become "GMT".
 func normalizeTZ(s string) string {
 	if len(s) >= 3 {
 		tail := s[len(s)-3:]
@@ -193,7 +148,6 @@ func normalizeTZ(s string) string {
 	return s
 }
 
-// statusMessage returns the standard HTTP status text for a status code.
 // statusMessage returns the standard HTTP status text for a status code.
 //
 //nolint:gocyclo // switch-case is inherently branchy

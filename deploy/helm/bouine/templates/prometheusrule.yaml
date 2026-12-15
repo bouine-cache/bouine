@@ -74,4 +74,25 @@ spec:
             severity: warning
           annotations:
             summary: "bouine cluster broadcast failures detected"
+
+        # A pre-main runtime fatal (malformed GOMEMLIMIT, bad GOGC, ...) never
+        # reaches bouine's logger: the Go runtime writes it to raw stderr,
+        # which collectors usually tag as info. Alert on the restart loop
+        # instead of on log severity. Requires kube-state-metrics.
+        - alert: BouineCrashLooping
+          expr: |
+            max by (pod) (
+              kube_pod_container_status_waiting_reason{
+                namespace="{{ .Release.Namespace }}",
+                pod=~"{{ include "bouine.fullname" . }}-[0-9]+",
+                container="bouine",
+                reason="CrashLoopBackOff"
+              }
+            ) > 0
+          for: 5m
+          labels:
+            severity: critical
+          annotations:
+            summary: "bouine pod is crash-looping and serves no traffic"
+            description: "The container exits before it can serve. Check the last container logs for a Go runtime fatal such as a malformed GOMEMLIMIT: the runtime rejects fractional values (1.8GiB) and only accepts an integer byte count with an optional KiB/MiB/GiB/TiB suffix."
 {{- end }}

@@ -5,11 +5,8 @@ import (
 	"fmt"
 )
 
-// FieldError is a validation failure anchored to a config field path.
-// The path mirrors the YAML key hierarchy with numeric indexes for
-// list entries ("routes[2].cache.fetch_timeout"), so an operator can
-// locate the offending key directly in their config file.
-//
+// FieldError is a validation failure anchored to a config field path mirroring
+// the YAML key hierarchy with list indexes ("routes[2].cache.fetch_timeout").
 // Error() renders as "config: <path>: <message>".
 type FieldError struct {
 	Path    string
@@ -21,29 +18,27 @@ func (e *FieldError) Error() string {
 	return "config: " + e.Path + ": " + e.Message
 }
 
-// errCollector accumulates field errors across validation sections so
-// one Parse reports every invalid field at once instead of forcing
-// operators through fix-one-restart loops. Zero value is ready to use.
+// errCollector accumulates field errors across validation sections so one Parse
+// reports every invalid field at once instead of fix-one-restart loops; zero
+// value ready to use.
 type errCollector struct {
 	errs     []*FieldError
 	warnings []*FieldError
 }
 
-// addf records a failure for the field at path, formatting the message
-// like fmt.Errorf.
+// addf records a failure for the field at path, formatting like fmt.Errorf.
 func (ec *errCollector) addf(path, format string, args ...any) {
 	ec.errs = append(ec.errs, &FieldError{Path: path, Message: fmt.Sprintf(format, args...)})
 }
 
-// warnf records a non-fatal advisory for the field at path (config is
-// valid but almost certainly not what the operator intended). Warnings
-// surface via Config.Warnings and never fail validation.
+// warnf records a non-fatal advisory (config valid but almost certainly not
+// what the operator intended); warnings surface via Config.Warnings and never
+// fail validation.
 func (ec *errCollector) warnf(path, format string, args ...any) {
 	ec.warnings = append(ec.warnings, &FieldError{Path: path, Message: fmt.Sprintf(format, args...)})
 }
 
-// err returns nil, the single FieldError, or errors.Join of all
-// collected errors.
+// err returns nil, the single FieldError, or errors.Join of all collected errors.
 func (ec *errCollector) err() error {
 	switch len(ec.errs) {
 	case 0:
@@ -59,8 +54,7 @@ func (ec *errCollector) err() error {
 	}
 }
 
-// warningList returns the collected advisory warnings, or nil when
-// there are none.
+// warningList returns the collected advisories, or nil when there are none.
 func (ec *errCollector) warningList() []*FieldError {
 	if len(ec.warnings) == 0 {
 		return nil

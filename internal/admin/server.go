@@ -24,9 +24,7 @@ import (
 	"github.com/valyala/fasthttp"
 )
 
-// Config controls the admin server.
-//
-// Stable.
+// Config controls the admin server (Stable).
 type Config struct {
 	Logger           observability.Logger
 	PeerPutHandler   fasthttp.RequestHandler
@@ -34,44 +32,39 @@ type Config struct {
 	Metrics          *observability.Metrics
 	PeersFn          func() []api.PeerInfo
 	PurgeFn          func(key api.Key) error
-	// PurgeBatchFn applies a whole batch of purge URLs in one call:
-	// one local pass and one cluster broadcast (ADR-0044). Falls back
-	// to PurgeFn per key when unset.
+	// PurgeBatchFn applies a whole batch of purge URLs in one call — one local
+	// pass and one cluster broadcast (ADR-0044); falls back to PurgeFn per key
+	// when unset.
 	PurgeBatchFn func(urls []string) (purged int, failed int)
 	BanFn        func(expr api.BanExpr) (int, error)
 	CacheCheckFn func(ctx context.Context, rawURL string) CacheCheckResult
-	// ExplainFn builds the decision-tree document for GET /v1/explain
-	// (bouine explain, issue #814). Read-only: side-effect-free store
-	// reads only. The default (node=false) is the cluster view: in
-	// strong cluster mode the answering node forwards to the ring
-	// owner when it is not the owner itself (issue #971); node=true
-	// serves the answering node's local document only. nil disables
-	// the endpoint.
+	// ExplainFn builds the GET /v1/explain document (bouine explain, issue #814):
+	// read-only, side-effect-free store reads. Default (node=false) is the
+	// cluster view — strong mode forwards to the ring owner (issue #971);
+	// node=true serves the local document. nil disables the endpoint.
 	ExplainFn func(ctx context.Context, rawURL string, node bool) ExplainResult
 	ConfigFn  func() any
 	StatsFn   func() api.Stats
-	// StatusFn builds the node-status document for GET /v1/status
-	// (bouine status, issue #813). The default (node=false) asks for
-	// the one-round-trip peer aggregation (issue #971); node=true
-	// serves node-local data only. nil disables the endpoint.
+	// StatusFn builds the GET /v1/status document (bouine status, issue #813).
+	// Default (node=false) asks for the one-round-trip peer aggregation
+	// (issue #971); node=true serves node-local data. nil disables the endpoint.
 	StatusFn func(ctx context.Context, node bool) StatusReport
-	// HotKnobsFn serves GET /v1/config/hot (bouine config get/diff,
-	// issue #815). nil disables the endpoint.
+	// HotKnobsFn serves GET /v1/config/hot (bouine config get/diff, issue #815);
+	// nil disables the endpoint.
 	HotKnobsFn func() []HotKnob
-	// HotSetFn serves POST /v1/config/hot (bouine config set): a
-	// validated point mutation on one hot knob. DryRun validates and
-	// reports without applying. nil disables the endpoint.
+	// HotSetFn serves POST /v1/config/hot (bouine config set): a validated point
+	// mutation on one hot knob; DryRun reports without applying. nil disables the
+	// endpoint.
 	HotSetFn func(ctx context.Context, req HotSetRequest) (HotSetResult, error)
-	// ReloadFn serves POST /v1/config/reload (bouine config reload,
-	// issue #817): re-parse and validate a config file, apply the
-	// hot-appliable subset, and report what needs a restart. nil
-	// disables the endpoint (experimental.config_reload off).
+	// ReloadFn serves POST /v1/config/reload (bouine config reload, issue #817):
+	// re-parse and validate a config file, apply the hot-appliable subset, and
+	// report what needs a restart. nil disables the endpoint
+	// (experimental.config_reload off).
 	ReloadFn func(ctx context.Context, req ConfigReloadRequest) (ConfigReloadResult, error)
-	// KeysFindFn serves GET /v1/keys/find (bouine keys find, issue
-	// #816): compute the cache key for a URL the same way the data
-	// plane does, report this node's storage state, and — with
-	// peer=true in cluster mode — query the ring owner over the peer
-	// channel. nil disables the endpoint.
+	// KeysFindFn serves GET /v1/keys/find (bouine keys find, issue #816): compute
+	// the cache key for a URL the way the data plane does, report this node's
+	// storage state, and — with peer=true in cluster mode — query the ring owner
+	// over the peer channel. nil disables the endpoint.
 	KeysFindFn func(ctx context.Context, rawURL string, peer bool) (KeysFindResult, error)
 	// KeysTopFn serves GET /v1/keys/top and GET /v1/keys/recent
 	// (bouine keys top/recent, issue #816): the URL ring's recorded
@@ -80,57 +73,49 @@ type Config struct {
 	// every peer's ring from one peer-metrics fan-out; node=true
 	// serves this node's ring only. nil disables both endpoints.
 	KeysTopFn func(ctx context.Context, kind, class string, limit int, node bool) KeysTopResult
-	// PeerKeysFindHandler serves GET /v1/peer/keys/find: the peer
-	// side of the keys-query channel, answering another node's
-	// owner-state query for one key. nil (cluster disabled) leaves
-	// the route unmounted.
+	// PeerKeysFindHandler serves GET /v1/peer/keys/find: the peer side of the
+	// keys-query channel. nil (cluster disabled) leaves the route unmounted.
 	PeerKeysFindHandler fasthttp.RequestHandler
-	// PeerExplainHandler serves GET /v1/peer/explain: the peer side of
-	// the explain-query channel (issue #971), answering another node's
-	// owner-targeted explain request with this node's full explain
-	// document. nil leaves the route unmounted (older peers answer
-	// non-200, which callers treat as "fall back to local").
+	// PeerExplainHandler serves GET /v1/peer/explain: the peer side of the
+	// explain-query channel (issue #971). nil leaves the route unmounted (older
+	// peers answer non-200, which callers treat as "fall back to local").
 	PeerExplainHandler fasthttp.RequestHandler
 	DrainFn            func()
 	RefreshFn          func(key api.Key) error
-	// RefreshSurrogateFn soft-purges every local object carrying the
-	// given surrogate key and returns how many keys were refreshed.
-	// Serves POST /v1/refresh with {"surrogate_key": ...}. nil leaves
-	// the surrogate form of the route answering 404, same as an unwired
-	// url-mode RefreshFn.
+	// RefreshSurrogateFn soft-purges every local object carrying the given
+	// surrogate key and returns how many keys were refreshed; serves POST
+	// /v1/refresh {"surrogate_key": ...}. nil leaves the surrogate form of the
+	// route answering 404, same as an unwired url-mode RefreshFn.
 	RefreshSurrogateFn func(surrogateKey string) (int, error)
 	ConditionsFn       func() []Condition
 	PeerBanHandler     fasthttp.RequestHandler
 	PeerRefreshHandler fasthttp.RequestHandler
-	// PeerRefreshSurrogateHandler serves POST /v1/peer/refresh/surrogate:
-	// the cluster fan-out of a surrogate-key refresh. nil unmounts it.
+	// PeerRefreshSurrogateHandler serves POST /v1/peer/refresh/surrogate: the
+	// cluster fan-out of a surrogate-key refresh. nil unmounts it.
 	PeerRefreshSurrogateHandler fasthttp.RequestHandler
 	// PeerPurgeBatchHandler serves POST /v1/peer/purge/batch (ADR-0044).
 	PeerPurgeBatchHandler fasthttp.RequestHandler
 	// PeerRefreshBatchHandler serves POST /v1/peer/refresh/batch (ADR-0044).
 	PeerRefreshBatchHandler fasthttp.RequestHandler
-	// PeerHotSetHandler serves POST /v1/peer/config/hot: a runtime
-	// knob set fanned out by a peer's broadcaster. Applies locally,
-	// never re-broadcasts (loop-safe by construction). nil (cluster
-	// disabled) leaves the route unmounted.
+	// PeerHotSetHandler serves POST /v1/peer/config/hot: a runtime knob set
+	// fanned out by a peer's broadcaster — applies locally, never re-broadcasts
+	// (loop-safe by construction). nil (cluster disabled) unmounts it.
 	PeerHotSetHandler fasthttp.RequestHandler
-	// PeerConfigReloadHandler serves POST /v1/peer/config/reload: the
-	// cluster fan-out of a config reload (issue #951 phase 2). Authed
-	// with the admin bearer token exactly like /v1/peer/config/hot;
-	// applies locally and never re-broadcasts (loop-free). nil leaves
-	// the route unmounted.
+	// PeerConfigReloadHandler serves POST /v1/peer/config/reload: the cluster
+	// fan-out of a config reload (issue #951 phase 2). Authed with the admin
+	// bearer token like /v1/peer/config/hot; applies locally, never re-broadcasts
+	// (loop-free). nil leaves the route unmounted.
 	PeerConfigReloadHandler fasthttp.RequestHandler
-	// ClusterDisabledReason, when set, explains why PeersFn is nil on
-	// a daemon that looks clustered from the outside: GET
-	// /v1/cluster/peers then returns 503 with this message instead of
-	// a bare 404 (issue #815 follow-up).
+	// ClusterDisabledReason, when set, explains why PeersFn is nil on a daemon
+	// that looks clustered from the outside: GET /v1/cluster/peers then returns
+	// 503 with this message instead of a bare 404 (issue #815 follow-up).
 	ClusterDisabledReason string
 	ReadyFn               func() bool
 	CFStatusFn            func() CloudflareStatus
 	DashboardHandler      fasthttp.RequestHandler
 	OnRefreshed           func(ctx context.Context, url string)
-	// OnRefreshSurrogate is the Cloudflare-propagation hook for a
-	// surrogate-key refresh (PurgeByTags). nil disables it.
+	// OnRefreshSurrogate is the Cloudflare-propagation hook for a surrogate-key
+	// refresh (PurgeByTags); nil disables it.
 	OnRefreshSurrogate func(ctx context.Context, surrogateKey string)
 	OnBanned           func(ctx context.Context, expr api.BanExpr)
 	PeerFetchHandler   fasthttp.RequestHandler
@@ -138,21 +123,21 @@ type Config struct {
 	PeerMetricsHandler fasthttp.RequestHandler
 	OnPurged           func(ctx context.Context, url string)
 	FaviconHandler     fasthttp.RequestHandler
-	// OpsLogFn records an invalidation operation (purge/ban/refresh) in
-	// the ops history shown on the dashboard invalidation page. nil
-	// disables history recording. Set to OpsLogRing.Record by the engine.
+	// OpsLogFn records an invalidation operation (purge/ban/refresh) in the ops
+	// history shown on the dashboard invalidation page; nil disables recording.
+	// Set to OpsLogRing.Record by the engine.
 	OpsLogFn func(op, arg, result string)
 	Addr     string
 	Token    string
-	// NodeName is the answering node's name, reported by GET /version
-	// (issue #971: behind a load-balanced admin Service the answering
-	// pod is arbitrary). Empty on the minimal boot server.
+	// NodeName is the answering node's name, reported by GET /version (issue
+	// #971: behind a load-balanced admin Service the answering pod is arbitrary);
+	// empty on the minimal boot server.
 	NodeName string
 	// ProxyPeerCIDRs lists the peer IPs/CIDRs allowed to use the
-	// X-Forwarded-Authorization credential (Kubernetes API-server
-	// egress ranges when reachable via services/proxy). Empty means
-	// the header is never trusted: the API server owns Authorization
-	// and strips it, so kube:// remotes need these ranges configured.
+	// X-Forwarded-Authorization credential (Kubernetes API-server egress ranges
+	// when reachable via services/proxy). Empty means the header is never
+	// trusted: the API server owns Authorization and strips it, so kube://
+	// remotes need these ranges configured.
 	ProxyPeerCIDRs     []string
 	IdleTimeout        time.Duration
 	RateLimitPerSecond int
@@ -161,8 +146,8 @@ type Config struct {
 	PprofEnabled       bool
 }
 
-// Condition is a readiness condition status entry for the
-// /readyz?detail=1 JSON response.
+// Condition is a readiness condition status entry for the /readyz?detail=1
+// JSON response.
 type Condition struct {
 	Name  string `json:"name"`
 	Ready bool   `json:"ready"`
@@ -182,9 +167,7 @@ func (s *swapHandler) Store(h fasthttp.RequestHandler) {
 }
 
 // Server is the admin HTTP server with lifecycle methods matching the
-// supervised-group contract.
-//
-// Stable.
+// supervised-group contract (Stable).
 type Server struct {
 	resolved atomic.Value
 	inner    *fasthttp.Server
@@ -193,16 +176,14 @@ type Server struct {
 	cfg      Config
 }
 
-// DefaultAdminIdleTimeout is the keep-alive idle timeout for admin
-// server connections when admin.idle_timeout is not set. It is long
-// (300s) so idle peer connections survive quiet periods. Cluster peer
-// RPCs ride the admin server, so peer clients must still keep their
-// idle timeout strictly below this value (see
-// config.AdminConfig.IdleTimeout).
+// DefaultAdminIdleTimeout is the keep-alive idle timeout for admin server
+// connections when admin.idle_timeout is not set: 300s so idle peer
+// connections survive quiet periods. Cluster peer RPCs ride the admin server,
+// so peer clients must keep their idle timeout strictly below this value
+// (config.AdminConfig.IdleTimeout).
 const DefaultAdminIdleTimeout = 300 * time.Second
 
-// resolveAdminIdleTimeout applies the default when the operator has
-// not configured admin.idle_timeout.
+// resolveAdminIdleTimeout applies the default when admin.idle_timeout is unset.
 func resolveAdminIdleTimeout(v time.Duration) time.Duration {
 	if v <= 0 {
 		return DefaultAdminIdleTimeout
@@ -210,8 +191,8 @@ func resolveAdminIdleTimeout(v time.Duration) time.Duration {
 	return v
 }
 
-// NewMinimal creates an admin server with only healthz, readyz, version,
-// and drain routes.
+// NewMinimal creates an admin server with only healthz, readyz, version, and
+// drain routes.
 func NewMinimal(addr string, readyFn func() bool, conditionsFn func() []Condition, drainFn func(), logger observability.Logger) *Server {
 	if addr == "" {
 		addr = ":9000"
@@ -233,8 +214,8 @@ func NewMinimal(addr string, readyFn func() bool, conditionsFn func() []Conditio
 		// The minimal server serves no peer RPCs; bodies stay small.
 		MaxRequestBodySize:    fasthttp.DefaultMaxRequestBodySize,
 		NoDefaultServerHeader: true,
-		// Route fasthttp's internal error diagnostics into slog instead
-		// of its raw stderr default logger; see FastHTTPLogger.
+		// Route fasthttp's internal error diagnostics into slog instead of its raw
+		// stderr default (see FastHTTPLogger).
 		Logger: observability.NewFastHTTPLogger(logger, "admin"),
 	}
 	return s
@@ -247,17 +228,16 @@ func (s *Server) SwapHandler(h fasthttp.RequestHandler) {
 	}
 }
 
-// viaProxyKey tags requests that arrived through the Kubernetes
-// API-server services/proxy subresource (path prefix /proxy), so
-// proxied traffic is distinguishable from direct connections.
+// viaProxyKey tags requests that arrived through the Kubernetes API-server
+// services/proxy subresource (path prefix /proxy), so proxied traffic is
+// distinguishable from direct connections.
 const viaProxyKey = "bouine.admin.via_proxy"
 
-// stripProxyPrefix wraps the admin handler so requests arriving through
-// the Kubernetes API-server services/proxy subresource route identically
-// to direct ones: the API server forwards the path after .../proxy/, and
-// this strips one leading "/proxy" segment (or "/proxy/" an empty rest).
-// Without the prefix the wrapper is a no-op, so direct traffic is
-// unaffected. Applies to both the full and the minimal (boot) handler.
+// stripProxyPrefix strips one leading "/proxy" segment so requests arriving
+// through the Kubernetes API-server services/proxy subresource route identically
+// to direct ones (the API server forwards the path after .../proxy/). Without
+// the prefix it is a no-op, so direct traffic is unaffected; applies to both the
+// full and the minimal (boot) handler.
 func stripProxyPrefix(next fasthttp.RequestHandler) fasthttp.RequestHandler {
 	return func(ctx *fasthttp.RequestCtx) {
 		p := ctx.Path()
@@ -290,8 +270,8 @@ func New(cfg Config) *Server {
 		// admin.max_body_bytes by bodyLimitMiddleware.
 		MaxRequestBodySize:    int(api.MaxPeerObjectBytes),
 		NoDefaultServerHeader: true,
-		// Route fasthttp's internal error diagnostics into slog instead
-		// of its raw stderr default logger; see FastHTTPLogger.
+		// Route fasthttp's internal error diagnostics into slog instead of its raw
+		// stderr default (see FastHTTPLogger).
 		Logger: observability.NewFastHTTPLogger(cfg.Logger, "admin"),
 	}
 	if cfg.PprofEnabled {
@@ -329,10 +309,9 @@ func (s *Server) fullHandler() fasthttp.RequestHandler {
 	if s.cfg.RateLimitPerSecond > 0 {
 		top = s.rateLimitMiddleware(limited, s.cfg.RateLimitPerSecond)
 	}
-	// Outermost: OTel server span. Extracts the W3C traceparent the
-	// invalidation caller propagates on /v1/ban and
-	// /v1/refresh, joining the platform trace into bouine. Skipped for the
-	// dashboard subtree, which has its own handler below.
+	// Outermost: OTel server span — extracts the W3C traceparent the invalidation
+	// caller propagates on /v1/ban and /v1/refresh, joining the platform trace.
+	// Skipped for the dashboard subtree, which has its own handler below.
 	traced := tracing.FastHTTPMiddleware("bouine.admin", top)
 	if s.cfg.DashboardHandler != nil {
 		dashHandler := s.cfg.DashboardHandler
@@ -497,9 +476,8 @@ func (s *Server) handleWriteRoutes(ctx *fasthttp.RequestCtx, p, m string) bool {
 	case "/v1/refresh":
 		return requirePost(s.refresh, s.cfg.RefreshFn != nil)
 	case "/v1/config/hot":
-		// Two methods share this path: POST sets (write table, here),
-		// GET lists knobs (data table). Fall through for GET so
-		// handleDataRoutes serves it; anything else is a 405.
+		// Two methods share this path: POST sets (write table, here), GET lists
+		// knobs (data table, handleDataRoutes); anything else is a 405.
 		switch m {
 		case "POST":
 			return requirePost(s.hotSet, s.cfg.HotSetFn != nil)
@@ -528,8 +506,8 @@ func (s *Server) handlePeerRoutes(ctx *fasthttp.RequestCtx, p string, peerPurge,
 	case "/v1/peer/refresh":
 		return servePeer(ctx, peerRefresh)
 	case "/v1/peer/refresh/surrogate":
-		// Lives on Config directly, following the batch-route precedent:
-		// the positional buildPeerHandlers returns predate it.
+		// Lives on Config directly, following the batch-route precedent: the
+		// positional buildPeerHandlers returns predate it.
 		return servePeer(ctx, s.cfg.PeerRefreshSurrogateHandler)
 	case "/v1/peer/refresh/batch":
 		return s.handlePeerBatchRoute(ctx, p)
@@ -544,8 +522,8 @@ func (s *Server) handlePeerRoutes(ctx *fasthttp.RequestCtx, p string, peerPurge,
 	case "/v1/peer/config/reload":
 		return servePeer(ctx, s.cfg.PeerConfigReloadHandler)
 	case "/v1/peer/keys/find":
-		// Reads Config directly, following the batch-route precedent:
-		// the positional buildPeerHandlers returns predate these.
+		// Reads Config directly, following the batch-route precedent: the
+		// positional buildPeerHandlers returns predate these.
 		return servePeer(ctx, s.cfg.PeerKeysFindHandler)
 	case "/v1/peer/explain":
 		// Same Config-direct precedent as /v1/peer/keys/find (issue #971).
@@ -554,8 +532,8 @@ func (s *Server) handlePeerRoutes(ctx *fasthttp.RequestCtx, p string, peerPurge,
 	return false
 }
 
-// servePeer dispatches to a wired peer handler; an unwired route
-// falls through to the next routing table.
+// servePeer dispatches to a wired peer handler; an unwired route falls
+// through to the next routing table.
 func servePeer(ctx *fasthttp.RequestCtx, h fasthttp.RequestHandler) bool {
 	if h == nil {
 		return false
@@ -564,9 +542,9 @@ func servePeer(ctx *fasthttp.RequestCtx, h fasthttp.RequestHandler) bool {
 	return true
 }
 
-// handlePeerBatchRoute dispatches the ADR-0044 batch endpoints, which
-// live on Server.Config directly rather than the positional
-// buildPeerHandlers returns (which predate them).
+// handlePeerBatchRoute dispatches the ADR-0044 batch endpoints, which live on
+// Server.Config directly rather than the positional buildPeerHandlers returns
+// (which predate them).
 func (s *Server) handlePeerBatchRoute(ctx *fasthttp.RequestCtx, p string) bool {
 	switch p {
 	case "/v1/peer/purge/batch":
@@ -619,8 +597,8 @@ func (s *Server) handleDataRoutes(ctx *fasthttp.RequestCtx, p, m string) bool {
 }
 
 // handleKeyRoutes serves the read-only /v1/keys/* endpoints (find, top,
-// recent); split from handleDataRoutes so the /v1 route table stays under
-// the complexity budget, mirroring handleInspectionRoutes.
+// recent); split from handleDataRoutes so the /v1 route table stays under the
+// complexity budget, mirroring handleInspectionRoutes.
 func (s *Server) handleKeyRoutes(ctx *fasthttp.RequestCtx, p string) bool {
 	switch p {
 	case "/v1/keys/find":
@@ -642,11 +620,10 @@ func (s *Server) handleKeyRoutes(ctx *fasthttp.RequestCtx, p string) bool {
 	return false
 }
 
-// handleInspectionRoutes serves the read-only inspection endpoints:
-// the flat cachecheck (back-compat) and the decision-tree explain
-// (issue #814). Split from handleDataRoutes so the /v1 route table
-// stays under the complexity budget — these two share the
-// url-parameter shape and nothing else.
+// handleInspectionRoutes serves the read-only inspection endpoints: the flat
+// cachecheck (back-compat) and the decision-tree explain (issue #814); split
+// from handleDataRoutes so the /v1 route table stays under the complexity
+// budget — these two share the url-parameter shape and nothing else.
 func (s *Server) handleInspectionRoutes(ctx *fasthttp.RequestCtx, p string) bool {
 	switch p {
 	case "/v1/debug/cachecheck":
@@ -698,10 +675,10 @@ func (s *Server) hotSet(ctx *fasthttp.RequestCtx) {
 	writeJSON(ctx, fasthttp.StatusOK, res)
 }
 
-// configReload applies a re-parsed config file to the running daemon
-// (issue #817). Refusals are precise: disabled answers 503 with the
-// opt-in instructions, parse/validation failures answer 400 without
-// touching the running config.
+// configReload applies a re-parsed config file to the running daemon (issue
+// #817). Refusals are precise: disabled answers 503 with the opt-in
+// instructions, parse/validation failures answer 400 without touching the
+// running config.
 func (s *Server) configReload(ctx *fasthttp.RequestCtx) {
 	var req ConfigReloadRequest
 	if !decodeJSON(ctx, &req) {
@@ -753,8 +730,8 @@ func (s *Server) version(ctx *fasthttp.RequestCtx) {
 		"commit":  buildinfo.Commit,
 		"date":    buildinfo.Date,
 	}
-	// Node names the answering pod (issue #971); omitted when the
-	// server was built without a node name (minimal boot server).
+	// Node names the answering pod (issue #971); omitted when the server was
+	// built without a node name (minimal boot server).
 	if s.cfg.NodeName != "" {
 		out["node"] = s.cfg.NodeName
 	}
@@ -831,8 +808,8 @@ func (s *Server) purgeBatch(ctx *fasthttp.RequestCtx) {
 	purged, failed := 0, 0
 	if s.cfg.PurgeBatchFn != nil {
 		purged, failed = s.cfg.PurgeBatchFn(req.URLs)
-		// The batch callback reports counts only, so the history gets a
-		// single batch entry; per-URL outcomes are not visible here.
+		// The batch callback reports counts only, so the history gets a single
+		// batch entry; per-URL outcomes are not visible here.
 		res := fmt.Sprintf("ok, %d/%d purged", purged, len(req.URLs))
 		if failed > 0 {
 			res = fmt.Sprintf("partial, %d/%d purged, %d failed", purged, len(req.URLs), failed)
@@ -898,18 +875,16 @@ func (s *Server) ban(ctx *fasthttp.RequestCtx) {
 	writeJSON(ctx, fasthttp.StatusOK, map[string]any{"status": "banned", "count": count})
 }
 
-// maxSurrogateKeyLen caps an admin-supplied surrogate key. Tokens come
-// from Surrogate-Key/Cache-Tag header parsing, which is bounded by the
-// 8 KiB per-header limit, but a forged admin request must not be able
-// to send an unbounded string that every peer then re-scans stores
-// against; 256 bytes matches realistic tag cardinality and keeps the
+// maxSurrogateKeyLen caps an admin-supplied surrogate key: a forged admin
+// request must not send an unbounded string that every peer then re-scans
+// stores against; 256 bytes matches realistic tag cardinality and keeps the
 // gossip frame far below the UDP budget.
 const maxSurrogateKeyLen = 256
 
 // validSurrogateKey reports whether sk is a well-formed opaque surrogate
-// token: non-empty, length-capped, and free of whitespace, commas, and
-// control bytes. Surrogate keys are exact match tokens, never patterns
-// (same rule as BanExpr.SurrogateKey, internal/storage/bans.go).
+// token: non-empty, length-capped, free of whitespace, commas, and control
+// bytes; exact match tokens, never patterns (same rule as
+// BanExpr.SurrogateKey, internal/storage/bans.go).
 func validSurrogateKey(sk string) bool {
 	if sk == "" || len(sk) > maxSurrogateKeyLen {
 		return false
@@ -957,9 +932,8 @@ func (s *Server) refresh(ctx *fasthttp.RequestCtx) {
 }
 
 // refreshSurrogate handles POST /v1/refresh {"surrogate_key": ...}: it
-// soft-purges every local object carrying the tag. The count in the
-// response is local only; each peer reports its own count when the
-// event fans out.
+// soft-purges every local object carrying the tag; the response count is local
+// only, each peer reports its own when the event fans out.
 func (s *Server) refreshSurrogate(ctx *fasthttp.RequestCtx, sk string) {
 	if !validSurrogateKey(sk) {
 		ctx.Error("bad request: invalid surrogate_key (max 256 bytes, no whitespace/commas)", fasthttp.StatusBadRequest)
@@ -1070,11 +1044,10 @@ func (s *Server) rateLimitMiddleware(next fasthttp.RequestHandler, perSecond int
 
 func (s *Server) bodyLimitMiddleware(next fasthttp.RequestHandler, maxBytes int) fasthttp.RequestHandler {
 	return func(ctx *fasthttp.RequestCtx) {
-		// The write-to-owner RPC (cluster.PeerPutPath) carries a full
-		// encoded object, exempt from the admin API's max_body_bytes;
-		// it is bounded by the server-level MaxRequestBodySize instead.
-		// The other peer RPCs keep the middleware cap plus their own
-		// handler-level limits (internal/cluster/handlers.go).
+		// The write-to-owner RPC (/v1/peer/put) carries a full encoded object,
+		// exempt from the admin API's max_body_bytes — bounded by the
+		// server-level MaxRequestBodySize instead; other peer RPCs keep the
+		// middleware cap plus their own handler-level limits.
 		if string(ctx.Path()) == "/v1/peer/put" {
 			next(ctx)
 			return
@@ -1126,13 +1099,11 @@ func (s *Server) authMiddleware(next fasthttp.RequestHandler) fasthttp.RequestHa
 		want := "Bearer " + s.cfg.Token
 		got := string(ctx.Request.Header.Peek(header.Authorization))
 		if subtle.ConstantTimeCompare([]byte(got), []byte(want)) != 1 {
-			// SECURITY: the tag must come from a connection-level
-			// marker, never from the request path. stripProxyPrefix
-			// tags based on the path, which a direct client can spoof
-			// by requesting /proxy/... — so the tag is re-derived here
-			// from the peer address instead: the API-server
-			// services/proxy subresource always connects from the
-			// apiserver egress CIDRs listed in cfg.ProxyPeerCIDRs.
+			// SECURITY: the via-proxy tag must never come from the request path —
+			// stripProxyPrefix tags on the path, which a direct client can spoof
+			// with /proxy/... — so it is re-derived from the peer address: the
+			// API-server services/proxy subresource always connects from the
+			// apiserver egress CIDRs in cfg.ProxyPeerCIDRs.
 			if isProxyPeer(ctx, s.cfg.ProxyPeerCIDRs) {
 				fw := string(ctx.Request.Header.Peek(header.XForwardedAuthorization))
 				if subtle.ConstantTimeCompare([]byte(fw), []byte(want)) == 1 {
@@ -1148,10 +1119,10 @@ func (s *Server) authMiddleware(next fasthttp.RequestHandler) fasthttp.RequestHa
 	}
 }
 
-// isProxyPeer reports whether the connection peer is in the configured
-// proxy CIDR list. The forwarded-credential header is trusted only for
-// these peers (the Kubernetes API-server egress ranges); the request
-// path is NOT consulted, because a direct client can spoof /proxy/...
+// isProxyPeer reports whether the connection peer is in the configured proxy
+// CIDR list — the only peers whose X-Forwarded-Authorization is trusted (the
+// Kubernetes API-server egress ranges). The request path is NOT consulted:
+// a direct client can spoof /proxy/...
 func isProxyPeer(ctx *fasthttp.RequestCtx, cidrs []string) bool {
 	if len(cidrs) == 0 {
 		return false
@@ -1260,14 +1231,12 @@ func (s *Server) cacheCheck(ctx *fasthttp.RequestCtx) {
 	writeJSON(ctx, fasthttp.StatusOK, result)
 }
 
-// explain serves GET /v1/explain?url=... (issue #814): the full
-// decision tree for one URL, recomputed read-only. cachecheck stays
-// unchanged for back-compat; explain is additive. The default (issue
-// #971) is the owner-targeted document: in strong cluster mode a
-// non-owner forwards to the ring owner over the peer channel and
-// returns its document; otherwise the local document is served,
-// marked partial when the owner answer could not be fetched. node=1
-// asks for the answering node's local document only.
+// explain serves GET /v1/explain?url=... (issue #814): the full decision tree
+// for one URL, recomputed read-only (cachecheck stays unchanged for back-compat;
+// explain is additive). Default (issue #971) is the owner-targeted document —
+// strong mode non-owners forward to the ring owner, otherwise the local
+// document is served, marked partial when the owner answer could not be
+// fetched; node=1 asks for the answering node's local document only.
 func (s *Server) explain(ctx *fasthttp.RequestCtx) {
 	rawURL := string(ctx.QueryArgs().Peek("url"))
 	if rawURL == "" {

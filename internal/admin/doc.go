@@ -1,9 +1,5 @@
-// Package admin is the L6 control plane. It serves the admin API,
-// health/readiness probes, metrics, and the dashboard SPA. The admin
-// surface MUST stay on its own listener; it is never bound on the
-// data-plane port (see docs/architecture.md §8).
-//
-// The admin server uses fasthttp.Server. pprof handlers are wrapped via
-// the pprofwrapper package, which isolates the net/http dependency.
-// ADR-0034 documents the decision.
+// Package admin is the L6 control plane: the admin API, health/readiness
+// probes, metrics, and the dashboard SPA. The admin surface MUST stay on its
+// own listener, never the data-plane port (docs/architecture.md §8); it runs on
+// fasthttp with pprof isolated behind pprofwrapper (ADR-0034).
 package admin

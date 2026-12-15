@@ -14,68 +14,55 @@ import (
 	"github.com/valyala/fasthttp"
 )
 
-// DataPlaneMetrics holds the RED counters for the data-plane pipeline.
-// Injected by the engine; consumed by FastHTTPMiddleware, which records
-// both metrics and access log entries.
-//
-// Stable.
+// DataPlaneMetrics holds the data-plane RED counters, injected by the engine and
+// recorded by FastHTTPMiddleware together with the access log (Stable).
 type DataPlaneMetrics struct {
 	// Cloudflare token rotation metrics.
 	CFTokenRotated         prometheus.Counter
 	StreamingFallbackTotal prometheus.Counter
-	// FetchShedTotal counts foreground origin fetches that shed after
-	// waiting fetch_wait_timeout for a fetch-semaphore slot (issue #562).
-	// A non-zero rate means miss demand exceeds max_fetch_concurrency.
+	// FetchShedTotal counts foreground origin fetches shed after waiting
+	// fetch_wait_timeout for a fetch-semaphore slot (issue #562); a non-zero rate
+	// means miss demand exceeds max_fetch_concurrency.
 	FetchShedTotal prometheus.Counter
-	// RewarmFillTotal counts shed misses that scheduled a bounded
-	// background store refill (the post-ban re-warm allowance). Read
-	// next to FetchShedTotal: sheds are no longer lost refills, so a
-	// rising shed rate during a purge storm no longer implies the hit
-	// ratio is pinned at the shed equilibrium.
+	// RewarmFillTotal counts shed misses that scheduled a bounded background
+	// store refill (the post-ban re-warm allowance): sheds are no longer lost
+	// refills — read next to FetchShedTotal.
 	RewarmFillTotal prometheus.Counter
-	// FillBypassTotal counts anonymous cold include-free misses that
-	// skipped the fill flight because the key's most recent fill
-	// settled unstorable by explicit origin directive (no-store /
-	// private) within the memo window (ADR-0066 amendment #2). A
-	// sustained non-zero rate on a route means its origins send
-	// no-store/private and miss latency there is sequential, not
-	// wave-shaped.
+	// FillBypassTotal counts anonymous cold include-free misses that skipped the
+	// fill flight because the key's most recent fill settled unstorable by
+	// explicit origin directive (no-store/private) within the memo window
+	// (ADR-0066 amendment #2); a sustained non-zero rate on a route means its
+	// origins send no-store/private and miss latency there is sequential.
 	FillBypassTotal prometheus.Counter
-	// Streaming miss buffer metrics. The gauge tracks total bytes held
-	// in live SetBodyStreamWriter tee buffers; the counter tracks how
-	// many cacheable misses fell back to the synchronous buffered path
-	// because the streaming memory cap was exceeded.
+	// Streaming miss buffers: the gauge tracks bytes held in live tee buffers;
+	// the counter tracks cacheable misses that fell back to synchronous
+	// buffering because the streaming memory cap was exceeded.
 	StreamingBufferBytes prometheus.Gauge
 	VaryCapHits          prometheus.Counter // incremented when MaxVariants cap is hit
-	// VaryDriftTotal counts detected Vary-declaration drifts (ADR-0058),
-	// where the stale resolver and its variants were purged. Non-zero
-	// means an origin changed its Vary under a live cache; expect a
-	// one-cycle hit-ratio dip per drifted key.
+	// VaryDriftTotal counts detected Vary-declaration drifts (ADR-0058), where
+	// the stale resolver and its variants were purged: non-zero means an origin
+	// changed its Vary under a live cache — expect a one-cycle hit-ratio dip.
 	VaryDriftTotal prometheus.Counter
-	// HTTP smuggling rejection counter. Incremented when the h1parser
-	// detects CL+TE conflict, duplicate Content-Length, or obs-fold.
+	// HTTPSmugglingRejected counts h1parser smuggling rejections (CL+TE conflict,
+	// duplicate Content-Length, obs-fold).
 	HTTPSmugglingRejected prometheus.Counter
-	// ConnRejections counts data-plane connections refused at accept
-	// because listen.max_connections was reached. Each refusal also
-	// writes a rate-limited warn log; the counter stays exact so alerts
-	// can rely on it.
+	// ConnRejections counts data-plane connections refused at accept because
+	// listen.max_connections was reached; the counter stays exact (the paired
+	// warn log is rate-limited) so alerts can rely on it.
 	ConnRejections prometheus.Counter
-	// accessLog receives structured access log entries. nil disables
-	// access logging (used in tests and when the operator sets log
-	// level above Info).
+	// accessLog receives structured access log entries; nil disables access
+	// logging (tests, or log level above Info).
 	accessLog Logger
-	// RequestQueueDepth is the current number of in-flight HTTP
-	// requests being processed by the data plane. A rising value
-	// indicates CPU starvation before timeouts appear.
+	// RequestQueueDepth is the number of in-flight data-plane requests; a rising
+	// value indicates CPU starvation before timeouts appear.
 	RequestQueueDepth prometheus.Gauge
-	// MetricsResetTotal counts metrics re-initialization events. A
-	// non-zero value indicates the process restarted or metrics were
-	// re-registered, which explains histogram count discontinuities.
+	// MetricsResetTotal counts metrics re-initializations; non-zero explains
+	// histogram count discontinuities (restart or re-registration).
 	MetricsResetTotal    prometheus.Counter
 	WALLastSyncTimestamp prometheus.Gauge
-	// WAL async metrics. WALDroppedEntries is a counter; the engine
-	// polls the WAL log's DroppedEntries() and adds the delta.
-	// WALLastSyncTimestamp is a gauge set from the WAL log's LastSyncTime.
+	// WAL async metrics: WALDroppedEntries is polled from the WAL log's
+	// DroppedEntries() by the engine (counter); WALLastSyncTimestamp is set from
+	// its LastSyncTime (gauge).
 	WALDroppedEntries prometheus.Counter
 	CFDLQDepth        prometheus.Gauge // current queue depth
 	CFCircuitState    prometheus.Gauge // 0=closed, 1=open, 2=half_open
@@ -83,25 +70,21 @@ type DataPlaneMetrics struct {
 	HotStoreBytes     prometheus.Gauge
 	HotStoreEntries   prometheus.Gauge
 	HotStoreEvictions prometheus.Counter
-	// HotStoreMaxBytes is the configured hot-tier byte budget. Set once
-	// at startup from config. Enables fill ratio computation:
-	// hot_store_bytes / hot_store_max_bytes.
+	// HotStoreMaxBytes is the configured hot-tier byte budget, set once at
+	// startup; enables the fill ratio hot_store_bytes / hot_store_max_bytes.
 	HotStoreMaxBytes prometheus.Gauge
-	// HotStoreReaperGraceHolds counts TTL-reaper passes that withheld
-	// an expired stayin_alive entry because its origin pool had no
-	// healthy target (ADR-0051).
+	// HotStoreReaperGraceHolds counts TTL-reaper passes that withheld an expired
+	// stayin_alive entry because its origin pool had no healthy target (ADR-0051).
 	HotStoreReaperGraceHolds prometheus.Counter
-	// HotStoreGraceEvictSkips counts SIEVE capacity-eviction passes that
-	// skipped a stayin_alive (KeepGrace) victim in favor of a non-graced
-	// one (issue #947).
+	// HotStoreGraceEvictSkips counts SIEVE capacity-eviction passes that skipped
+	// a stayin_alive (KeepGrace) victim in favor of a non-graced one (issue #947).
 	HotStoreGraceEvictSkips prometheus.Counter
 	// Warm-tier storage gauges — updated on every Stats() poll by the engine.
 	WarmStoreBytes     prometheus.Gauge
 	WarmStoreEntries   prometheus.Gauge
 	WarmStoreSelfHeals prometheus.Counter
-	// WarmStoreMaxBytes is the configured warm-tier byte budget. Set
-	// once at startup from config. Enables fill ratio computation:
-	// warm_store_bytes / warm_store_max_bytes.
+	// WarmStoreMaxBytes is the configured warm-tier byte budget, set once at
+	// startup; enables the fill ratio warm_store_bytes / warm_store_max_bytes.
 	WarmStoreMaxBytes prometheus.Gauge
 	// Cloudflare circuit breaker metrics.
 	CFCircuitRejected prometheus.Counter     // calls rejected because circuit open
@@ -121,9 +104,8 @@ type DataPlaneMetrics struct {
 	CFDLQRetried  *prometheus.CounterVec // labels: kind
 	Rings         *Rings                 // nil when dashboard is disabled
 	poolIDs       map[string]int
-	// classTable holds the traffic-class slot index; nil when
-	// PreResolveTrafficClasses has not run — record paths then fall
-	// back to WithLabelValues.
+	// classTable holds the traffic-class slot index; nil when PreResolveTrafficClasses
+	// has not run — record paths then fall back to WithLabelValues.
 	classTable *classSlotTable
 	// Refresh-before-expiry metrics. Nil when no route enables the feature.
 	RefreshTotal        *prometheus.CounterVec // labels: route, result
@@ -134,31 +116,24 @@ type DataPlaneMetrics struct {
 	RefreshRegistrySize *prometheus.GaugeVec   // labels: route
 	// Cloudflare batching metrics.
 	CFBatchFlushed *prometheus.CounterVec // labels: kind
-	// nowFunc returns the current time. Defaults to time.Now; the engine
-	// injects platform.CoarseNow (vDSO time.Now on Linux — no syscall
-	// trap; see platform_linux.go for why the syscall-backed coarse
-	// clock was removed). Injected rather than imported directly to
-	// respect the L7 layering rule (observability cannot import
-	// internal/platform).
+	// nowFunc returns the current time; the engine injects platform.CoarseNow
+	// (vDSO time.Now on Linux — no syscall trap). Injected rather than imported
+	// to respect the L7 layering rule (observability cannot import internal/platform).
 	nowFunc          func() time.Time
 	ResponseBytesOut *prometheus.CounterVec
-	// poolTable holds per-pool slot tables indexed by pool ID. Slots
-	// fill lazily on first observation (an idle pool costs zero series)
-	// and the steady-state path is a lock-free atomic load. nil when
-	// PreResolveRoutes has not been called (tests, minimal configs);
-	// the middleware then falls back to WithLabelValues for every
-	// request.
+	// poolTable holds per-pool slot tables indexed by pool ID; slots fill lazily
+	// on first observation (an idle pool costs zero series) and the steady state
+	// is a lock-free atomic load. nil when PreResolveRoutes has not run — the
+	// middleware then falls back to WithLabelValues per request.
 	poolTable []*poolMetrics
-	// accessSampleRate is the 1-in-N sampling rate for Info-level access
-	// log entries. 0 means always log (no sampling). The cache key is
-	// used for deterministic sampling so the same key is always logged
-	// or always skipped.
+	// accessSampleRate is the 1-in-N sampling rate for Info-level access log
+	// entries (0 = always log); the cache key drives deterministic sampling so
+	// the same key is always logged or always skipped.
 	accessSampleRate uint64
 	accessCounter    atomic.Uint64
 }
 
-// NewDataPlaneMetrics registers and returns the data-plane RED
-// counters on the given registry.
+// NewDataPlaneMetrics registers and returns the data-plane RED counters on reg.
 func NewDataPlaneMetrics(reg *prometheus.Registry) *DataPlaneMetrics {
 	m := &DataPlaneMetrics{
 		RequestsTotal: prometheus.NewCounterVec(prometheus.CounterOpts{
@@ -171,8 +146,8 @@ func NewDataPlaneMetrics(reg *prometheus.Registry) *DataPlaneMetrics {
 			Name:      "request_duration_seconds",
 			Help:      "Histogram of request durations in seconds. The status label carries the response class (1xx-5xx, 0 for unknown), not the exact code, and there is no source dimension; use bouine_requests_total for exact codes. The tail buckets (2.5/5/10s) distinguish slow misses from hung-fetches; the overflow +Inf bucket captures anything beyond 10s. Also exposed as a native (sparse-bucket) histogram; the classic _bucket series stay on the wire until a metric_relabel_configs rule drops them (see docs/runbook/native-histogram.md).",
 			Buckets:   []float64{.0005, .001, .005, .01, .025, .05, .1, .25, .5, 1, 2.5, 5, 10},
-			// Native: 1.1 growth factor, capped at 80 sparse buckets;
-			// warm Observe measured 0 allocs/op (client_golang v1.24.1).
+			// Native: 1.1 growth factor, capped at 80 sparse buckets; warm Observe
+			// measured 0 allocs/op (client_golang v1.24.1).
 			NativeHistogramBucketFactor:     1.1,
 			NativeHistogramMaxBucketNumber:  80,
 			NativeHistogramMinResetDuration: time.Hour,
@@ -242,9 +217,7 @@ func NewDataPlaneMetrics(reg *prometheus.Registry) *DataPlaneMetrics {
 }
 
 // initAdmissionMetrics creates the parser- and listener-level admission
-// rejection counters (HTTP smuggling, connection limit). Called by
-// NewDataPlaneMetrics; extracted like initShedMetrics to keep
-// NewDataPlaneMetrics under the funlen limit.
+// rejection counters (HTTP smuggling, connection limit).
 func (m *DataPlaneMetrics) initAdmissionMetrics() {
 	m.HTTPSmugglingRejected = prometheus.NewCounter(prometheus.CounterOpts{
 		Namespace: "bouine",
@@ -258,10 +231,8 @@ func (m *DataPlaneMetrics) initAdmissionMetrics() {
 	})
 }
 
-// initHotStoreMetrics creates the hot-tier gauges, the eviction
-// counter, and the TTL-reaper grace-hold counter (ADR-0051). Called by
-// NewDataPlaneMetrics; extracted like initShedMetrics to keep
-// NewDataPlaneMetrics under the funlen limit.
+// initHotStoreMetrics creates the hot-tier gauges, the eviction counter, and
+// the TTL-reaper grace-hold counter (ADR-0051).
 func (m *DataPlaneMetrics) initHotStoreMetrics() {
 	m.HotStoreBytes = prometheus.NewGauge(prometheus.GaugeOpts{
 		Namespace: "bouine",
@@ -295,10 +266,8 @@ func (m *DataPlaneMetrics) initHotStoreMetrics() {
 	})
 }
 
-// initShedMetrics creates the fetch-shed and re-warm-fill counters
-// (the shed/re-warm pair: ADR-0045) plus the request-queue-depth gauge.
-// Called by NewDataPlaneMetrics; extracted to keep NewDataPlaneMetrics
-// under the funlen limit.
+// initShedMetrics creates the fetch-shed and re-warm-fill counters (the
+// shed/re-warm pair, ADR-0045) plus the request-queue-depth gauge.
 func (m *DataPlaneMetrics) initShedMetrics() {
 	m.RequestQueueDepth = prometheus.NewGauge(prometheus.GaugeOpts{
 		Namespace: "bouine",
@@ -322,9 +291,7 @@ func (m *DataPlaneMetrics) initShedMetrics() {
 	})
 }
 
-// initStreamingMetrics creates the streaming buffer gauge and fallback
-// counter. Called by NewDataPlaneMetrics; extracted to keep
-// NewDataPlaneMetrics under the funlen limit.
+// initStreamingMetrics creates the streaming buffer gauge and fallback counter.
 func (m *DataPlaneMetrics) initStreamingMetrics() {
 	m.StreamingBufferBytes = prometheus.NewGauge(prometheus.GaugeOpts{
 		Namespace: "bouine",
@@ -346,9 +313,8 @@ func (m *DataPlaneMetrics) initVaryDriftMetrics() {
 	})
 }
 
-// SetNowFunc injects a custom time function for the metrics middleware.
-// The engine calls this with platform.CoarseNow on Linux to reduce
-// hit-path CPU cost (~2-4ns vs ~25-40ns for time.Now).
+// SetNowFunc injects a custom time function; the engine passes
+// platform.CoarseNow on Linux to cut hit-path cost (~2-4ns vs ~25-40ns).
 func (m *DataPlaneMetrics) SetNowFunc(fn func() time.Time) {
 	if fn == nil {
 		fn = time.Now
@@ -359,32 +325,26 @@ func (m *DataPlaneMetrics) SetNowFunc(fn func() time.Time) {
 // Label dimension sizes for the pre-resolved metrics array.
 const (
 	metricStatusSlots = 7 // 200=0,206=1,304=2,301=3,302=4,404=5,500=6
-	// metricStatusClassSlots is the histogram status axis: response
-	// classes instead of exact codes. All latency consumers aggregate
-	// over statuses; exact codes stay on requests_total where an extra
-	// code costs one series instead of a histogram's bucket series.
+	// metricStatusClassSlots is the histogram status axis: response classes, not
+	// exact codes — exact codes stay on requests_total where an extra code costs
+	// one series instead of a histogram's bucket series.
 	metricStatusClassSlots = 6 // 2xx=0,3xx=1,4xx=2,5xx=3,1xx=4,other=5
 	metricResultSlots      = 5 // HIT=0,MISS=1,STALE=2,REVALIDATED=3,BYPASS=4
-	// metricSourceSlots bounds the source axis: HOT=0,WARM=1,PEER=2,
-	// ORIGIN=3,BOUINE=4. The set is declared once, as data, in
-	// TestSourceLabelSetClosed, which fails when any encoding of it
-	// (this bound, sourceIndex, sourceIndexBytes, normaliseSource, the
-	// middleware index switch) drifts out of sync. The value enters via
-	// the XBouineSource UserValue, not a wire header.
+	// metricSourceSlots bounds the source axis: HOT=0,WARM=1,PEER=2,ORIGIN=3,
+	// BOUINE=4. The closed set is pinned by TestSourceLabelSetClosed, which
+	// fails when any encoding of it drifts; the value enters via the
+	// XBouineSource UserValue, not a wire header.
 	metricSourceSlots = 5
-	// metricClassSlots bounds the traffic_class axis: "unclassified"
-	// (index 0) + the config cap of 8 classes. Static array bound so
-	// the per-pool tables stay one allocation; unused slots cost
-	// nothing (lazy fill, same as pools).
+	// metricClassSlots bounds the traffic_class axis: "unclassified" (index 0)
+	// + the config cap of 8 classes; a static array bound keeps the per-pool
+	// tables one allocation, and unused slots cost nothing (lazy fill).
 	metricClassSlots = 9
 )
 
 // poolMetrics holds per-pool collectors indexed by
-// [status][cacheResult][source][trafficClass] (the histogram drops
-// the source axis and collapses status to the class axis). Slots fill
-// lazily on first observation; concurrent first-touch of one slot is
-// benign, since WithLabelValues returns the same child for the same
-// label tuple.
+// [status][cacheResult][source][trafficClass] (the histogram drops the source
+// axis and collapses status to the class axis); slots fill lazily, and concurrent
+// first-touch of one slot is benign (WithLabelValues returns the same child).
 type poolMetrics struct {
 	requestsTotal   [metricStatusSlots][metricResultSlots][metricSourceSlots][metricClassSlots]atomic.Pointer[prometheus.Counter]
 	requestDuration [metricStatusClassSlots][metricResultSlots][metricClassSlots]atomic.Pointer[prometheus.Observer]
@@ -394,9 +354,8 @@ type poolMetrics struct {
 // statusClassStrings maps statusClassIndex to the histogram status label.
 var statusClassStrings = [metricStatusClassSlots]string{"2xx", "3xx", "4xx", "5xx", "1xx", "0"}
 
-// statusClassIndex maps an HTTP status code to the histogram's class
-// axis. Always in range: codes outside 100-599 map to the unknown slot,
-// matching the legacy "0" label.
+// statusClassIndex maps an HTTP status code to the histogram's class axis;
+// codes outside 100-599 map to the unknown slot (legacy "0" label).
 func statusClassIndex(code int) int {
 	switch {
 	case code >= 200 && code < 300:
@@ -414,14 +373,14 @@ func statusClassIndex(code int) int {
 	}
 }
 
-// statusClassString returns the histogram's status label for an HTTP
-// status code, zero-alloc (table lookup).
+// statusClassString returns the histogram's status label for a code — a
+// zero-alloc table lookup.
 func statusClassString(code int) string {
 	return statusClassStrings[statusClassIndex(code)]
 }
 
-// statusIndex maps common HTTP status codes to array indices. Returns -1
-// for uncommon codes, signalling the middleware to fall back to WithLabelValues.
+// statusIndex maps common HTTP status codes to array indices; -1 for uncommon
+// codes signals a WithLabelValues fallback.
 func statusIndex(code int) int {
 	switch code {
 	case 200:
@@ -443,8 +402,7 @@ func statusIndex(code int) int {
 	}
 }
 
-// cacheResultIndex maps cache result strings to array indices. Returns -1
-// for unknown values.
+// cacheResultIndex maps cache result strings to array indices; -1 for unknown.
 func cacheResultIndex(s string) int {
 	switch s {
 	case "HIT":
@@ -462,8 +420,7 @@ func cacheResultIndex(s string) int {
 	}
 }
 
-// cacheResultIndexBytes is cacheResultIndex over a []byte, zero-alloc
-// (see sourceIndexBytes for the switch form).
+// cacheResultIndexBytes is cacheResultIndex over a []byte, zero-alloc.
 func cacheResultIndexBytes(s []byte) int {
 	switch string(s) {
 	case "HIT":
@@ -481,10 +438,9 @@ func cacheResultIndexBytes(s []byte) int {
 	}
 }
 
-// sourceIndex maps source strings to array indices. Returns -1 for unknown.
-// Both the empty string (bouine-synthesized responses on the wire) and
-// "bouine" (the metrics label for that default slot) resolve to slot 4,
-// so a normalised label string always finds its pre-resolved slot.
+// sourceIndex maps source strings to array indices; both the empty string
+// (bouine-synthesized responses) and "bouine" resolve to slot 4, so a
+// normalised label always finds its pre-resolved slot.
 func sourceIndex(s string) int {
 	switch s {
 	case string(api.SourceHot):
@@ -504,10 +460,9 @@ func sourceIndex(s string) int {
 	}
 }
 
-// sourceIndexBytes is sourceIndex over a []byte, zero-alloc: the switch
-// form lets the compiler elide the string([]byte) conversion. Kept in
-// lockstep with sourceIndex — TestSourceLabelSetClosed fails the build
-// if the two encodings drift.
+// sourceIndexBytes is sourceIndex over a []byte, zero-alloc: the switch form
+// lets the compiler elide the conversion; TestSourceLabelSetClosed fails the
+// build if the two encodings drift.
 func sourceIndexBytes(s []byte) int {
 	switch string(s) {
 	case string(api.SourceHot):
@@ -527,9 +482,8 @@ func sourceIndexBytes(s []byte) int {
 	}
 }
 
-// sourceUserValueBytes returns the XBouineSource UserValue as a []byte
-// without allocating, or nil when the cache layer did not set it. The
-// value is a string stored by the cache layer (a config-closed set, not
+// sourceUserValueBytes returns the XBouineSource UserValue as a []byte without
+// allocating, or nil when unset; the value is a config-closed string (never
 // request input), so the no-copy view is safe for the zero-alloc switch.
 //
 //nolint:gosec // G103: read-only slice from a config-closed string, never mutated
@@ -540,16 +494,14 @@ func sourceUserValueBytes(v any) []byte {
 	return nil
 }
 
-// PreResolveRoutes builds the pool table for the given upstream pool
-// names. Each pool gets an empty slot table; slots fill on first
-// observation, so pools that never receive traffic cost zero series.
-// Pre-resolution only allocates the slot array, not Prometheus children.
+// PreResolveRoutes builds the pool table for the given upstream pool names;
+// each pool gets an empty slot table filling lazily on first observation, so an
+// idle pool costs zero series (pre-resolution allocates the slot array only).
 func (m *DataPlaneMetrics) PreResolveRoutes(poolNames []string) {
 	m.poolIDs = make(map[string]int, len(poolNames)+1)
 	m.poolTable = make([]*poolMetrics, 0, len(poolNames)+1)
 
-	// Index 0 is the _default pool (used when nothing is attributed:
-	// static routes, no-match 404s).
+	// Index 0 is the _default pool (static routes, no-match 404s).
 	m.poolIDs["_default"] = 0
 	m.poolTable = append(m.poolTable, &poolMetrics{})
 
@@ -563,18 +515,17 @@ func (m *DataPlaneMetrics) PreResolveRoutes(poolNames []string) {
 }
 
 // classSlotTable maps a traffic-class name to its slot index (0 is
-// "unclassified"). Written once at boot, read on every record; nil
-// when PreResolveTrafficClasses has not run — record paths then fall
-// back to WithLabelValues.
+// "unclassified"); written once at boot, read on every record. nil when
+// PreResolveTrafficClasses has not run — record paths then fall back to
+// WithLabelValues.
 type classSlotTable struct {
 	ids   map[string]int
 	names [metricClassSlots]string // slot index -> label value, for slot fill
 }
 
-// PreResolveTrafficClasses builds the traffic-class slot table from
-// the configured class names — the same slice the classifier was
-// compiled from, so their outputs cannot diverge. Lazy like
-// PreResolveRoutes: it allocates only the index, no series.
+// PreResolveTrafficClasses builds the traffic-class slot table from the same
+// slice the classifier was compiled from, so their outputs cannot diverge; lazy
+// like PreResolveRoutes (allocates only the index, no series).
 func (m *DataPlaneMetrics) PreResolveTrafficClasses(classNames []string) {
 	t := &classSlotTable{ids: make(map[string]int, len(classNames)+1)}
 	t.names[0] = api.TrafficClassUnclassified
@@ -589,13 +540,11 @@ func (m *DataPlaneMetrics) PreResolveTrafficClasses(classNames []string) {
 	m.classTable = t
 }
 
-// classIndex maps a traffic-class name to its slot. Unknown names map
-// to the "unclassified" slot 0, mirroring the _default pool fallback:
-// both structures come from the same config slice, so divergence
-// "cannot happen" — the fallback exists because that assumption is
-// what a bug would violate. The -1 return happens only for a nil
-// table; a non-nil table always yields a usable slot (0 for an unknown
-// name, i+1 otherwise), never a negative index.
+// classIndex maps a traffic-class name to its slot; unknown names map to
+// "unclassified" slot 0, mirroring the _default pool fallback (both tables come
+// from the same config slice — the fallback exists because that assumption is
+// what a bug would violate). -1 only for a nil table; a non-nil table always
+// yields a usable slot.
 func (t *classSlotTable) classIndex(name string) (int, string) {
 	if t == nil {
 		return -1, ""
@@ -606,19 +555,14 @@ func (t *classSlotTable) classIndex(name string) (int, string) {
 	return 0, api.TrafficClassUnclassified
 }
 
-// SetAccessLog configures the access logger and sampling rate for the
-// merged middleware. logger receives Info for all responses: non-200
-// responses are always logged, 200 responses are sampled
-// 1-in-sampleRate by cache key.
-// sampleRate=0 disables sampling (every request is logged).
+// SetAccessLog configures the access logger and sampling rate: non-200s
+// always log, 200s sample 1-in-sampleRate by cache key (0 = log every request).
 func (m *DataPlaneMetrics) SetAccessLog(logger Logger, sampleRate uint64) {
 	m.accessLog = logger
 	m.accessSampleRate = sampleRate
 }
 
 // initCFPurgeMetrics creates the Cloudflare purge collectors on m.
-// Called from NewDataPlaneMetrics; extracted to keep that function under
-// the funlen limit.
 func (m *DataPlaneMetrics) initCFPurgeMetrics() {
 	m.CFPurgeTotal = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Namespace: "bouine",
@@ -702,8 +646,6 @@ func (m *DataPlaneMetrics) initCFPurgeMetrics() {
 }
 
 // initWALMetrics creates the async-WAL collectors on m.
-// Called from NewDataPlaneMetrics; extracted to keep that function under
-// the funlen limit.
 func (m *DataPlaneMetrics) initWALMetrics() {
 	m.WALDroppedEntries = prometheus.NewCounter(prometheus.CounterOpts{
 		Namespace: "bouine",
@@ -718,8 +660,6 @@ func (m *DataPlaneMetrics) initWALMetrics() {
 }
 
 // initRefreshMetrics creates the refresh-before-expiry collectors on m.
-// Called from NewDataPlaneMetrics; extracted to keep that function under
-// the funlen limit.
 func (m *DataPlaneMetrics) initRefreshMetrics() {
 	m.RefreshTotal = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Namespace: "bouine",
@@ -753,8 +693,8 @@ func (m *DataPlaneMetrics) initRefreshMetrics() {
 	}, []string{"route"})
 }
 
-// VaryCapHitsCount returns the current Vary cap hit counter value as int64.
-// Used by the dashboard insights engine to detect Vary explosion.
+// VaryCapHitsCount returns the current Vary cap hit counter value; used by the
+// dashboard insights engine to detect Vary explosion.
 func (m *DataPlaneMetrics) VaryCapHitsCount() int64 {
 	if m == nil {
 		return 0
@@ -764,10 +704,8 @@ func (m *DataPlaneMetrics) VaryCapHitsCount() int64 {
 	return int64(d.GetCounter().GetValue())
 }
 
-// FetchShedCount returns the total foreground origin fetches shed after
-// waiting fetch_wait_timeout for a fetch-semaphore slot. Used by the
-// dashboard insights engine to detect demand exceeding
-// max_fetch_concurrency.
+// FetchShedCount returns the total shed foreground origin fetches; used by the
+// dashboard insights engine to detect demand exceeding max_fetch_concurrency.
 func (m *DataPlaneMetrics) FetchShedCount() int64 {
 	if m == nil || m.FetchShedTotal == nil {
 		return 0
@@ -777,8 +715,7 @@ func (m *DataPlaneMetrics) FetchShedCount() int64 {
 	return int64(d.GetCounter().GetValue())
 }
 
-// CFPurgeSkippedCount returns the total CF purge skip count across all
-// reasons by summing the CounterVec label combinations.
+// CFPurgeSkippedCount sums the CF purge skip counter across label combinations.
 func (m *DataPlaneMetrics) CFPurgeSkippedCount() int64 {
 	if m == nil || m.CFPurgeSkipped == nil {
 		return 0
@@ -793,9 +730,8 @@ func (m *DataPlaneMetrics) CFPurgeSkippedCount() int64 {
 	return total
 }
 
-// RefreshMetrics is the subset of data-plane metrics for the refresh-before-expiry
-// feature. Passed to cache.Handler so it can record background refresh activity
-// without a direct dependency on prometheus types.
+// RefreshMetrics is the refresh-before-expiry subset passed to cache.Handler so
+// it can record background refresh activity without a prometheus dependency.
 type RefreshMetrics struct {
 	Total        *prometheus.CounterVec // labels: route, result
 	Errors       *prometheus.CounterVec // labels: route, error_type
@@ -805,9 +741,9 @@ type RefreshMetrics struct {
 	RegistrySize *prometheus.GaugeVec   // labels: route
 }
 
-// RefreshMetricsForRoute returns nil-safe labelled metric accessors bound to
-// a specific route name. The handler calls these directly; each is a no-op
-// when the underlying vec is nil (feature disabled or no route opted in).
+// RefreshMetricsForRoute returns nil-safe labelled accessors bound to one
+// route; each is a no-op when the underlying vec is nil (feature disabled or no
+// route opted in).
 type RefreshMetricsForRoute struct {
 	IncTotal        func(result string)
 	IncErrors       func(errorType string)
@@ -818,9 +754,8 @@ type RefreshMetricsForRoute struct {
 	SetRegistrySize func(float64)
 }
 
-// ForRoute returns a RefreshMetricsForRoute bound to the given route label.
-// If m is nil or the underlying vecs are nil (metrics disabled), returns
-// no-op closures.
+// ForRoute returns a RefreshMetricsForRoute bound to route; no-op closures when
+// m or the underlying vecs are nil.
 func (m *RefreshMetrics) ForRoute(route string) RefreshMetricsForRoute {
 	if m == nil || m.Total == nil {
 		return RefreshMetricsForRoute{
@@ -844,8 +779,8 @@ func (m *RefreshMetrics) ForRoute(route string) RefreshMetricsForRoute {
 	}
 }
 
-// RefreshMetricsVec returns the refresh metrics as a RefreshMetrics struct
-// for passing to cache handlers. Returns nil if refresh metrics are nil.
+// RefreshMetricsVec returns the refresh metrics as a RefreshMetrics for cache
+// handlers; nil when refresh metrics are nil.
 func (m *DataPlaneMetrics) RefreshMetricsVec() *RefreshMetrics {
 	if m == nil || m.RefreshTotal == nil {
 		return nil
@@ -860,13 +795,12 @@ func (m *DataPlaneMetrics) RefreshMetricsVec() *RefreshMetrics {
 	}
 }
 
-// statusStrings is a pre-allocated table of HTTP status code strings
-// for codes 100–599. Avoids strconv.Itoa allocation on every request.
-// Index 0 → "100", index 499 → "599".
+// statusStrings is a pre-allocated table of HTTP status strings for 100–599,
+// avoiding strconv.Itoa allocation per request.
 var statusStrings [500]string
 
-// statusString returns the decimal string for an HTTP status code
-// with zero allocation for codes 100–599.
+// statusString returns the decimal string for an HTTP status code, zero-alloc
+// for 100–599.
 func statusString(code int) string {
 	if code >= 100 && code < 600 {
 		s := statusStrings[code-100]
@@ -893,9 +827,9 @@ func init() {
 	}
 }
 
-// FastHTTPMiddleware wraps a fasthttp.RequestHandler and records RED
-// metrics + structured access log for every request. This is the
-// fasthttp-native middleware, wired into the data-plane handler chain.
+// FastHTTPMiddleware wraps a fasthttp.RequestHandler, recording RED metrics and
+// a structured access log for every request (the fasthttp-native middleware wired
+// into the data-plane chain).
 func (m *DataPlaneMetrics) FastHTTPMiddleware(next fasthttp.RequestHandler) fasthttp.RequestHandler {
 	nowFunc := m.nowFunc
 	if nowFunc == nil {
@@ -916,11 +850,10 @@ func (m *DataPlaneMetrics) FastHTTPMiddleware(next fasthttp.RequestHandler) fast
 		}
 		status := statusString(statusCode)
 		pool, route, class := attribution(ctx)
-		// Classify X-Cache from the raw header bytes. The byte switch is
-		// zero-alloc (the compiler elides string([]byte) in switch
-		// positions); the label string for the metrics path is derived
-		// from the classification instead of converting the header value
-		// per request.
+		// Classify X-Cache from the raw header bytes: the byte switch is zero-alloc
+		// (the compiler elides string([]byte) in switch positions), and the label
+		// string is derived from the classification instead of a per-request
+		// header conversion.
 		xCacheBytes := ctx.Response.Header.Peek(header.XCache)
 		cacheResultIdx := cacheResultIndexBytes(xCacheBytes)
 		var cacheResult string
@@ -936,15 +869,13 @@ func (m *DataPlaneMetrics) FastHTTPMiddleware(next fasthttp.RequestHandler) fast
 		case 4:
 			cacheResult = "BYPASS"
 		default:
-			// Empty or unknown: empty counts as MISS, anything else as
-			// UNKNOWN (closed label set, see normaliseCacheResult).
+			// Empty or unknown: empty counts as MISS, anything else as UNKNOWN
+			// (closed label set, see normaliseCacheResult).
 			cacheResult = unknownCacheResult(xCacheBytes)
 		}
-		// The source rides the XBouineSource UserValue the cache layer
-		// sets, never a response header, so a client or origin cannot
-		// spoof the label through the wire. Empty (bouine-synthesized:
-		// only-if-cached 504, shed 503) and unknown values both collapse
-		// into the closed set's default "bouine" slot.
+		// The source rides the XBouineSource UserValue the cache layer sets, never
+		// a response header, so clients/origins cannot spoof the label; empty
+		// (bouine-synthesized) and unknown values collapse into "bouine".
 		srcIdx := sourceIndexBytes(sourceUserValueBytes(ctx.UserValue(header.XBouineSource)))
 		var source string
 		switch srcIdx {
@@ -974,8 +905,8 @@ func (m *DataPlaneMetrics) FastHTTPMiddleware(next fasthttp.RequestHandler) fast
 	}
 }
 
-// unknownCacheResult classifies the empty or unrecognised X-Cache header
-// bytes: empty collapses to MISS, anything else to UNKNOWN.
+// unknownCacheResult classifies empty or unrecognised X-Cache bytes: empty
+// collapses to MISS, anything else to UNKNOWN.
 func unknownCacheResult(xCache []byte) string {
 	if len(xCache) == 0 {
 		return "MISS"
@@ -983,14 +914,12 @@ func unknownCacheResult(xCache []byte) string {
 	return "UNKNOWN"
 }
 
-// logFastHTTPAccess applies the access-log sampling gate (non-200s always
-// log) and emits the structured access-log line for one finished request.
+// logFastHTTPAccess applies the access-log sampling gate (non-200s always log)
+// and emits the structured line for one finished request.
 func (m *DataPlaneMetrics) logFastHTTPAccess(ctx *fasthttp.RequestCtx, cacheResult, class string, elapsed time.Duration, statusCode int) {
-	// Sampling gate FIRST: buildFastHTTPAccessLogAttrs allocates a
-	// 20-element []any (with string conversions for method/host/
-	// path/remote) per request — building it before the 1:100
-	// sampling check paid that cost on 99% of requests that were
-	// then dropped. Non-200s always log, so they keep the attrs.
+	// Sampling gate FIRST: buildFastHTTPAccessLogAttrs allocates a 20-element
+	// []any with string conversions per request; building it before the 1:100
+	// gate paid that cost on 99% of requests that were then dropped.
 	keyVal := ctx.UserValue("cacheKey")
 	var key api.Key
 	if k, ok := keyVal.(api.Key); ok {
@@ -1003,10 +932,9 @@ func (m *DataPlaneMetrics) logFastHTTPAccess(ctx *fasthttp.RequestCtx, cacheResu
 	}
 }
 
-// attribution resolves the metric/ring labels from the UserValues the
-// router sets. Each axis is independent and bounded by its own
-// configuration, never by request input, so client input cannot mint
-// a label value (same guarantee as upstream_pool).
+// attribution resolves the metric/ring labels from the UserValues the router
+// sets; each axis is bounded by configuration, never request input, so clients
+// cannot mint a label value (same guarantee as upstream_pool).
 func attribution(ctx *fasthttp.RequestCtx) (pool, route, class string) {
 	pool = "_default"
 	route = "_default"
@@ -1029,9 +957,8 @@ func attribution(ctx *fasthttp.RequestCtx) (pool, route, class string) {
 	return pool, route, class
 }
 
-// slotCounter resolves the requests_total slot at [si][ri][src][ci],
-// creating the child on first touch via WithLabelValues. Concurrent
-// first-touches of one slot are benign (see poolMetrics).
+// slotCounter resolves the requests_total slot at [si][ri][src][ci], creating
+// the child on first touch; concurrent first-touches are benign (see poolMetrics).
 func (m *DataPlaneMetrics) slotCounter(pm *poolMetrics, si, ri, src, ci int, status, cacheResult, source, pool, class string) prometheus.Counter {
 	slot := &pm.requestsTotal[si][ri][src][ci]
 	if c := slot.Load(); c != nil {
@@ -1042,9 +969,8 @@ func (m *DataPlaneMetrics) slotCounter(pm *poolMetrics, si, ri, src, ci int, sta
 	return c
 }
 
-// slotObserver resolves the request_duration slot at [sci][ri][ci].
-// The histogram's status axis carries the response class and its
-// source axis is absent, per the label contract in NewDataPlaneMetrics.
+// slotObserver resolves the request_duration slot at [sci][ri][ci]; the
+// histogram's status axis carries the class and the source axis is absent.
 func (m *DataPlaneMetrics) slotObserver(pm *poolMetrics, sci, ri, ci int, statusClass, cacheResult, pool, class string) prometheus.Observer {
 	slot := &pm.requestDuration[sci][ri][ci]
 	if o := slot.Load(); o != nil {
@@ -1066,9 +992,8 @@ func (m *DataPlaneMetrics) slotBytesCounter(pm *poolMetrics, ri, src, ci int, ca
 	return c
 }
 
-// recordFastHTTPMetrics records the RED counters for one
-// middleware-attributed request. The pool and class arguments must be
-// configured names or their fallbacks (see attribution).
+// recordFastHTTPMetrics records the RED counters for one middleware-attributed
+// request; pool and class must be configured names or their fallbacks.
 func (m *DataPlaneMetrics) recordFastHTTPMetrics(code int, status, pool, class, cacheResult, source string, dur, bytesOut float64) {
 	if pm, ok := m.lookupPoolMetrics(pool); ok {
 		si := statusIndex(code)
@@ -1091,10 +1016,9 @@ func (m *DataPlaneMetrics) recordFastHTTPMetrics(code int, status, pool, class, 
 	m.ResponseBytesOut.WithLabelValues(cacheResult, source, pool, class).Add(bytesOut)
 }
 
-// buildFastHTTPAccessLogAttrs constructs the structured-log attribute
-// slice for a fasthttp access log entry; traffic_class rides with
-// cache_status so per-class log queries stay possible at zero
-// Prometheus cost.
+// buildFastHTTPAccessLogAttrs constructs the structured-log attribute slice for
+// one access log entry; traffic_class rides with cache_status so per-class log
+// queries stay possible at zero Prometheus cost.
 func (m *DataPlaneMetrics) buildFastHTTPAccessLogAttrs(ctx *fasthttp.RequestCtx, cacheResult, trafficClass string, elapsed time.Duration, status int) []any {
 	attrs := []any{
 		"method", string(ctx.Method()),
@@ -1111,24 +1035,21 @@ func (m *DataPlaneMetrics) buildFastHTTPAccessLogAttrs(ctx *fasthttp.RequestCtx,
 	return attrs
 }
 
-// RecordHit implements api.FastPathMetrics. It records a fast-path hit
-// without going through the middleware chain (called by the h1parser
-// after serving a cache hit). trafficClass is the response's
-// config-sourced class ("" = unclassified).
+// RecordHit implements api.FastPathMetrics: it records a fast-path hit without
+// the middleware chain (h1parser, after serving a cache hit); trafficClass is
+// the config-sourced class ("" = unclassified).
 func (m *DataPlaneMetrics) RecordHit(pool, trafficClass, cacheResult, source string, status, bytesOut int, duration time.Duration) {
 	if pool == "" {
-		// Pool-less fast paths (cache-enabled static routes with no
-		// upstream pool) must not leak their route names into the
-		// upstream_pool label; "_default" covers them, matching the
-		// slow path's middleware fallback. Proxied routes carry their
-		// configured pool on the response (issue #696).
+		// Pool-less fast paths (cache-enabled static routes) must not leak route
+		// names into upstream_pool: "_default" covers them, matching the slow
+		// path. Proxied routes carry their pool on the response (issue #696).
 		pool = "_default"
 	}
 	if trafficClass == "" {
 		trafficClass = api.TrafficClassUnclassified
 	}
-	// Close the source label set: empty and unknown values collapse into
-	// the "bouine" default slot, never a minted label.
+	// Close the source label set: empty and unknown collapse into "bouine",
+	// never a minted label.
 	source = normaliseSource(source)
 	dur := duration.Seconds()
 	if pm, ok := m.lookupPoolMetrics(pool); ok {
@@ -1149,27 +1070,23 @@ func (m *DataPlaneMetrics) RecordHit(pool, trafficClass, cacheResult, source str
 	m.ResponseBytesOut.WithLabelValues(cacheResult, source, pool, trafficClass).Add(float64(bytesOut))
 }
 
-// IncrementSmugglingRejected increments the HTTP smuggling rejection
-// counter. Called by the h1parser when it detects CL+TE conflict,
-// duplicate Content-Length, or obs-fold.
+// IncrementSmugglingRejected counts one h1parser smuggling rejection
+// (CL+TE conflict, duplicate Content-Length, obs-fold).
 func (m *DataPlaneMetrics) IncrementSmugglingRejected() {
 	m.HTTPSmugglingRejected.Inc()
 }
 
-// IncrementConnRejection implements api.FastPathMetrics. It counts one
-// data-plane connection refused at accept by the connection-limit
-// listener. Called on every refusal (the accompanying warn log is
+// IncrementConnRejection implements api.FastPathMetrics: counts one connection
+// refused at accept by the connection-limit listener (the warn log is
 // rate-limited; the counter is not).
 func (m *DataPlaneMetrics) IncrementConnRejection() {
 	m.ConnRejections.Inc()
 }
 
-// recordFastHTTPRings updates the dashboard ring buffers for non-HIT
-// requests from the fasthttp middleware path. cacheResultIdx is the
-// pre-classified X-Cache index (cacheResultIndexBytes) so the ring methods
-// can early-return on HIT without the caller materializing header strings;
-// path is passed as []byte and converted only when the URL ring actually
-// records (sampling gate first).
+// recordFastHTTPRings updates the dashboard rings for non-HIT requests.
+// cacheResultIdx is the pre-classified index (so ring methods early-return on
+// HIT without materializing header strings) and path stays []byte, converted
+// only when the URL ring actually records (sampling gate first).
 func (m *DataPlaneMetrics) recordFastHTTPRings(cacheResult string, cacheResultIdx int, status int, route string, path []byte, elapsed time.Duration, hdr *fasthttp.ResponseHeader, cookied bool) {
 	if m.Rings == nil || cacheResultIdx == 0 { // 0 == HIT
 		return
@@ -1185,9 +1102,8 @@ func (m *DataPlaneMetrics) recordFastHTTPRings(cacheResult string, cacheResultId
 	}
 }
 
-// lookupPoolMetrics returns the pre-resolved slot table for the given
-// upstream pool name, ok=false when PreResolveRoutes has not run or the
-// pool is unknown.
+// lookupPoolMetrics returns the pre-resolved slot table for a pool, ok=false
+// when PreResolveRoutes has not run or the pool is unknown.
 func (m *DataPlaneMetrics) lookupPoolMetrics(pool string) (*poolMetrics, bool) {
 	if m.poolTable == nil || m.poolIDs == nil {
 		return nil, false
@@ -1199,8 +1115,8 @@ func (m *DataPlaneMetrics) lookupPoolMetrics(pool string) (*poolMetrics, bool) {
 	return m.poolTable[id], true
 }
 
-// accessLogMessage returns a human-readable log message based on the
-// cache result and HTTP status code.
+// accessLogMessage returns a human-readable log message for a cache result and
+// status code.
 func accessLogMessage(cacheResult string, status int) string {
 	if status != fasthttp.StatusOK {
 		return "request completed with error"
@@ -1223,10 +1139,9 @@ func accessLogMessage(cacheResult string, status int) string {
 	}
 }
 
-// shouldLogAccess returns true when this request should emit an Info-level
-// access log entry. Uses key-based deterministic sampling when a cache key
-// is available (same key always logged or always skipped), and counter-based
-// sampling as a fallback for requests without a cache key (bypass, no-route).
+// shouldLogAccess reports whether this request emits an Info access log entry:
+// key-based deterministic sampling when a cache key exists (same key always
+// logged or skipped), counter-based sampling otherwise (bypass, no-route).
 func (m *DataPlaneMetrics) shouldLogAccess(key api.Key) bool {
 	if m.accessSampleRate == 0 {
 		return true
@@ -1237,10 +1152,9 @@ func (m *DataPlaneMetrics) shouldLogAccess(key api.Key) bool {
 	return m.accessCounter.Add(1)%m.accessSampleRate == 0
 }
 
-// normaliseCacheResult maps X-Cache header values to a stable Prometheus
-// label. Unknown values are mapped to UNKNOWN to keep the Prometheus label
-// set closed and prevent cardinality bombs from attacker-controlled or
-// misconfigured X-Cache response headers.
+// normaliseCacheResult maps X-Cache values to a stable Prometheus label;
+// unknown values map to UNKNOWN, keeping the label set closed against
+// cardinality bombs from attacker-controlled X-Cache headers.
 func normaliseCacheResult(xCache string) string {
 	switch xCache {
 	case "HIT", "MISS", "STALE", "REVALIDATED", "BYPASS":
@@ -1252,15 +1166,12 @@ func normaliseCacheResult(xCache string) string {
 	}
 }
 
-// normaliseSource maps the cache layer's source value to a stable
-// Prometheus label. Empty (bouine-synthesized responses: only-if-cached
-// 504, shed 503) and unknown values both default to the "bouine" label —
-// the closed source set is hot/warm/peer/origin/bouine, so a spoofed or
-// misconfigured source can never mint a label outside it (the same
-// named-fallback pattern as upstream_pool "_default" and traffic_class
-// "unclassified"). The input now comes from the XBouineSource UserValue,
-// not from a wire header, so origin- or client-supplied values never
-// reach this function at all.
+// normaliseSource maps the cache layer's source value to a stable label; empty
+// (bouine-synthesized) and unknown values both default to "bouine", so a spoofed
+// or misconfigured source can never mint a label outside the closed set
+// hot/warm/peer/origin/bouine (same named-fallback pattern as upstream_pool
+// "_default" and traffic_class "unclassified"). The input comes from the
+// XBouineSource UserValue, not a wire header.
 func normaliseSource(xCacheSource string) string {
 	switch xCacheSource {
 	case string(api.SourceHot), string(api.SourceWarm), string(api.SourcePeer), string(api.SourceOrigin), string(api.SourceBouine):

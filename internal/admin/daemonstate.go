@@ -13,9 +13,9 @@ import (
 	"github.com/bouine-cache/bouine/pkg/api"
 )
 
-// DaemonState carries the live daemon surfaces the admin providers read,
-// rebuilt per request by the engine adapter so reloads are visible. Store
-// is read-only here by layer contract; ban writes stay in the engine glue.
+// DaemonState carries the live daemon surfaces the admin providers read, rebuilt
+// per request so reloads are visible. Store is read-only here by layer contract;
+// ban writes stay in the engine glue.
 type DaemonState struct {
 	MatchRoute func(host, path string) string
 	Handlers   []*cache.Handler

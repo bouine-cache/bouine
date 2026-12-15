@@ -7,9 +7,8 @@ import (
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 )
 
-// SpanRecorder is an in-memory sdktrace.SpanExporter for tests: every
-// exported span is retained for assertion. Field order satisfies
-// fieldalignment (24-byte slice header, then 8-byte mutex).
+// SpanRecorder is an in-memory sdktrace.SpanExporter retaining every exported
+// span for assertion; field order satisfies fieldalignment.
 type SpanRecorder struct {
 	spans []sdktrace.ReadOnlySpan
 	mu    sync.Mutex

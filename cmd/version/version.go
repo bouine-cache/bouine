@@ -1,14 +1,44 @@
 package version
 
 import (
+	"encoding/json"
 	"fmt"
+	"io"
 
 	"github.com/spf13/cobra"
 
 	"github.com/bouine-cache/bouine/internal/buildinfo"
 	"github.com/bouine-cache/bouine/internal/cli"
 	"github.com/bouine-cache/bouine/pkg/api"
+	"github.com/bouine-cache/bouine/pkg/bouineapi"
 )
+
+// versionReport is the document of `bouine version --format json`: the CLI's own build and, when a
+// remote is selected, one entry per remote.
+type versionReport struct {
+	CLI     api.VersionInfo `json:"cli"`
+	Daemons []daemonVersion `json:"daemons"`
+}
+
+// daemonVersion is one remote's entry: the daemon that answered and every peer whose version it
+// reported (issue #971).
+type daemonVersion struct {
+	Remote     string        `json:"remote"`
+	Version    string        `json:"version"`
+	Commit     string        `json:"commit"`
+	Date       string        `json:"date"`
+	Node       string        `json:"node,omitempty"`
+	PeersError string        `json:"peers_error,omitempty"`
+	Peers      []peerVersion `json:"peers"`
+}
+
+// peerVersion is one peer's daemon version; Mismatch marks a version that differs from the
+// answering daemon's, the sign of a rolling upgrade.
+type peerVersion struct {
+	Name     string `json:"name"`
+	Version  string `json:"version"`
+	Mismatch bool   `json:"mismatch,omitempty"`
+}
 
 // New returns the version command: CLI version plus daemon versions when a remote is selected.
 func New() *cobra.Command {
@@ -17,7 +47,14 @@ func New() *cobra.Command {
 		Short: "Print the CLI version, and the daemon version when a remote is selected",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			format, err := cli.OutputFormat(cmd)
+			if err != nil {
+				return err
+			}
 			out := cmd.OutOrStdout()
+			if format == cli.FormatJSON {
+				return printJSON(out, cmd)
+			}
 			if _, err := fmt.Fprintf(out, "bouine CLI %s (commit %s, built %s)\n",
 				buildinfo.Version, buildinfo.Commit, buildinfo.Date); err != nil {
 				return err
@@ -37,6 +74,81 @@ func remoteSelected(cmd *cobra.Command) bool {
 	return (cli.LookupFlag(cmd, cli.FlagRemote) != nil && cli.LookupFlag(cmd, cli.FlagRemote).Changed) ||
 		(cli.LookupFlag(cmd, cli.FlagSelector) != nil && cli.LookupFlag(cmd, cli.FlagSelector).Changed) ||
 		currentRemoteSet(cmd)
+}
+
+// printJSON writes the report as one indented JSON document, the only output in this format.
+func printJSON(out io.Writer, cmd *cobra.Command) error {
+	report := versionReport{
+		CLI:     api.VersionInfo{Version: buildinfo.Version, Commit: buildinfo.Commit, Date: buildinfo.Date},
+		Daemons: []daemonVersion{},
+	}
+	if !remoteSelected(cmd) {
+		return encodeReport(out, report)
+	}
+	remotes, err := cli.ResolveRemotes(cmd)
+	if err != nil {
+		return err
+	}
+	for _, r := range remotes {
+		daemon, err := fetchDaemonVersion(cmd, r)
+		if err != nil {
+			return err
+		}
+		report.Daemons = append(report.Daemons, daemon)
+	}
+	return encodeReport(out, report)
+}
+
+// encodeReport writes the report with two-space indentation and a closing newline.
+func encodeReport(out io.Writer, report versionReport) error {
+	encoder := json.NewEncoder(out)
+	encoder.SetIndent("", "  ")
+	return encoder.Encode(report)
+}
+
+// fetchDaemonVersion asks one remote for its daemon's version and for its peers' (issue #971); a
+// peers failure is reported in the entry instead of failing the command.
+func fetchDaemonVersion(cmd *cobra.Command, r bouineapi.Remote) (daemonVersion, error) {
+	client, err := cli.ClientForRemote(cmd.Context(), r)
+	if err != nil {
+		return daemonVersion{}, err
+	}
+	ver, err := client.Version(cmd.Context())
+	if err != nil {
+		return daemonVersion{}, fmt.Errorf("remote %q: %w", r.Name, err)
+	}
+	daemon := daemonVersion{
+		Remote:  r.Name,
+		Version: ver.Version,
+		Commit:  ver.Commit,
+		Date:    ver.Date,
+		Node:    ver.Node,
+		Peers:   []peerVersion{},
+	}
+	peers, err := client.Peers(cmd.Context())
+	if err != nil {
+		daemon.PeersError = err.Error()
+		peers = nil
+	}
+	daemon.Peers = peerVersions(ver.Version, peers)
+	return daemon, nil
+}
+
+// peerVersions lists the peers that reported a version; a peer without one (an older daemon) is
+// skipped, not guessed.
+func peerVersions(daemonVersion string, peers []api.PeerInfo) []peerVersion {
+	known := make([]peerVersion, 0, len(peers))
+	for _, p := range peers {
+		if p.Version == "" {
+			continue
+		}
+		known = append(known, peerVersion{
+			Name:     p.Name,
+			Version:  p.Version,
+			Mismatch: daemonVersion != "" && p.Version != daemonVersion,
+		})
+	}
+	return known
 }
 
 // printRemoteVersions queries every selected remote for its daemon and per-peer versions
@@ -81,14 +193,11 @@ func printRemoteVersions(cmd *cobra.Command) error {
 
 // printPeerVersions renders the per-peer daemon versions (issue #971) and warns on a
 // mismatch — the rolling-upgrade signal; peers without Version are skipped, not guessed.
-func printPeerVersions(out interface{ Write([]byte) (int, error) }, daemonVersion string, peers []api.PeerInfo) error {
+func printPeerVersions(out io.Writer, daemonVersion string, peers []api.PeerInfo) error {
 	mismatch := false
-	for _, p := range peers {
-		if p.Version == "" {
-			continue
-		}
+	for _, p := range peerVersions(daemonVersion, peers) {
 		marker := ""
-		if daemonVersion != "" && p.Version != daemonVersion {
+		if p.Mismatch {
 			marker = "  MISMATCH"
 			mismatch = true
 		}

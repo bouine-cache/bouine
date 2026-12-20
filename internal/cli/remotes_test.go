@@ -426,23 +426,39 @@ func TestToRemote(t *testing.T) {
 	t.Setenv("BOUINE_TEST_TO_REMOTE_TOKEN", "env-token")
 
 	remote, err := RemoteEntry{
-		Name:       "prod",
-		Server:     "kube://prod/bouine-admin:9000",
-		TokenEnv:   "BOUINE_TEST_TO_REMOTE_TOKEN",
-		Context:    "prod",
-		Kubeconfig: "/kc",
-		Labels:     map[string]string{"tier": "edge"},
+		Name:          "prod",
+		Server:        "kube://prod/bouine-admin:9000",
+		TokenEnv:      "BOUINE_TEST_TO_REMOTE_TOKEN",
+		Context:       "prod",
+		Kubeconfig:    "/kc",
+		Labels:        map[string]string{"tier": "edge"},
+		AllowInsecure: true,
 	}.ToRemote()
 
 	require.NoError(t, err)
 	assert.Equal(t, bouineapi.Remote{
-		Name:       "prod",
-		Server:     "kube://prod/bouine-admin:9000",
-		Token:      "env-token",
-		Context:    "prod",
-		Kubeconfig: "/kc",
-		Labels:     map[string]string{"tier": "edge"},
+		Name:          "prod",
+		Server:        "kube://prod/bouine-admin:9000",
+		Token:         "env-token",
+		Context:       "prod",
+		Kubeconfig:    "/kc",
+		Labels:        map[string]string{"tier": "edge"},
+		AllowInsecure: true,
 	}, remote)
+}
+
+func TestMustRemoteKeepsAllowInsecureWithoutToken(t *testing.T) {
+	t.Setenv("BOUINE_TEST_TO_REMOTE_TOKEN", "")
+
+	remote := mustRemote(RemoteEntry{
+		Name:          "edge",
+		Server:        "http://10.0.0.5:9000",
+		TokenEnv:      "BOUINE_TEST_TO_REMOTE_TOKEN",
+		AllowInsecure: true,
+	})
+
+	assert.True(t, remote.AllowInsecure, "the setting survives a missing credential")
+	assert.NoError(t, checkWriteTransport(remote.Server, remote.AllowInsecure))
 }
 
 func TestRemotesFileFallback(t *testing.T) {

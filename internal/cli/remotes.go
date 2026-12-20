@@ -172,7 +172,10 @@ func (r RemoteEntry) ToRemote() (bouineapi.Remote, error) {
 	if err != nil {
 		return bouineapi.Remote{}, err
 	}
-	return bouineapi.Remote{Name: r.Name, Server: r.Server, Token: token, Labels: r.Labels, Context: r.Context, Kubeconfig: r.Kubeconfig}, nil
+	return bouineapi.Remote{
+		Name: r.Name, Server: r.Server, Token: token, Labels: r.Labels,
+		Context: r.Context, Kubeconfig: r.Kubeconfig, AllowInsecure: r.AllowInsecure,
+	}, nil
 }
 
 // remotesFileFallback decides what a failed remotes-file load means: never silently
@@ -272,7 +275,10 @@ func findRemoteEntry(name string, rf *RemotesFile) *RemoteEntry {
 func mustRemote(e RemoteEntry) bouineapi.Remote {
 	r, err := e.ToRemote()
 	if err != nil {
-		r = bouineapi.Remote{Name: e.Name, Server: e.Server, Labels: e.Labels, Context: e.Context, Kubeconfig: e.Kubeconfig}
+		r = bouineapi.Remote{
+			Name: e.Name, Server: e.Server, Labels: e.Labels,
+			Context: e.Context, Kubeconfig: e.Kubeconfig, AllowInsecure: e.AllowInsecure,
+		}
 	}
 	return r
 }

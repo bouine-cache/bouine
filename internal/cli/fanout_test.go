@@ -217,6 +217,27 @@ remotes:
 	assert.Zero(t, calls.Load(), "no remote is touched before every remote passes the transport check")
 }
 
+// TestRunInvalidationHonorsAllowInsecureFromFile pins that the setting reaches the transport
+// check once the entry is converted (ADR-0076): the remote that opted in is written to.
+func TestRunInvalidationHonorsAllowInsecureFromFile(t *testing.T) {
+	isolateClientEnv(t)
+	t.Setenv("BOUINE_TEST_SHARED_TOKEN", "shared-token")
+	writeClientConfig(t, `
+remotes:
+  - name: edge
+    server: edge.example.net:9000
+    token-env: BOUINE_TEST_SHARED_TOKEN
+    allow-insecure: true
+`)
+	cmd, stdout, stderr := newGlobalCmd(t, "--remote", "edge")
+
+	err := RunInvalidation(cmd, "purge /a", doneFn)
+
+	require.NoError(t, err)
+	assert.Equal(t, "done\n", stdout.String())
+	assert.Empty(t, stderr.String())
+}
+
 func TestRunInvalidationFanoutText(t *testing.T) {
 	cases := []struct {
 		name string

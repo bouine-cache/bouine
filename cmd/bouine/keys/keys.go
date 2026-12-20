@@ -57,7 +57,7 @@ func newKeysFindCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			client, err := cli.AdminClient(cmd)
+			client, err := cli.AdminClient(cmd.Context(), cmd)
 			if err != nil {
 				return err
 			}
@@ -98,7 +98,7 @@ func newKeysTopCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			client, err := cli.AdminClient(cmd)
+			client, err := cli.AdminClient(cmd.Context(), cmd)
 			if err != nil {
 				return err
 			}
@@ -136,7 +136,7 @@ func newKeysRecentCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			client, err := cli.AdminClient(cmd)
+			client, err := cli.AdminClient(cmd.Context(), cmd)
 			if err != nil {
 				return err
 			}

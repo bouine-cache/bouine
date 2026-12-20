@@ -53,7 +53,7 @@ func runStatus(ctx context.Context, cmd *cobra.Command, node, watch bool, interv
 	if err != nil {
 		return err
 	}
-	client, err := cli.AdminClient(cmd)
+	client, err := cli.AdminClient(ctx, cmd)
 	if err != nil {
 		return err
 	}

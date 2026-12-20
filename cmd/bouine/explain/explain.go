@@ -53,7 +53,7 @@ func New() *cobra.Command {
 			// SIGINT cancels ctx so Ctrl-C aborts the in-flight fetch, same contract as status.
 			ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt)
 			defer stop()
-			client, err := cli.AdminClient(cmd)
+			client, err := cli.AdminClient(cmd.Context(), cmd)
 			if err != nil {
 				return err
 			}

@@ -1,11 +1,11 @@
 package cli
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
-	"strings"
 
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
@@ -74,72 +74,58 @@ func FlagOrEnv(cmd *cobra.Command, name, env, def string) string {
 	return def
 }
 
-// AdminClient builds the client for the one server a command reports on or changes: the server
-// named with --server, else the remote named with --remote or the single remote a --selector
-// matches, else the server in $BOUINE_SERVER, the file's current-remote, or the local default.
-// A remote that cannot be used is an error, never a silent fall-back to another server.
-func AdminClient(cmd *cobra.Command) (*client.Client, error) {
+// AdminClient builds the client for the one server a command reports on: the remote named
+// with --remote or the single remote a --selector matches, else the server named with
+// --server or $BOUINE_SERVER, else the file's current-remote, or the local default. A remote
+// that cannot be used is an error, never a silent fall-back to another server.
+func AdminClient(ctx context.Context, cmd *cobra.Command) (*client.Client, error) {
+	remote, err := adminRemote(cmd)
+	if err != nil {
+		return nil, err
+	}
+	return ClientForRemote(ctx, remote)
+}
+
+// adminRemote returns the one remote a command talks to: the remote named with --remote or
+// the single remote a --selector matches, else the server given with --server or
+// $BOUINE_SERVER, else the file's current-remote, else the local default.
+func adminRemote(cmd *cobra.Command) (client.Remote, error) {
 	remoteFlag := FlagOrEnv(cmd, FlagRemote, "", "")
 	selector := FlagOrEnv(cmd, FlagSelector, "", "")
 	serverFlagSet := LookupFlag(cmd, FlagServer) != nil && LookupFlag(cmd, FlagServer).Changed
 	switch {
 	case remoteFlag != "" && selector != "":
-		return nil, errors.New("--remote and --selector are mutually exclusive")
+		return client.Remote{}, errors.New("--remote and --selector are mutually exclusive")
 	case serverFlagSet && (remoteFlag != "" || selector != ""):
-		return nil, errors.New("--server cannot be combined with --remote or --selector")
+		return client.Remote{}, errors.New("--server cannot be combined with --remote or --selector")
 	}
-	if remoteFlag == "" && selector == "" {
-		return serverClient(cmd)
+	if remoteFlag != "" || selector != "" {
+		rf, err := LoadRemotesFile(ConfigFilePath(cmd))
+		if err != nil {
+			return client.Remote{}, fmt.Errorf("read remotes file: %w", err)
+		}
+		return selectOneRemote(remoteFlag, selector, rf)
+	}
+	if serverFlagSet || os.Getenv(EnvServer) != "" {
+		return adhocRemote(cmd), nil
 	}
 	rf, err := LoadRemotesFile(ConfigFilePath(cmd))
 	if err != nil {
-		return nil, fmt.Errorf("read remotes file: %w", err)
+		return client.Remote{}, fmt.Errorf("read remotes file: %w", err)
 	}
-	remote, err := selectOneRemote(remoteFlag, selector, rf)
-	if err != nil {
-		return nil, err
+	if rf.CurrentRemote != "" {
+		return findRemote(rf.CurrentRemote, rf)
 	}
-	return namedRemoteClient(remote)
+	return adhocRemote(cmd), nil
 }
 
-// serverClient resolves the server of a command that names no remote: --server or $BOUINE_SERVER
-// win, else the file's current-remote, else the local default.
-func serverClient(cmd *cobra.Command) (*client.Client, error) {
-	serverSet := LookupFlag(cmd, FlagServer) != nil && LookupFlag(cmd, FlagServer).Changed || os.Getenv(EnvServer) != ""
-	if !serverSet {
-		rf, err := LoadRemotesFile(ConfigFilePath(cmd))
-		if err != nil {
-			return nil, fmt.Errorf("read remotes file: %w", err)
-		}
-		if rf.CurrentRemote != "" {
-			remote, err := findRemote(rf.CurrentRemote, rf)
-			if err != nil {
-				return nil, err
-			}
-			return namedRemoteClient(remote)
-		}
+// adhocRemote returns the server given with --server or $BOUINE_SERVER, or the local default,
+// with the token given with --token or $BOUINE_TOKEN.
+func adhocRemote(cmd *cobra.Command) client.Remote {
+	return client.Remote{
+		Server: FlagOrEnv(cmd, FlagServer, EnvServer, DefaultServer),
+		Token:  FlagOrEnv(cmd, FlagToken, EnvToken, ""),
 	}
-	c := client.New("http://" + FlagOrEnv(cmd, FlagServer, EnvServer, DefaultServer))
-	if token := FlagOrEnv(cmd, FlagToken, EnvToken, ""); token != "" {
-		c = c.WithToken(token)
-	}
-	return c, nil
-}
-
-// namedRemoteClient returns a client for a remote of the remotes file; a kube:// server is
-// reached through the Kubernetes API server.
-func namedRemoteClient(remote client.Remote) (*client.Client, error) {
-	c := client.New(remote.Server).WithToken(remote.Token)
-	if !strings.HasPrefix(remote.Server, "kube://") {
-		return c, nil
-	}
-	transport, err := newKubeTransport(remote.Server, remote.Context, remote.Kubeconfig)
-	if err != nil {
-		return nil, err
-	}
-	c.Transport = transport
-	c.BaseURL = remote.Server
-	return c, nil
 }
 
 // OutputFormat returns the requested output format, rejecting unsupported values.

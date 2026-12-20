@@ -81,7 +81,7 @@ func newConfigGetCmd() *cobra.Command {
 			"value, so scripts can read it: $(bouine config get cluster.ban_ttl).",
 		Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			client, err := cli.AdminClient(cmd)
+			client, err := cli.AdminClient(cmd.Context(), cmd)
 			if err != nil {
 				return err
 			}
@@ -136,7 +136,7 @@ func newConfigSetCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			client, err := cli.AdminClient(cmd)
+			client, err := cli.AdminClient(cmd.Context(), cmd)
 			if err != nil {
 				return err
 			}
@@ -222,7 +222,7 @@ func newConfigReloadCmd() *cobra.Command {
 			if file != "" {
 				return fmt.Errorf("--%s is deprecated: the daemon only reloads its own boot config file; edit that file in place and run 'bouine config reload' (issue #951 decision 5)", flagFile)
 			}
-			client, err := cli.AdminClient(cmd)
+			client, err := cli.AdminClient(cmd.Context(), cmd)
 			if err != nil {
 				return err
 			}
@@ -261,7 +261,7 @@ func renderConfigReload(res *client.ConfigReloadResult) string {
 }
 
 func runConfigRuntimeDiff(cmd *cobra.Command) error {
-	client, err := cli.AdminClient(cmd)
+	client, err := cli.AdminClient(cmd.Context(), cmd)
 	if err != nil {
 		return err
 	}

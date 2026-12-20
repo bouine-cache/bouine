@@ -135,6 +135,7 @@ func (e *engine) buildCluster(ctx context.Context) (*cluster.Cluster, error) {
 		peerInfo.DataAddr = resolvedIP + ":" + listenPort(e.cfg.Listen.HTTP, "80")
 	}
 
+	//nolint:contextcheck // cluster.New takes no context; the gossip apply loop it starts is stopped by Close and bounds each apply by its own timeout
 	return cluster.New(cluster.Config{
 		NodeName:          hostname,
 		BindAddr:          e.cfg.Listen.Cluster,

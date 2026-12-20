@@ -635,3 +635,19 @@ func BenchmarkGate_HotStore_Put_SurrogateIndexed(b *testing.B) {
 		})
 	}
 }
+
+// BenchmarkHotStore_Get_Hit_Slab measures a hit with the slab tier on. Off Linux the allocator is
+// a no-op and the hit is the plain one; on Linux the body lives in slab memory, which eviction may
+// free, so every hit heap-copies it.
+func BenchmarkHotStore_Get_Hit_Slab(b *testing.B) {
+	s := NewHotStore(HotConfig{MaxBytes: 256 << 20, NumShards: 16, Slab: true})
+	defer func() { _ = s.Close(context.Background()) }()
+	k := testkey.Hash([]byte("bench-hit-slab"))
+	_ = s.Put(context.Background(), k, obj(k, 1024))
+
+	b.ResetTimer()
+	b.ReportAllocs()
+	for b.Loop() {
+		_, _, _ = s.Get(context.Background(), k)
+	}
+}

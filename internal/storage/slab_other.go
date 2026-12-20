@@ -19,6 +19,9 @@ func NewSlabAllocator() (*SlabAllocator, error) {
 // Close is a no-op off Linux.
 func (s *SlabAllocator) Close() error { return nil }
 
+// enabled reports whether Alloc hands out slab memory; false off Linux, where Alloc is a no-op.
+func (s *SlabAllocator) enabled() bool { return false }
+
 // Alloc returns nil off Linux — the caller keeps the original body without a pointless copy.
 func (s *SlabAllocator) Alloc(_ int) []byte {
 	return nil

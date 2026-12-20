@@ -244,7 +244,8 @@ type HotConfig struct {
 	ReaperInterval time.Duration
 	// BanTTL bounds lazy-ban lifetime; zero = 24h default (see DefaultBanTTL, ADR-0045).
 	BanTTL time.Duration
-	// Slab enables the mmap'd slab allocator for bodies (less GC pressure); default Go heap.
+	// Slab enables the mmap'd slab allocator for bodies (less GC pressure) on Linux; elsewhere,
+	// and by default, bodies stay on the Go heap.
 	Slab bool
 }
 
@@ -306,7 +307,9 @@ func NewHotStore(cfg HotConfig) *HotStore {
 		slab, err := NewSlabAllocator()
 		if err != nil {
 			cfg.Logger.Warn("slab allocator init failed, falling back to Go heap", "error", err)
-		} else {
+		} else if slab.enabled() {
+			// Get copies a body only when a slab is installed, because eviction frees slab
+			// memory; a no-op allocator leaves bodies on the heap, which hits serve as they are.
 			h.slab = slab
 		}
 	}

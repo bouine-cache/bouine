@@ -1,63 +1,28 @@
-# Minimal default configuration for containerized bouine.
-# Override by mounting your own config at /etc/bouine/config.yaml.
+# Default config of the container image. Mount your own file at /etc/bouine/config.yaml to replace it.
 
 listen:
   http: ":80"
   admin: ":9000"
-  # max_connections caps simultaneously open data-plane connections.
-  # Under HTTP/1.1 a request holds its connection, so this also bounds
-  # in-flight requests and the goroutine pile a slow origin can cause
-  # (issue #562). Over-limit connections get 503 + close at accept
-  # (counted by bouine_conn_rejections_total). Note: idle keep-alive
-  # connections hold a slot too — size for your client population, not
-  # just peak concurrency.
-  # The default (65536) matches the fd limit the daemon raises at boot,
-  # the same envelope NGINX gives a worker set (16384 x 4 workers);
-  # 4096 refused legitimate client populations five times smaller than
-  # a CDN front's keep-alive pool. Each accepted fast-path connection
-  # pins roughly 32 KiB (16 KiB read buffer + goroutine stack), so
-  # 65536 conns pin about 2 GiB — size down for small pods. Set 0 to
-  # disable the cap entirely (unbounded, not recommended).
+  # Cap on open data-plane connections; idle keep-alive connections count. 0 removes the cap.
   max_connections: 65536
-  # idle_timeout is the keep-alive idle timeout for data-plane
-  # connections (default 120s). Lower it when a front-end proxies to
-  # bouine so IT closes idle connections first, and keep it above your
-  # clients' idle behaviour. With an upstream proxy in front, keep its
-  # keep-alive idle timeout below this value — otherwise bouine can
-  # close a connection the upstream is about to reuse.
+  # Keep-alive idle timeout of data-plane connections.
   # idle_timeout: 120s
-  # max_request_body caps the body of one request (default 4MiB).
-  # Larger requests receive 413. Raise it for upload endpoints.
+  # Largest request body accepted. Larger requests get 413.
   # max_request_body: 4MiB
 
 storage:
   hot_max_bytes: 512MiB
-  # wal_sync_interval controls the async WAL fsync batching interval.
-  # Default 100ms. Entries are enqueued to a bounded channel and
-  # fsynced in batches by a background goroutine. Set to -1 for
-  # synchronous mode (per-entry fsync, same as pre-ADR-0024 behavior).
-  # See ADR-0024.
+  # Interval between fsyncs of the write-ahead log. -1 fsyncs every write.
   wal_sync_interval: 100ms
-  # tombstone_queue_size controls the buffer size of the hot→warm
-  # tombstone channel. Default 65536. Increasing this reduces drops
-  # under bursty eviction pressure.
+  # Buffer of the hot-to-warm tombstone channel.
   # tombstone_queue_size: 65536
-  # tombstone_drain_interval controls how often the dedicated drain
-  # goroutine flushes the tombstone and warm-evict queues to the warm
-  # tier + WAL. Default 1s. Set to -1 to disable the dedicated drain
-  # goroutine (drains only on the warm sync cycle). See ADR-0029.
+  # How often queued tombstones and evictions are written to the warm tier and the
+  # write-ahead log. -1 writes them only on the warm sync cycle.
   # tombstone_drain_interval: 1s
 
 admin:
-  # SECURITY: set a strong, unique token before exposing port 9000.
-  # If this field is omitted bouine auto-generates a random token at
-  # startup and logs it at INFO level — check container logs to retrieve it.
-  # Example (Kubernetes): inject via a Secret mounted as a config volume
-  # or use --admin-token-file pointing at a secrets volume.
+  # SECURITY: set a strong, unique token before exposing port 9000. If the token is
+  # not set, bouine generates a random one at startup and logs it in a warning.
   # token: "REPLACE_ME"
-  # Keep-alive idle timeout for admin-server connections, including
-  # cluster peer RPCs (/v1/peer/*). Default 300s. Peer clients MUST
-  # keep cluster.peer_max_idle_conn_duration (default 120s) BELOW this
-  # so they close idle connections first; config validation rejects
-  # inversions at load time.
+  # Keep-alive idle timeout of admin connections, cluster peer connections included.
   # idle_timeout: 300s

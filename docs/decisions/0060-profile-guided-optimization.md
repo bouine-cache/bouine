@@ -31,11 +31,11 @@ the nightly load-test captures heap/goroutine profiles only, and the
 load-test config.
 
 Go's PGO mechanism is automatic: a gzipped protobuf CPU profile named
-`default.pgo` in the **main package's directory** (`cmd/`) is
+`default.pgo` in the **main package's directory** (`cmd/bouine/`) is
 picked up by every build of that package (no flags), affecting `make
 build`, the Dockerfile build, and `.github/workflows/release.yml`
 alike. A `default.pgo` at the module root is silently ignored for
-main-package builds; the profile must live in `cmd/`.
+main-package builds; the profile must live in `cmd/bouine/`.
 
 ## Decision
 
@@ -59,7 +59,7 @@ from three traffic legs:
      already passed 90 s and 120 s, take those durations instead of
      300 s.
 2. Legs are merged (`go tool pprof -proto`) and installed as
-   `cmd/default.pgo`, next to the main package. The file is
+   `cmd/bouine/default.pgo`, next to the main package. The file is
    **committed** and tracked; `bench/pgo/.stack/` intermediates are
    gitignored.
 3. **Refresh on every release-prepare PR**: `release-pgo.yml` runs

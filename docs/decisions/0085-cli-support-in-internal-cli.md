@@ -5,7 +5,7 @@
 - **Deciders**: @thylong
 - **Phase**: tooling
 - **Related**: narrows the CLI-only dependency scope of ADR-0077 and
-  ADR-0078 from "`cmd/` only" to "`cmd/` and `internal/cli`"
+  ADR-0078 from "`cmd/bouine` only" to "`cmd/bouine` and `internal/cli`"
 - **Consulted**: (none)
 - **Informed**: (none)
 
@@ -46,14 +46,14 @@ binary, but the placement had costs:
 2. `internal/cli` is not a daemon layer and is not a shared kernel
    (`AGENTS.md` §3.1). It gets its own strict dependency allow-list
    (`cli-support` in `.golangci.yaml` and `lint/depguard.yaml`): the
-   standard library, `internal/config`, `pkg/bouineapi`, cobra, pflag,
+   standard library, `internal/config`, `pkg/client`, cobra, pflag,
    lipgloss, `golang.org/x/term`, yaml.v3 and the `k8s.io` client
    libraries.
 3. No daemon package under `internal/` imports `internal/cli`. The
    depguard rule `no-cli-in-internal` enforces it, so cobra, lipgloss
    and the Kubernetes client libraries cannot reach a daemon layer
    through this package. Two kinds of code import it: the `bouine`
-   binary under `cmd/`, and the test support under
+   binary under `cmd/bouine`, and the test support under
    `internal/testutil`, whose `clitest` package builds a bouine-style
    root for the tests of the command packages.
 4. `docs/deps.md` restates the scope of the client-go dependency: it
@@ -80,7 +80,7 @@ binary, but the placement had costs:
   `internal/cli`. Any package in the module can import it; the lint
   rule is what keeps `internal/` out. A package outside `internal/`
   and `cmd/` would not be stopped by that rule either.
-- The daemon (`cmd/serve`) imports `internal/cli` for the config
+- The daemon (`cmd/bouine/serve`) imports `internal/cli` for the config
   diff, so the package's dependencies are linked into every build that
   includes the daemon. This is not new: `bouine` is one binary and
   already linked both the CLI and the daemon.

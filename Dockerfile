@@ -50,7 +50,7 @@ RUN --mount=type=cache,target=/go/pkg/mod \
       -X github.com/bouine-cache/bouine/internal/buildinfo.Version=${VERSION} \
       -X github.com/bouine-cache/bouine/internal/buildinfo.Commit=${COMMIT} \
       -X github.com/bouine-cache/bouine/internal/buildinfo.Date=$(cat /tmp/build_date.env | cut -d= -f2)" \
-    -o /bouine ./cmd
+    -o /bouine ./cmd/bouine
 
 # ---- Final stage ----
 # Pinned digest ensures local and CI builds use the exact same base layer.

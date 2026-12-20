@@ -170,9 +170,8 @@ brew install bouine-cache/bouine/bouine
 curl -L https://github.com/bouine-cache/bouine/releases/latest/download/bouine-v0.7.6-linux-amd64 -o bouine
 chmod +x bouine
 
-# or via Go. The main package is named cmd, so the binary is
-# installed as cmd; rename it to bouine.
-go install github.com/bouine-cache/bouine/cmd@latest
+# or via Go
+go install github.com/bouine-cache/bouine/cmd/bouine@latest
 
 # or Docker
 docker pull bouinecache/bouine:latest

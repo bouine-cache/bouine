@@ -320,7 +320,7 @@ jobs:
                 -X github.com/bouine-cache/bouine/internal/buildinfo.Version=$VERSION \
                 -X github.com/bouine-cache/bouine/internal/buildinfo.Commit=$GITHUB_SHA \
                 -X github.com/bouine-cache/bouine/internal/buildinfo.Date=$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
-              -o "dist/${bin}" ./cmd
+              -o "dist/${bin}" ./cmd/bouine
           done
           cd dist
           sha256sum bouine-* > SHA256SUMS

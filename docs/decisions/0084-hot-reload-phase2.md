@@ -4,7 +4,7 @@
 - **Date**: 2026-11-23
 - **Deciders**: @bouine-core
 - **Phase**: config reload phase 2 (issue #951, extends #817/#815)
-- **References**: issue #951 (locked decisions 1-13), ADR-0050 (shared kernels), `internal/server/router.go`, `internal/origin/pool.go`, `internal/cluster/broadcast.go`, `cmd/serve/configreload.go`, `docs/runbook/62-config-reload.md`
+- **References**: issue #951 (locked decisions 1-13), ADR-0050 (shared kernels), `internal/server/router.go`, `internal/origin/pool.go`, `internal/cluster/broadcast.go`, `cmd/bouine/serve/configreload.go`, `docs/runbook/62-config-reload.md`
 
 ## Context and Problem Statement
 

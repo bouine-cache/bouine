@@ -111,4 +111,4 @@ origin-fetch behavior, so the hit path pays no detection cost.
   conn + stream client (`internal/origin`), fall-through write re-arm
   (`internal/server/h1parser`), `HeaderReceived` hook (`internal/server`),
   and a full-daemon end-to-end test proving event-by-event delivery
-  (`cmd/serve/sse_test.go`).
+  (`cmd/bouine/serve/sse_test.go`).

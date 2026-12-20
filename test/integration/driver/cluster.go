@@ -23,7 +23,7 @@ import (
 
 	"github.com/valyala/fasthttp"
 
-	"github.com/bouine-cache/bouine/cmd/serve"
+	"github.com/bouine-cache/bouine/cmd/bouine/serve"
 	"github.com/bouine-cache/bouine/internal/cluster"
 	"github.com/bouine-cache/bouine/internal/testutil/poll"
 	"github.com/bouine-cache/bouine/pkg/api"

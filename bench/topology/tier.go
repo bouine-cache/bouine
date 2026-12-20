@@ -12,7 +12,7 @@ import (
 
 	"github.com/valyala/fasthttp"
 
-	"github.com/bouine-cache/bouine/cmd/serve"
+	"github.com/bouine-cache/bouine/cmd/bouine/serve"
 )
 
 // tier boots a 3-node strong cluster in-process: one cobra entrypoint per

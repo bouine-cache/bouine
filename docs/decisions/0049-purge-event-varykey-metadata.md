@@ -113,5 +113,5 @@ explicit wire operation that carries the **variant store key** (a full
   invalidation delivery), ADR-0042 (Vary resolver/variant split).
 - RFC 9111 §4.1 (Vary), §4.2.4 (invalidation removes all variants).
 - docs/architecture.md §"Purge / Ban / Refresh semantics".
-- internal/cache/handler.go (`Purge`, `variantSets`), cmd/serve/engine.go
+- internal/cache/handler.go (`Purge`, `variantSets`), cmd/bouine/serve/engine.go
   (`purgeKey`, `peerPurgeApply`, gossip `Invalidator` wiring).

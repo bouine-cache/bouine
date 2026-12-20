@@ -125,7 +125,7 @@ Deferred to a follow-up.
 - `internal/staticfile/mime.go` — Bundled MIME map.
 - `internal/config/config.go` — `StaticConfig`, `Route.Static`.
 - `internal/config/loader.go` — `validateRoute`, `validateStatic`.
-- `cmd/serve/builder.go` — `buildStaticRoute`.
+- `cmd/bouine/serve/builder.go` — `buildStaticRoute`.
 - RFC 9110 §14.2 (Range), §15.3.7.2 (Multiple Parts), §8.8.3 (ETag).
 - `docs/plans/static-file-serving.md` — Implementation plan.
 - `docs/plans/static-file-serving-review.md` — Linus review findings.

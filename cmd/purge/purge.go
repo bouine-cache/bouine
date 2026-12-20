@@ -90,21 +90,18 @@ func NewRefresh() *cobra.Command {
 				}
 			}
 			return cli.RunInvalidation(cmd, plan, func(c *bouineapi.Client) (cli.ClosureResult, error) {
-				var (
-					res cli.ClosureResult
-					err error
-				)
 				if surrogateKey != "" {
-					r, e := c.RefreshSurrogate(cmd.Context(), surrogateKey)
-					res, err = cli.ClosureResult{Text: fmt.Sprintf("%s (count: %d)", r.Status, r.Count), Payload: r}, e
-				} else {
-					r, e := c.Refresh(cmd.Context(), args[0])
-					res, err = cli.ClosureResult{Text: r.Status, Payload: r}, e
+					res, err := c.RefreshSurrogate(cmd.Context(), surrogateKey)
+					if err != nil {
+						return cli.ClosureResult{}, err
+					}
+					return cli.ClosureResult{Text: fmt.Sprintf("%s (count: %d)", res.Status, res.Count), Payload: res}, nil
 				}
+				res, err := c.Refresh(cmd.Context(), args[0])
 				if err != nil {
 					return cli.ClosureResult{}, err
 				}
-				return res, nil
+				return cli.ClosureResult{Text: res.Status, Payload: res}, nil
 			})
 		},
 	}

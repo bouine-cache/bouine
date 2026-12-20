@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"net/http/httptest"
 	"testing"
 
 	"github.com/spf13/cobra"
@@ -202,7 +203,7 @@ func TestAdminClientServerFlagSkipsRemotesFile(t *testing.T) {
 	t.Setenv(envConfigFile, t.TempDir())
 	cmd, _, _ := newGlobalCmd(t, "--server", "flag.example:9000", "--token", "flag-token")
 
-	client, err := AdminClient(cmd)
+	client, err := AdminClient(t.Context(), cmd)
 
 	require.NoError(t, err, "an explicit --server never reads the remotes file")
 	assert.Equal(t, "http://flag.example:9000", client.BaseURL)
@@ -215,7 +216,7 @@ func TestAdminClientServerFromEnv(t *testing.T) {
 	t.Setenv(EnvToken, "env-token")
 	t.Setenv(envConfigFile, t.TempDir())
 
-	client, err := AdminClient(mustGlobalCmd(t))
+	client, err := AdminClient(t.Context(), mustGlobalCmd(t))
 
 	require.NoError(t, err)
 	assert.Equal(t, "http://env.example:9000", client.BaseURL)
@@ -226,7 +227,7 @@ func TestAdminClientUnreadableRemotesFile(t *testing.T) {
 	isolateClientEnv(t)
 	t.Setenv(envConfigFile, t.TempDir())
 
-	_, err := AdminClient(mustGlobalCmd(t))
+	_, err := AdminClient(t.Context(), mustGlobalCmd(t))
 
 	require.ErrorContains(t, err, "read remotes file")
 }
@@ -236,7 +237,7 @@ func TestAdminClientDefaultRemote(t *testing.T) {
 	t.Run("without token", func(t *testing.T) {
 		t.Setenv(EnvToken, "")
 
-		client, err := AdminClient(mustGlobalCmd(t))
+		client, err := AdminClient(t.Context(), mustGlobalCmd(t))
 
 		require.NoError(t, err)
 		assert.Equal(t, "http://"+DefaultServer, client.BaseURL)
@@ -245,7 +246,7 @@ func TestAdminClientDefaultRemote(t *testing.T) {
 	t.Run("token from env", func(t *testing.T) {
 		t.Setenv(EnvToken, "env-token")
 
-		client, err := AdminClient(mustGlobalCmd(t))
+		client, err := AdminClient(t.Context(), mustGlobalCmd(t))
 
 		require.NoError(t, err)
 		assert.Equal(t, "http://"+DefaultServer, client.BaseURL)
@@ -261,7 +262,7 @@ func TestAdminClientCurrentRemote(t *testing.T) {
 	t.Run("plain server", func(t *testing.T) {
 		writeClientConfig(t, fmt.Sprintf(entry, "10.0.0.5:9000", ""))
 
-		client, err := AdminClient(mustGlobalCmd(t))
+		client, err := AdminClient(t.Context(), mustGlobalCmd(t))
 
 		require.NoError(t, err)
 		assert.Equal(t, "http://10.0.0.5:9000", client.BaseURL)
@@ -269,22 +270,64 @@ func TestAdminClientCurrentRemote(t *testing.T) {
 		assert.Nil(t, client.Transport)
 	})
 	t.Run("kube server", func(t *testing.T) {
+		srv := httptest.NewServer(serveVersion("0.7.0"))
+		t.Cleanup(srv.Close)
 		server := "kube://cache/bouine-admin:9000"
-		pin := fmt.Sprintf("    kubeconfig: %q\n", writeTestKubeconfig(t, t.TempDir()))
+		pin := fmt.Sprintf("    kubeconfig: %q\n", writeKubeconfigForServer(t, srv.URL))
 		writeClientConfig(t, fmt.Sprintf(entry, server, pin))
 
-		client, err := AdminClient(mustGlobalCmd(t))
+		client, err := AdminClient(t.Context(), mustGlobalCmd(t))
 
 		require.NoError(t, err)
 		assert.Equal(t, server, client.BaseURL)
 		assert.Equal(t, "remote-token", client.Token)
 		assert.NotNil(t, client.Transport)
 	})
+	t.Run("kube server of a daemon too old for the proxy", func(t *testing.T) {
+		srv := httptest.NewServer(serveVersion("0.6.9"))
+		t.Cleanup(srv.Close)
+		pin := fmt.Sprintf("    kubeconfig: %q\n", writeKubeconfigForServer(t, srv.URL))
+		writeClientConfig(t, fmt.Sprintf(entry, "kube://cache/bouine-admin:9000", pin))
+
+		_, err := AdminClient(t.Context(), mustGlobalCmd(t))
+
+		assert.EqualError(t, err, "daemon 0.6.9 predates the services/proxy support (needs >= 0.7.0)")
+	})
 	t.Run("malformed kube server", func(t *testing.T) {
 		writeClientConfig(t, fmt.Sprintf(entry, "kube://cache/bouine-admin", ""))
 
-		_, err := AdminClient(mustGlobalCmd(t))
+		_, err := AdminClient(t.Context(), mustGlobalCmd(t))
 
 		require.ErrorContains(t, err, "kube service must include a port")
 	})
+}
+
+// TestAdminClientServerForms pins that --server takes the same addresses for these commands as
+// for purge, ban and refresh: a host:port, an http:// or https:// URL, or a kube:// address.
+func TestAdminClientServerForms(t *testing.T) {
+	isolateClientEnv(t)
+	srv := httptest.NewServer(serveVersion("0.7.0"))
+	t.Cleanup(srv.Close)
+	t.Setenv("KUBECONFIG", writeKubeconfigForServer(t, srv.URL))
+
+	cases := []struct {
+		server  string
+		baseURL string
+		kube    bool
+	}{
+		{server: "edge.example.net:9000", baseURL: "http://edge.example.net:9000"},
+		{server: "http://edge.example.net:9000", baseURL: "http://edge.example.net:9000"},
+		{server: "https://edge.example.net:9000", baseURL: "https://edge.example.net:9000"},
+		{server: "kube://prod/bouine-admin:9000", baseURL: "kube://prod/bouine-admin:9000", kube: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.server, func(t *testing.T) {
+			cmd, _, _ := newGlobalCmd(t, "--server", tc.server)
+			c, err := AdminClient(t.Context(), cmd)
+
+			require.NoError(t, err)
+			assert.Equal(t, tc.baseURL, c.BaseURL)
+			assert.Equal(t, tc.kube, c.Transport != nil)
+		})
+	}
 }

@@ -193,7 +193,7 @@ remotes:
 	AddGlobalFlags(cmd)
 	require.NoError(t, cmd.ParseFlags([]string{}))
 
-	c, err := AdminClient(cmd)
+	c, err := AdminClient(t.Context(), cmd)
 	require.NoError(t, err)
 	assert.Equal(t, "http://10.0.0.5:9000", c.BaseURL)
 	assert.Equal(t, token, c.Token)
@@ -208,7 +208,7 @@ func TestAdminClient_FallsBackToDefaultWithoutConfig(t *testing.T) {
 	AddGlobalFlags(cmd)
 	require.NoError(t, cmd.ParseFlags([]string{}))
 
-	c, err := AdminClient(cmd)
+	c, err := AdminClient(t.Context(), cmd)
 	require.NoError(t, err)
 	assert.Equal(t, "http://"+DefaultServer, c.BaseURL)
 }
@@ -231,7 +231,7 @@ func TestAdminClient_UnusableCurrentRemoteIsAnError(t *testing.T) {
 	// kube:// remote whose pinned kubeconfig is missing: the transport
 	// error must surface, not silently degrade to a fasthttp client
 	// that would fail with "unsupported protocol \"kube\"".
-	_, err := AdminClient(buildCmd(`current-remote: prod
+	_, err := AdminClient(t.Context(), buildCmd(`current-remote: prod
 remotes:
   - name: prod
     server: kube://cache/bouine-admin:9000
@@ -243,7 +243,7 @@ remotes:
 
 	// Unresolvable token reference: no silent fall-back to the local
 	// daemon, which would query the wrong deployment.
-	_, err = AdminClient(buildCmd(`current-remote: prod
+	_, err = AdminClient(t.Context(), buildCmd(`current-remote: prod
 remotes:
   - name: prod
     server: 10.0.0.5:9000
@@ -254,7 +254,7 @@ remotes:
 
 	// current-remote naming a nonexistent entry: same honesty as
 	// findRemote on the fan-out path.
-	_, err = AdminClient(buildCmd(`current-remote: ghost
+	_, err = AdminClient(t.Context(), buildCmd(`current-remote: ghost
 remotes:
   - name: prod
     server: 10.0.0.5:9000
@@ -506,7 +506,7 @@ remotes:
 		t.Run(tc.name, func(t *testing.T) {
 			cmd, _, _ := newGlobalCmd(t, tc.args...)
 
-			client, err := AdminClient(cmd)
+			client, err := AdminClient(t.Context(), cmd)
 
 			if tc.err != "" {
 				require.ErrorContains(t, err, tc.err)
@@ -539,7 +539,7 @@ remotes:
 	for _, args := range [][]string{{"--remote", "demo"}, {"--selector", "tier=edge"}} {
 		cmd, _, _ := newGlobalCmd(t, args...)
 
-		_, err := AdminClient(cmd)
+		_, err := AdminClient(t.Context(), cmd)
 
 		assert.EqualError(t, err, `remote "demo": environment variable BOUINE_TEST_NAMED_TOKEN is not set`)
 	}

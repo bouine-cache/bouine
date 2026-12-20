@@ -58,8 +58,19 @@ set in `docker-compose.yaml` (`dev-token`).
 ```bash
 export BOUINE_ADMIN_TOKEN=dev-token
 
-# Ban every product page by path. A ban given to one node also applies
-# on the other node.
+# Ban every page that carries the surrogate key. A ban given to one node
+# also applies on the other node. The answer counts 0 responses: a ban by
+# surrogate key removes nothing at once and is applied the next time a
+# stored page is requested.
+curl -X POST http://localhost:19001/v1/ban \
+  -H "Authorization: Bearer $BOUINE_ADMIN_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"surrogate_key":"product-catalog"}'
+curl -i http://localhost:18081/products/widget   # MISS
+curl -i http://localhost:18082/products/widget   # MISS
+
+# A ban by path also removes the pages that are already stored, and the
+# answer counts them.
 curl -X POST http://localhost:19001/v1/ban \
   -H "Authorization: Bearer $BOUINE_ADMIN_TOKEN" \
   -H "Content-Type: application/json" \

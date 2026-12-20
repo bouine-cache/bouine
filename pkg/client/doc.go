@@ -7,7 +7,7 @@
 //
 // Stable — v2.0 surface.
 //
-// v2.0 removes the Client.Reload method and ReloadResult type. Config
-// changes are applied by rolling the pod (standard Kubernetes rolling
-// update); there is no live config-reload endpoint.
+// Config changes are applied by rolling the pod. A daemon started with
+// experimental.config_reload also takes them without a restart, through
+// Client.ConfigReload.
 package client

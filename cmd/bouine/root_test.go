@@ -24,19 +24,32 @@ func TestVersionCmdRuns(t *testing.T) {
 	require.True(t, strings.HasPrefix(out, "bouine CLI "))
 }
 
+// topLevelCommands lists every command Root registers, so dropping one from the tree fails a
+// test instead of removing it from the binary unnoticed.
+var topLevelCommands = []string{
+	"ban", "cluster", "completion", "config", "explain", "init", "keys",
+	"purge", "refresh", "remote", "serve", "status", "version",
+}
+
 func TestRootHasExpectedCommands(t *testing.T) {
 	t.Parallel()
-	want := map[string]bool{
-		"version": false,
-		"serve":   false,
-	}
+	got := make([]string, 0, len(topLevelCommands))
 	for _, c := range Root().Commands() {
-		if _, ok := want[c.Name()]; ok {
-			want[c.Name()] = true
-		}
+		got = append(got, c.Name())
 	}
-	for name, found := range want {
-		assert.Truef(t, found, "missing subcommand: %s", name)
+	assert.ElementsMatch(t, topLevelCommands, got)
+}
+
+// TestRootRunsEveryCommand runs each top-level command through the real tree: a command wired
+// into Root parses its flags and prints its help.
+func TestRootRunsEveryCommand(t *testing.T) {
+	for _, name := range topLevelCommands {
+		t.Run(name, func(t *testing.T) {
+			stdout, _, err := run(t, name, "--help")
+
+			require.NoError(t, err)
+			assert.Contains(t, stdout, "Usage:")
+		})
 	}
 }
 

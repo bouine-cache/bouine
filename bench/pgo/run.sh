@@ -10,15 +10,15 @@
 #      profile represents both hit-heavy and miss-heavy deployments
 #      (ADR-0060: users span a wide hit-ratio range; one leg would bias
 #      inlining toward a single workload).
-#   4. Install the merged profile as cmd/bouine/default.pgo — the
-#      location `go build ./cmd/bouine` (and every build of the main
+#   4. Install the merged profile as cmd/default.pgo — the
+#      location `go build ./cmd` (and every build of the main
 #      package) picks up automatically. NOTE: a repo-root default.pgo
 #      is silently IGNORED for main-package builds; Go only consults
 #      the main package's own directory.
 #
 # Usage:
 #   bench/pgo/run.sh capture     # run legs + capture profiles (work dir)
-#   bench/pgo/run.sh merge       # merge captured legs into cmd/bouine/default.pgo
+#   bench/pgo/run.sh merge       # merge captured legs into cmd/default.pgo
 #   bench/pgo/run.sh refresh     # capture + merge + sanity-check (CI)
 #   bench/pgo/run.sh verify      # build with/without PGO, diff binary sizes
 #
@@ -28,7 +28,7 @@
 #   PGO_KEEP_STACK    retain work dir on success (default: 0)
 #
 # The work dir is bench/pgo/.stack/ (gitignored); the merged profile is
-# installed at cmd/bouine/default.pgo, next to the main package.
+# installed at cmd/default.pgo, next to the main package.
 #
 # Requirements: docker compose, go (>= 1.27). k6 is not needed on the host —
 # legs run inside the pinned grafana/k6 load-gen container.
@@ -215,10 +215,10 @@ do_merge() {
   log "merged ${#profiles[@]} legs -> $merged ($(du -h "$merged" | cut -f1))"
 
   # default.pgo must be a gzip-compressed protobuf profile in the main
-  # package directory (cmd/bouine/); `go build ./cmd/bouine` discovers it
+  # package directory (cmd/); `go build ./cmd` discovers it
   # by name there. A repo-root default.pgo is silently ignored.
-  cp "$merged" cmd/bouine/default.pgo
-  log "installed cmd/bouine/default.pgo"
+  cp "$merged" cmd/default.pgo
+  log "installed cmd/default.pgo"
 }
 
 pgo_sanity() {
@@ -227,7 +227,7 @@ pgo_sanity() {
   #   "          3   30000000: 1 2 3 4 5 6"
   # Count value lines between the "Samples:" and "Locations:" headers.
   local raw samples
-  raw=$(go tool pprof -raw cmd/bouine/default.pgo 2>/dev/null || true)
+  raw=$(go tool pprof -raw cmd/default.pgo 2>/dev/null || true)
   samples=$(printf '%s\n' "$raw" | sed -n '/^Samples:/,/^Locations:/p' \
               | grep -cE '^[[:space:]]+[0-9]+[[:space:]]+[0-9]+:' || true)
   if [ "${samples:-0}" -lt 100 ]; then
@@ -251,10 +251,10 @@ do_verify() {
   # guards against a stray non-gzipped file passing by name. The stash
   # must happen BEFORE the nopgo build: the profile absent for the first
   # build, present for the second, or the two labels swap.
-  mv cmd/bouine/default.pgo "$tmp/default.pgo.stash"
-  go build -o "$tmp/bouine-nopgo" -ldflags "-s -w" ./cmd/bouine
-  mv "$tmp/default.pgo.stash" cmd/bouine/default.pgo
-  go build -o "$tmp/bouine-pgo" -ldflags "-s -w" ./cmd/bouine
+  mv cmd/default.pgo "$tmp/default.pgo.stash"
+  go build -o "$tmp/bouine-nopgo" -ldflags "-s -w" ./cmd
+  mv "$tmp/default.pgo.stash" cmd/default.pgo
+  go build -o "$tmp/bouine-pgo" -ldflags "-s -w" ./cmd
 
   local nopgo pgo
   nopgo=$(stat -f%z "$tmp/bouine-nopgo" 2>/dev/null || stat -c%s "$tmp/bouine-nopgo")

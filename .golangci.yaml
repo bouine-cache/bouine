@@ -282,7 +282,7 @@ linters:
             - github.com/bouine-cache/bouine/pkg/header
             - golang.org/x/sync
         # internal/cli holds the client-side machinery of the CLI (ADR-0085).
-        # Its CLI-only dependencies are allowed here and under cmd/bouine only.
+        # Its CLI-only dependencies are allowed here and under cmd/ only.
         cli-support:
           list-mode: strict
           files: ["**/internal/cli/**"]
@@ -306,7 +306,7 @@ linters:
           files: ["**/internal/**", "!**/internal/testutil/**"]
           deny:
             - pkg: "github.com/bouine-cache/bouine/internal/cli"
-              desc: "CLI support package; only cmd/bouine and internal/testutil may import it (ADR-0085)."
+              desc: "CLI support package; only cmd/ and internal/testutil may import it (ADR-0085)."
 
   exclusions:
     rules:

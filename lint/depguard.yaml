@@ -216,7 +216,7 @@ rules:
 
   # internal/cli holds the client-side machinery of the CLI (flags, admin
   # client, remotes, fan-out, exit codes, rendering, config diff). Its
-  # CLI-only dependencies are allowed here and under cmd/bouine only.
+  # CLI-only dependencies are allowed here and under cmd/ only.
   cli-support:
     list-mode: strict
     files: ["**/internal/cli/**"]
@@ -241,4 +241,4 @@ rules:
     files: ["**/internal/**", "!**/internal/testutil/**"]
     deny:
       - pkg: "github.com/bouine-cache/bouine/internal/cli"
-        desc: "CLI support package; only cmd/bouine and internal/testutil may import it (ADR-0085)."
+        desc: "CLI support package; only cmd/ and internal/testutil may import it (ADR-0085)."

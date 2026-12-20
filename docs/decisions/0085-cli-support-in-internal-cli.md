@@ -5,14 +5,15 @@
 - **Deciders**: @thylong
 - **Phase**: tooling
 - **Related**: narrows the CLI-only dependency scope of ADR-0077 and
-  ADR-0078 from "`cmd/bouine` only" to "`cmd/bouine` and `internal/cli`"
+  ADR-0078 from "`cmd/` only" to "`cmd/` and `internal/cli`"
 - **Consulted**: (none)
 - **Informed**: (none)
 
 ## Context
 
 The client-side machinery shared by the `bouine` commands was split
-over three packages under `cmd/bouine/internal`:
+over three packages in an `internal` tree of its own, below the CLI's
+directory:
 
 - `cli`: global flags, admin client construction, the remotes file
   model, fan-out, exit codes and fatal handling.
@@ -21,9 +22,9 @@ over three packages under `cmd/bouine/internal`:
 - `configdiff`: the config diff engine, used by `bouine config diff`
   and by the daemon's hot reload.
 
-Go lets only code below `cmd/bouine` import a package that sits below
-`cmd/bouine/internal`. That kept the CLI helpers private to the binary,
-but the placement had costs:
+Go lets only code below a directory import what sits under that
+directory's `internal` tree. That kept the CLI helpers private to the
+binary, but the placement had costs:
 
 - Two `internal/` trees. A helper had to be looked for under `cmd/`
   or at the repository root, and the three packages were small: 1,696
@@ -34,7 +35,7 @@ but the placement had costs:
 - A CLI helper named like a daemon layer would have inherited that
   layer's dependency allow-list without anyone choosing it. The depguard
   file patterns (`**/internal/cluster/**` and the like) match at any
-  depth, so a `cmd/bouine/internal/cluster` would have been linted as
+  depth, so a `cluster` package in that tree would have been linted as
   the L5 cluster package.
 
 ## Decision
@@ -52,7 +53,7 @@ but the placement had costs:
    depguard rule `no-cli-in-internal` enforces it, so cobra, lipgloss
    and the Kubernetes client libraries cannot reach a daemon layer
    through this package. Two kinds of code import it: the `bouine`
-   binary under `cmd/bouine`, and the test support under
+   binary under `cmd/`, and the test support under
    `internal/testutil`, whose `clitest` package builds a bouine-style
    root for the tests of the command packages.
 4. `docs/deps.md` restates the scope of the client-go dependency: it
@@ -79,7 +80,7 @@ but the placement had costs:
   `internal/cli`. Any package in the module can import it; the lint
   rule is what keeps `internal/` out. A package outside `internal/`
   and `cmd/` would not be stopped by that rule either.
-- The daemon (`cmd/bouine/serve`) imports `internal/cli` for the config
+- The daemon (`cmd/serve`) imports `internal/cli` for the config
   diff, so the package's dependencies are linked into every build that
   includes the daemon. This is not new: `bouine` is one binary and
   already linked both the CLI and the daemon.
@@ -97,7 +98,7 @@ but the placement had costs:
 
 ## Alternatives considered
 
-- **Keep `cmd/bouine/internal`.** The compiler enforces the boundary
+- **Keep the CLI's own `internal` tree.** The compiler enforces the boundary
   and no import changes. Rejected: the helper packages stay split, stay
   outside the coverage report and keep the risk of a name matching a
   layer's allow-list pattern.

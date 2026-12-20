@@ -5,7 +5,7 @@
 - **Deciders**: @theotime
 - **Phase**: origin / config (extends ADR-0042's deadline work)
 - **See also**: ADR-0042 (SSE idle deadlines), `internal/origin/pool.go`
-  (`newOriginClient`), `cmd/bouine/serve/builder.go`
+  (`newOriginClient`), `cmd/serve/builder.go`
   (`resolveRouteFetchTimeout`)
 
 ## Context
@@ -43,7 +43,7 @@ ordinary fetch.
    own explicit `DoTimeout(responseHeaderTimeout)` and is unaffected.
 
 2. **Inherit, don't re-default.** `resolveRouteFetchTimeout`
-   (`cmd/bouine/serve/builder.go`) resolves each route's effective
+   (`cmd/serve/builder.go`) resolves each route's effective
    timeout: an explicit `cache.fetch_timeout` wins; otherwise the route
    inherits the pool's `connect.response_header_timeout` (with its
    built-in 30s default applied by `origin.NewPool`). This preserves

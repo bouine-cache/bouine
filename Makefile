@@ -45,7 +45,7 @@ all: lint test build ## Lint, test, and build.
 .PHONY: build
 build: ## Build the bouine binary to ./bin/bouine.
 	@mkdir -p $(BIN_DIR)
-	$(GO) build $(GOFLAGS) -trimpath -ldflags "$(LDFLAGS)" -o $(BIN) ./cmd/bouine
+	$(GO) build $(GOFLAGS) -trimpath -ldflags "$(LDFLAGS)" -o $(BIN) ./cmd
 
 .PHONY: install
 install: build ## Install the bouine binary to PREFIX (default /usr/local). Honors DESTDIR.
@@ -176,11 +176,11 @@ templ: ## Regenerate dashboard _templ.go files from *.templ sources.
 
 .PHONY: schema-sync
 schema-sync: ## Sync embedded schema from the Helm chart.
-	cp deploy/helm/bouine/values.schema.json cmd/bouine/config/embedded/values.schema.json
+	cp deploy/helm/bouine/values.schema.json cmd/config/embedded/values.schema.json
 
 .PHONY: schema-check
 schema-check: ## Verify embedded schema is in sync with the Helm chart.
-	@diff -q deploy/helm/bouine/values.schema.json cmd/bouine/config/embedded/values.schema.json || \
+	@diff -q deploy/helm/bouine/values.schema.json cmd/config/embedded/values.schema.json || \
 		{ echo "ERROR: embedded schema out of sync. Run: make schema-sync"; exit 1; }
 
 .PHONY: hooks

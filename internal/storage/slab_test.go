@@ -400,3 +400,32 @@ func TestSlabAllocator_NoOp(t *testing.T) {
 		assert.NoError(t, s.Close())
 	}
 }
+
+// TestHotStore_SlabNoopKeepsHitsZeroCopy pins the no-op allocator's contract: where Alloc hands out
+// nothing (off Linux), a store built with Slab must not install it, so a hit returns the stored
+// object as it is instead of heap-copying the body on every Get. Not parallel: AllocsPerRun
+// cannot run during parallel tests.
+func TestHotStore_SlabNoopKeepsHitsZeroCopy(t *testing.T) {
+	if runtime.GOOS == "linux" {
+		t.Skip("the slab allocator is live on Linux; hits copy there by design")
+	}
+	s := NewHotStore(HotConfig{MaxBytes: 1 << 20, NumShards: 4, Slab: true})
+	t.Cleanup(func() { _ = s.Close(context.Background()) })
+
+	k := testkey.Hash([]byte("slab-noop-hit"))
+	o := obj(k, 0)
+	body := []byte("body the fill handed over")
+	o.Body = body
+	o.BodySize = int64(len(body))
+	require.NoError(t, s.PutOwned(context.Background(), k, o))
+
+	got, src, err := s.Get(context.Background(), k)
+	require.NoError(t, err)
+	require.Equal(t, api.SourceHot, src)
+	require.True(t, &got.Body[0] == &body[0], "a hit must serve the heap body as it is, not copy it")
+
+	allocs := testing.AllocsPerRun(100, func() {
+		_, _, _ = s.Get(context.Background(), k)
+	})
+	assert.Equal(t, float64(0), allocs, "a hit must not allocate when bodies live on the heap")
+}

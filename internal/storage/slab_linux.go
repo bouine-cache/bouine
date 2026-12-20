@@ -74,6 +74,9 @@ func NewSlabAllocator() (*SlabAllocator, error) {
 	return &SlabAllocator{}, nil
 }
 
+// enabled reports whether Alloc hands out slab memory; true on Linux.
+func (s *SlabAllocator) enabled() bool { return true }
+
 // newSlabRegion allocates a single mmap'd region for the given slot size.
 func newSlabRegion(slotSize int64) (*slabRegion, error) {
 	regionSize := slotSize * slabSlotsPerRegion

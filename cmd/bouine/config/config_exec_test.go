@@ -377,3 +377,61 @@ func TestConfigRemoteFlagSelectsServer(t *testing.T) {
 	_, _, err = run(t, "config", "get", "--remotes-file", remotes)
 	require.Error(t, err, "without --remote the command reaches the current remote, which is closed")
 }
+
+// TestConfigWritesRefusePlaintextRemote pins that config set and config reload refuse a remote
+// outside the loopback interface over plain HTTP unless it sets allow-insecure, and refuse it
+// before anything is sent. The stubs listen on 127.0.0.1 and are named localhost: the transport
+// check knows literal loopback addresses only (ADR-0076).
+func TestConfigWritesRefusePlaintextRemote(t *testing.T) {
+	t.Setenv("BOUINE_SERVER", "")
+	hotStubAndProbe := func(t *testing.T) (string, func() bool) {
+		knobs := hotKnobDoc()
+		stub, posts := hotStub(t, &knobs)
+		return stub, func() bool { return len(posts()) > 0 }
+	}
+	writes := []struct {
+		name string
+		args []string
+		stub func(t *testing.T) (string, func() bool)
+	}{
+		{name: "set", args: []string{"config", "set", "cluster.ban_ttl", "90m"}, stub: hotStubAndProbe},
+		{
+			name: "set --dry-run",
+			args: []string{"config", "set", "cluster.ban_ttl", "90m", "--dry-run"},
+			stub: hotStubAndProbe,
+		},
+		{
+			name: "reload",
+			args: []string{"config", "reload"},
+			stub: func(t *testing.T) (string, func() bool) {
+				stub, reloads := reloadStub(t)
+				return stub, func() bool { return reloads() != nil }
+			},
+		},
+	}
+	for _, write := range writes {
+		t.Run(write.name, func(t *testing.T) {
+			stub, sent := write.stub(t)
+			server := strings.Replace(stub, "127.0.0.1", "localhost", 1)
+			remote := func(extra string) string {
+				return testfile.Write(t, "remotes.yaml",
+					"remotes:\n  - name: demo\n    server: "+server+"\n"+extra)
+			}
+			refused := func(t *testing.T, args ...string) {
+				t.Helper()
+				_, _, err := run(t, args...)
+				assert.ErrorContains(t, err, `refusing plaintext write to non-loopback remote "`+server)
+				assert.False(t, sent(), "nothing reaches the remote")
+			}
+
+			refused(t, append(write.args, "--remote", "demo", "--remotes-file", remote(""))...)
+			refused(t, append(write.args, "--server", server)...)
+
+			_, _, err := run(t, append(write.args, "--remote", "demo",
+				"--remotes-file", remote("    allow-insecure: true\n"))...)
+
+			require.NoError(t, err, "allow-insecure lets the write through")
+			assert.True(t, sent())
+		})
+	}
+}

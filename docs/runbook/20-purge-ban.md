@@ -267,9 +267,11 @@ Rules that matter operationally:
   work on one server: `status`, `config`, `keys`, `explain` and
   `cluster peers`. There `--selector` must match exactly one remote. When it
   matches several, the command refuses and lists them.
-- Plaintext writes to non-loopback `http://` remotes are refused unless the
-  remote sets `allow-insecure: true` (loopback = literal `127.0.0.0/8`,
-  `::1`).
+- Every command that changes a server (`purge`, `ban`, `refresh`, `config set`
+  and `config reload`) refuses a plaintext write to a remote outside the
+  loopback interface unless the remote sets `allow-insecure: true` (loopback =
+  literal `127.0.0.0/8`, `::1`). A server named with `--server` or
+  `BOUINE_SERVER` has no such setting: reach it over `https://` or `kube://`.
 - A `kube://` remote may set `context: <name>` to pin the API-server hop to
   that kubeconfig context; without it the kubeconfig's current-context is
   used at request time (i.e. `kubectl config use-context` still steers

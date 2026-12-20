@@ -86,6 +86,22 @@ func AdminClient(ctx context.Context, cmd *cobra.Command) (*client.Client, error
 	return ClientForRemote(ctx, remote)
 }
 
+// AdminWriteClient builds the client for a command that changes a server. It selects the
+// server as AdminClient does, then applies the transport check of RunInvalidation: a write to
+// a server outside the loopback interface over plain HTTP is refused unless the remote sets
+// allow-insecure (AGENTS.md §6). The bearer token travels with the request, --dry-run
+// included.
+func AdminWriteClient(ctx context.Context, cmd *cobra.Command) (*client.Client, error) {
+	remote, err := adminRemote(cmd)
+	if err != nil {
+		return nil, err
+	}
+	if err := checkWriteTransport(remote.Server, remote.AllowInsecure); err != nil {
+		return nil, err
+	}
+	return ClientForRemote(ctx, remote)
+}
+
 // adminRemote returns the one remote a command talks to: the remote named with --remote or
 // the single remote a --selector matches, else the server given with --server or
 // $BOUINE_SERVER, else the file's current-remote, else the local default.

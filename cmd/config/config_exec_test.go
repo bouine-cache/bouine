@@ -16,6 +16,7 @@ import (
 
 	"github.com/bouine-cache/bouine/internal/cli"
 	"github.com/bouine-cache/bouine/internal/testutil/clitest"
+	"github.com/bouine-cache/bouine/internal/testutil/testfile"
 	"github.com/bouine-cache/bouine/pkg/bouineapi"
 )
 
@@ -352,4 +353,27 @@ func TestConfigReloadDisabledSurfacesServerMessage(t *testing.T) {
 	_, _, err := run(t, "config", "reload", "--server", strings.TrimPrefix(ts.URL, "http://"))
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "experimental.config_reload")
+}
+
+// remoteFile returns a remotes file whose current-remote is a closed port and whose remote
+// "demo" is server, so a command reaches server only if it honors --remote.
+func remoteFile(t *testing.T, server string) string {
+	t.Helper()
+	return testfile.Write(t, "remotes.yaml", "current-remote: closed\nremotes:\n  - name: closed\n    server: 127.0.0.1:9\n  - name: demo\n    server: "+server+"\n")
+}
+
+// TestConfigRemoteFlagSelectsServer pins that --remote picks the server a config command reads
+// or changes.
+func TestConfigRemoteFlagSelectsServer(t *testing.T) {
+	t.Setenv("BOUINE_SERVER", "")
+	knobs := hotKnobDoc()
+	stub, _ := hotStub(t, &knobs)
+	remotes := remoteFile(t, stub)
+
+	stdout, _, err := run(t, "config", "get", "--remote", "demo", "--remotes-file", remotes)
+
+	require.NoError(t, err)
+	assert.Contains(t, stdout, "KEY")
+	_, _, err = run(t, "config", "get", "--remotes-file", remotes)
+	require.Error(t, err, "without --remote the command reaches the current remote, which is closed")
 }

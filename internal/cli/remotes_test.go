@@ -447,18 +447,127 @@ func TestToRemote(t *testing.T) {
 	}, remote)
 }
 
-func TestMustRemoteKeepsAllowInsecureWithoutToken(t *testing.T) {
+func TestFindRemoteReportsMissingCredential(t *testing.T) {
 	t.Setenv("BOUINE_TEST_TO_REMOTE_TOKEN", "")
+	rf := &RemotesFile{path: "remotes.yaml", Remotes: []RemoteEntry{
+		{Name: "edge", Server: "http://10.0.0.5:9000", TokenEnv: "BOUINE_TEST_TO_REMOTE_TOKEN"},
+	}}
 
-	remote := mustRemote(RemoteEntry{
-		Name:          "edge",
-		Server:        "http://10.0.0.5:9000",
-		TokenEnv:      "BOUINE_TEST_TO_REMOTE_TOKEN",
-		AllowInsecure: true,
-	})
+	_, err := findRemote("edge", rf)
 
-	assert.True(t, remote.AllowInsecure, "the setting survives a missing credential")
-	assert.NoError(t, checkWriteTransport(remote.Server, remote.AllowInsecure))
+	assert.EqualError(t, err, `remote "edge": environment variable BOUINE_TEST_TO_REMOTE_TOKEN is not set`)
+}
+
+// TestAdminClient_UsesNamedRemote pins the order in which a command that talks to one server
+// picks it: --remote or --selector ahead of $BOUINE_SERVER and of the file's current-remote.
+func TestAdminClient_UsesNamedRemote(t *testing.T) {
+	isolateClientEnv(t)
+	t.Setenv("BOUINE_TEST_NAMED_TOKEN", "named-token")
+	writeClientConfig(t, `
+current-remote: alpha
+remotes:
+  - name: alpha
+    server: 10.0.0.1:9000
+  - name: demo
+    server: 10.0.0.5:9000
+    token-env: BOUINE_TEST_NAMED_TOKEN
+    labels: {tier: edge, only: yes}
+  - name: other
+    server: 10.0.0.6:9000
+    labels: {tier: edge}
+`)
+	t.Setenv(EnvServer, "10.0.0.9:9000")
+
+	cases := []struct {
+		name string
+		args []string
+		want string
+		err  string
+	}{
+		{name: "remote flag beats the environment and the current remote", args: []string{"--remote", "demo"},
+			want: "http://10.0.0.5:9000"},
+		{name: "selector that matches one remote", args: []string{"--selector", "only=yes"},
+			want: "http://10.0.0.5:9000"},
+		{name: "selector that matches several remotes", args: []string{"--selector", "tier=edge"},
+			err: `selector "tier=edge" matched 2 remotes (demo, other): this command talks to one server, name it with --remote`},
+		{name: "selector that matches nothing", args: []string{"--selector", "tier=nope"},
+			err: `selector "tier=nope" matched no remotes`},
+		{name: "unknown remote", args: []string{"--remote", "ghost"},
+			err: `unknown remote "ghost" not found in `},
+		{name: "server flag with a remote flag", args: []string{"--server", "10.0.0.9:9000", "--remote", "demo"},
+			err: "--server cannot be combined with --remote or --selector"},
+		{name: "server flag with a selector flag", args: []string{"--server", "10.0.0.9:9000", "--selector", "only=yes"},
+			err: "--server cannot be combined with --remote or --selector"},
+		{name: "remote flag with a selector flag", args: []string{"--remote", "demo", "--selector", "only=yes"},
+			err: "--remote and --selector are mutually exclusive"},
+		{name: "no flag keeps the server from the environment", want: "http://10.0.0.9:9000"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			cmd, _, _ := newGlobalCmd(t, tc.args...)
+
+			client, err := AdminClient(cmd)
+
+			if tc.err != "" {
+				require.ErrorContains(t, err, tc.err)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, client.BaseURL)
+			if tc.want == "http://10.0.0.5:9000" {
+				assert.Equal(t, "named-token", client.Token, "the remote brings its own credential")
+			} else {
+				assert.Empty(t, client.Token)
+			}
+		})
+	}
+}
+
+// TestAdminClient_NamedRemoteWithoutCredentialIsAnError pins that a remote chosen with --remote or
+// --selector is never used without its credential.
+func TestAdminClient_NamedRemoteWithoutCredentialIsAnError(t *testing.T) {
+	isolateClientEnv(t)
+	t.Setenv("BOUINE_TEST_NAMED_TOKEN", "")
+	writeClientConfig(t, `
+remotes:
+  - name: demo
+    server: 10.0.0.5:9000
+    token-env: BOUINE_TEST_NAMED_TOKEN
+    labels: {tier: edge}
+`)
+
+	for _, args := range [][]string{{"--remote", "demo"}, {"--selector", "tier=edge"}} {
+		cmd, _, _ := newGlobalCmd(t, args...)
+
+		_, err := AdminClient(cmd)
+
+		assert.EqualError(t, err, `remote "demo": environment variable BOUINE_TEST_NAMED_TOKEN is not set`)
+	}
+}
+
+// TestResolveRemotes_ReportsMissingCredential pins that a named remote without its credential
+// stops a fan-out command before any remote is touched, for a fan-out command too.
+func TestResolveRemotes_ReportsMissingCredential(t *testing.T) {
+	isolateClientEnv(t)
+	t.Setenv("BOUINE_TEST_NAMED_TOKEN", "")
+	writeClientConfig(t, `
+remotes:
+  - name: closed
+    server: 127.0.0.1:9000
+  - name: demo
+    server: 10.0.0.5:9000
+    token-env: BOUINE_TEST_NAMED_TOKEN
+    labels: {tier: edge}
+`)
+
+	for _, args := range [][]string{{"--remote", "demo"}, {"--selector", "tier=edge"}} {
+		cmd, _, _ := newGlobalCmd(t, args...)
+
+		remotes, err := ResolveRemotes(cmd)
+
+		require.ErrorContains(t, err, `remote "demo": environment variable BOUINE_TEST_NAMED_TOKEN is not set`)
+		assert.Nil(t, remotes)
+	}
 }
 
 func TestRemotesFileFallback(t *testing.T) {
@@ -556,14 +665,13 @@ func TestResolveRemotes(t *testing.T) {
 		_, err = resolve(t, "--selector", "tier=core")
 		assert.EqualError(t, err, `selector "tier=core" matched no remotes`)
 	})
-	t.Run("selector keeps a remote whose credential is missing", func(t *testing.T) {
+	t.Run("selector reports a remote whose credential is missing", func(t *testing.T) {
 		writeClientConfig(t, "remotes:\n  - name: a\n    server: 127.0.0.1:9000\n"+
 			"    token-env: BOUINE_TEST_UNSET_TOKEN\n    labels: {tier: edge}\n")
 
-		got, err := resolve(t, "--selector", "tier=edge")
+		_, err := resolve(t, "--selector", "tier=edge")
 
-		require.NoError(t, err)
-		assert.Equal(t, []bouineapi.Remote{{Name: "a", Server: "127.0.0.1:9000", Labels: map[string]string{"tier": "edge"}}}, got)
+		assert.EqualError(t, err, `remote "a": environment variable BOUINE_TEST_UNSET_TOKEN is not set`)
 	})
 	t.Run("current-remote", func(t *testing.T) {
 		writeClientConfig(t, loopbackRemotes+"current-remote: b\n")

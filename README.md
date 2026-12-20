@@ -332,6 +332,11 @@ token is still required end-to-end. When `networkPolicy.enabled: true`, set
 (`helm values` comment has the fallback for NATed managed clusters).
 See ADR-0076/ADR-0077 and `docs/runbook/20-purge-ban.md`.
 
+`--remote` and `-l/--selector k=v` choose the server for every command. For
+the commands that work on one server (`status`, `config`, `keys`, `explain`,
+`cluster peers`), the selector must match exactly one remote. When it matches
+several, the command refuses and lists them.
+
 ### Verifying release signatures
 
 All releases are cryptographically signed using [cosign](https://github.com/sigstore/cosign)

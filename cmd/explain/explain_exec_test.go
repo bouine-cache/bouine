@@ -12,6 +12,7 @@ import (
 
 	"github.com/bouine-cache/bouine/internal/testutil/clitest"
 	"github.com/bouine-cache/bouine/internal/testutil/reportfixture"
+	"github.com/bouine-cache/bouine/internal/testutil/testfile"
 	"github.com/bouine-cache/bouine/pkg/bouineapi"
 )
 
@@ -64,4 +65,26 @@ func TestExplainCmd_RequiresExactlyOneURL(t *testing.T) {
 	assert.Error(t, err)
 	_, _, err = run(t, "explain", "a", "b")
 	assert.Error(t, err)
+}
+
+// remoteFile returns a remotes file whose current-remote is a closed port and whose remote
+// "demo" is server, so a command reaches server only if it honors --remote.
+func remoteFile(t *testing.T, server string) string {
+	t.Helper()
+	return testfile.Write(t, "remotes.yaml", "current-remote: closed\nremotes:\n  - name: closed\n    server: 127.0.0.1:9\n  - name: demo\n    server: "+server+"\n")
+}
+
+// TestExplainRemoteFlagSelectsServer pins that --remote picks the server the explain command
+// asks.
+func TestExplainRemoteFlagSelectsServer(t *testing.T) {
+	t.Setenv("BOUINE_SERVER", "")
+	remotes := remoteFile(t, explainStub(t))
+
+	stdout, _, err := run(t, "explain", "https://shop.example.com/x?b=1&a=2", "--remote", "demo",
+		"--remotes-file", remotes)
+
+	require.NoError(t, err)
+	assert.NotEmpty(t, stdout)
+	_, _, err = run(t, "explain", "https://shop.example.com/x?b=1&a=2", "--remotes-file", remotes)
+	require.Error(t, err, "without --remote the command reaches the current remote, which is closed")
 }

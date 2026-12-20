@@ -12,6 +12,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/bouine-cache/bouine/internal/testutil/clitest"
+	"github.com/bouine-cache/bouine/internal/testutil/testfile"
 )
 
 // run executes args against a root carrying the command and the global flags.
@@ -202,4 +203,28 @@ func TestKeysTopNodeFlag(t *testing.T) {
 	_, _, err = run(t, "keys", "top", "--node", "--server", server)
 	require.NoError(t, err)
 	assert.Contains(t, query, "node=1")
+}
+
+// remoteFile returns a remotes file whose current-remote is a closed port and whose remote
+// "demo" is server, so a command reaches server only if it honors --remote.
+func remoteFile(t *testing.T, server string) string {
+	t.Helper()
+	return testfile.Write(t, "remotes.yaml", "current-remote: closed\nremotes:\n  - name: closed\n    server: 127.0.0.1:9\n  - name: demo\n    server: "+server+"\n")
+}
+
+// TestKeysRemoteFlagSelectsServer pins that --remote picks the server a keys command asks.
+func TestKeysRemoteFlagSelectsServer(t *testing.T) {
+	t.Setenv("BOUINE_SERVER", "")
+	var asked string
+	remotes := remoteFile(t, keysFindStub(t, &asked, nil))
+
+	_, _, err := run(t, "keys", "find", "http://example.com/pages/p?x=1", "--remote", "demo",
+		"--remotes-file", remotes)
+
+	require.NoError(t, err)
+	assert.Equal(t, "http://example.com/pages/p?x=1", asked)
+	asked = ""
+	_, _, err = run(t, "keys", "find", "http://example.com/pages/p?x=1", "--remotes-file", remotes)
+	require.Error(t, err, "without --remote the command reaches the current remote, which is closed")
+	assert.Empty(t, asked)
 }

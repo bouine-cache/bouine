@@ -238,6 +238,30 @@ remotes:
 	assert.Empty(t, stderr.String())
 }
 
+// TestRunInvalidationReportsMissingCredential pins that a remote without its credential is
+// reported before anything is sent, instead of being tried without a token.
+func TestRunInvalidationReportsMissingCredential(t *testing.T) {
+	isolateClientEnv(t)
+	t.Setenv("BOUINE_TEST_SHARED_TOKEN", "")
+	writeClientConfig(t, `
+remotes:
+  - name: edge
+    server: 127.0.0.1:9000
+    token-env: BOUINE_TEST_SHARED_TOKEN
+`)
+	cmd, stdout, _ := newGlobalCmd(t, "--remote", "edge")
+	var calls atomic.Int32
+
+	err := RunInvalidation(cmd, "purge /a", func(*bouineapi.Client) (ClosureResult, error) {
+		calls.Add(1)
+		return doneFn(nil)
+	})
+
+	assert.EqualError(t, err, `remote "edge": environment variable BOUINE_TEST_SHARED_TOKEN is not set`)
+	assert.Zero(t, calls.Load())
+	assert.Empty(t, stdout.String())
+}
+
 func TestRunInvalidationFanoutText(t *testing.T) {
 	cases := []struct {
 		name string

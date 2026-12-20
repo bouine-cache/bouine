@@ -68,12 +68,9 @@ func WriteFatalTTY(root *cobra.Command, w io.Writer, err error) {
 	b.WriteString(mark.Render(FatalMark))
 	b.WriteString(" ")
 	b.WriteString(headline.Render(lines[0]))
-	if len(lines) > 1 {
-		detail := strings.TrimSpace(strings.Join(lines[1:], "\n"))
-		if detail != "" {
-			b.WriteString("\n\n")
-			b.WriteString(strings.ReplaceAll(detail, "\t", "    "))
-		}
+	if detail := detailBody(lines[1:]); detail != "" {
+		b.WriteString("\n\n")
+		b.WriteString(strings.ReplaceAll(detail, "\t", "    "))
 	}
 	if ExitCode(err) == ExitUsage {
 		b.WriteString("\n\n")
@@ -82,4 +79,14 @@ func WriteFatalTTY(root *cobra.Command, w io.Writer, err error) {
 	b.WriteString("\n")
 
 	_, _ = io.WriteString(w, b.String())
+}
+
+// detailBody joins the lines after the headline: blank lines around them are dropped, and the
+// first line keeps its indentation, which belongs to the message.
+func detailBody(lines []string) string {
+	first := 0
+	for first < len(lines) && strings.TrimSpace(lines[first]) == "" {
+		first++
+	}
+	return strings.TrimRight(strings.Join(lines[first:], "\n"), " \t\n")
 }

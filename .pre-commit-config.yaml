@@ -163,7 +163,7 @@ repos:
         name: embedded schema sync check
         entry: make schema-check
         language: system
-        files: ^(deploy/helm/bouine/values\.schema\.json|cmd/config/embedded/values\.schema\.json)$
+        files: ^(deploy/helm/bouine/values\.schema\.json|cmd/bouine/config/embedded/values\.schema\.json)$
         pass_filenames: false
         stages: [pre-commit, pre-push]
 

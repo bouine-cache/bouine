@@ -151,7 +151,7 @@ schedule — hygiene is fully preserved.
 - `internal/storage/hot.go` (`reapShard`, `HotConfig.MayReap`),
   `internal/storage/tiered.go` (`Put`), `internal/cache/handler.go`
   (`buildObject`, `refreshFrom304`), `internal/origin/pool.go`
-  (`HasHealthyTarget`, `doSingleFetch`), `cmd/serve/builder.go`
+  (`HasHealthyTarget`, `doSingleFetch`), `cmd/bouine/serve/builder.go`
   (`mayReapDecider`).
 - `docs/runbook/54-origin-ejection.md` (health configuration),
   `docs/plans/stayin-alive-grace-retention.md` (implementation plan).

@@ -6,7 +6,7 @@
 - **Phase**: phase 3 (cache core)
 - **See also**: ADR-0054, ADR-0055, ADR-0063, ADR-0071; `serveDisabledRoute` in
   `internal/cache/handler.go`; `buildDisabledPoolRoute` in
-  `cmd/serve/builder.go`
+  `cmd/bouine/serve/builder.go`
 
 ## Context
 

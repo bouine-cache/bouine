@@ -1,11 +1,11 @@
 name: Release PGO
 
-# Refreshes the committed cmd/default.pgo profile as part of the
+# Refreshes the committed cmd/bouine/default.pgo profile as part of the
 # release process (ADR-0060). A release at bouine starts with a
 # "chore(release): prepare vX.Y.Z" PR (see commit d104531 for the
 # convention); this workflow runs the PGO capture legs against the
 # release candidate's code and pushes the regenerated profile
-# (cmd/default.pgo — the only location `go build ./cmd`
+# (cmd/bouine/default.pgo — the only location `go build ./cmd/bouine`
 # picks up automatically) onto that PR. The release tag is then cut
 # from a tree whose profile was captured from the very code being
 # released.
@@ -100,15 +100,15 @@ jobs:
         if: steps.guard.outputs.skip != 'true'
         run: |
           set -euo pipefail
-          if [ ! -f cmd/default.pgo ]; then
-            echo "::error::make pgo-refresh did not install cmd/default.pgo"
+          if [ ! -f cmd/bouine/default.pgo ]; then
+            echo "::error::make pgo-refresh did not install cmd/bouine/default.pgo"
             exit 1
           fi
           # A release PR must carry a capture from its own tree. An
           # identical hash means the legs ran against stale code —
           # refuse to no-op.
-          echo "profile sha256: $(sha256sum cmd/default.pgo | cut -d' ' -f1)"
-          echo "profile bytes: $(wc -c < cmd/default.pgo)"
+          echo "profile sha256: $(sha256sum cmd/bouine/default.pgo | cut -d' ' -f1)"
+          echo "profile bytes: $(wc -c < cmd/bouine/default.pgo)"
 
       - name: Commit + push to PR branch
         if: steps.guard.outputs.skip != 'true'
@@ -123,12 +123,12 @@ jobs:
           git config user.name  "bouine-release-bot"
           git config user.email "release-bot@bouine.invalid"
 
-          if git diff --quiet -- cmd/default.pgo; then
+          if git diff --quiet -- cmd/bouine/default.pgo; then
             echo "default.pgo unchanged on this tree — nothing to push"
             exit 0
           fi
 
-          git add cmd/default.pgo
+          git add cmd/bouine/default.pgo
           # -s appends the DCO trailer required by the commit-msg hooks
           # (prek dco-check) and CI's dco job. Hooks run normally.
           git commit -s -m "perf(build): refresh default.pgo for release PR #${PR}

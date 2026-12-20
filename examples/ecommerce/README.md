@@ -1,78 +1,86 @@
-# E-commerce example
+# E-commerce Example
 
-A 2-node bouine cluster in front of a mock origin that serves a typical
-e-commerce catalog: static assets, product pages, cart endpoints, and
-personalized account pages.
+A 2-node bouine cluster in front of a mock storefront that serves a
+typical e-commerce catalog: static assets, product images, product
+pages, cart and checkout endpoints, and private account pages.
 
 ## What this demonstrates
 
-| Route              | TTL      | SWR   | SIE  | Invalidation strategy |
-|--------------------|----------|-------|------|-----------------------|
-| `/static/**`       | 7 days   | —     | 1h   | Surrogate-key ban     |
-| `/images/**`       | 24 hours | 2min  | 1h   | Surrogate-key ban     |
-| `/products/**`     | 1 minute | 30s   | 5min | Surrogate-key ban     |
-| `/` (homepage)     | 2 minutes| 30s   | 5min | Exact URL purge       |
-| `/cart/`, `/checkout/`, `/account/` | disabled | — | — | n/a (private) |
+| Route | TTL | SWR | SIE | Cache |
+|---|---|---|---|---|
+| `/static/` | 7 days | none | 1h | on |
+| `/images/products/` | 24 hours | 2min | 1h | on |
+| `/products/` | 1 minute | 30s | 5min | on |
+| `/` (homepage and category pages) | 2 minutes | 30s | 5min | on |
+| `/cart/`, `/checkout/`, `/account/` | none | none | none | off |
 
-The mock origin returns `Cache-Control: public, max-age=...` for
-cacheable routes and `Cache-Control: private, no-store` for cart and
-account endpoints, so bouine's RFC 9111 compliance is exercised end to
-end.
+The mock origin sends `Cache-Control: public, max-age=...` with the
+cacheable pages and `Cache-Control: private, no-store` with the cart,
+checkout and account pages, so bouine's RFC 9111 handling is exercised
+end to end. Every product page also carries the surrogate key
+`product-catalog`.
 
 ## Quick start
 
 ```bash
-docker compose up -d --build
+docker compose up -d
 
-# Verify cluster health:
+# Both nodes are up:
 curl http://localhost:19001/healthz
 curl http://localhost:19002/healthz
 
-# Warm cache:
+# A node answers MISS the first time it is asked for a page, then HIT:
 curl -i http://localhost:18081/products/widget   # MISS
 curl -i http://localhost:18081/products/widget   # HIT
-curl -i http://localhost:18082/products/widget   # HIT (peer fetch)
+curl -i http://localhost:18082/products/widget   # MISS
+curl -i http://localhost:18082/products/widget   # HIT
+
+# Cart pages are never cached:
+curl -i http://localhost:18081/cart/items         # X-Cache: BYPASS
 ```
 
-## Try surrogate-key invalidation
+Each node keeps its own copy, so the first request on the second node
+is also a `MISS`. Both copies survive an origin outage. To see it, stop
+the origin and ask each node again:
+
+```bash
+docker compose stop origin
+curl -i http://localhost:18081/products/widget   # HIT
+curl -i http://localhost:18082/products/widget   # HIT
+docker compose start origin
+```
+
+## Try invalidation
+
+The admin API of each node listens on its admin port and takes the token
+set in `docker-compose.yaml` (`dev-token`).
 
 ```bash
 export BOUINE_ADMIN_TOKEN=dev-token
 
-# Ban all products:
-curl -X POST http://localhost:19001/admin/bans \
+# Ban every product page by path. A ban given to one node also applies
+# on the other node.
+curl -X POST http://localhost:19001/v1/ban \
   -H "Authorization: Bearer $BOUINE_ADMIN_TOKEN" \
-  -d '{"surrogate_keys":["products/.*"]}'
+  -H "Content-Type: application/json" \
+  -d '{"path_regex":"^/products/"}'
+curl -i http://localhost:18081/products/widget   # MISS
+curl -i http://localhost:18082/products/widget   # MISS
 
-# Next request should be MISS:
+# Refresh every page that carries a surrogate key: the next request
+# fetches a fresh copy.
+curl -X POST http://localhost:19001/v1/refresh \
+  -H "Authorization: Bearer $BOUINE_ADMIN_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"surrogate_key":"product-catalog"}'
 curl -i http://localhost:18081/products/widget   # MISS
 ```
 
-## Trade-offs
-
-**Why 1-minute product TTL?**
-- Short enough to reflect catalog updates within minutes
-- Long enough to absorb traffic spikes without hitting origin
-- SWR window (30s) keeps product pages fresh while revalidating in
-  background
-
-**Why disable cache for cart/account?**
-- These endpoints return user-specific data
-- `Cache-Control: private, no-store` from origin is honored by bouine
-- No risk of cross-user data leakage
-
-**Why surrogate-key bans instead of exact-URL purges?**
-- Product catalog changes affect many URLs (`/products/widget`,
-  `/products/widget/reviews`, `/products/widget?variant=red`)
-- A single ban on `products/.*` invalidates all variants
-- More efficient than enumerating every URL
+## Metrics and statistics
 
 ```bash
-# Prometheus metrics:
-curl http://localhost:19001/metrics | grep bouine_cache
-
-# Admin stats:
-curl http://localhost:19001/admin/stats
+curl http://localhost:19001/metrics | grep bouine_requests_total
+curl -H "Authorization: Bearer $BOUINE_ADMIN_TOKEN" http://localhost:19001/v1/stats
 ```
 
 ## Cleanup
@@ -81,17 +89,42 @@ curl http://localhost:19001/admin/stats
 docker compose down
 ```
 
+## Trade-offs
+
+**Why a 1-minute product TTL?**
+
+- Short enough to reflect catalog updates within minutes
+- Long enough to absorb traffic spikes without hitting origin
+- The SWR window (30s) keeps product pages fresh while revalidating in
+  the background
+
+**Why is the cache disabled for cart and account pages?**
+
+- These endpoints return user-specific data
+- `Cache-Control: private, no-store` from the origin is honored by bouine
+- No risk of cross-user data leakage
+
+**Why refresh by surrogate key instead of purging each URL?**
+
+- A catalog change affects many URLs (`/products/widget`,
+  `/products/widget/reviews`, `/products/widget?variant=red`)
+- A single refresh of `product-catalog` marks every variant stale
+- More efficient than enumerating every URL
+
 ## Extending this example
 
-- Add a warm tier: set `warm_dir: /var/lib/bouine` and `warm_max_bytes: 10Go`
-  in `config.yaml`, mount a volume to persist across restarts
-- Enable cluster mode: add `mode: eventual` to the `cluster` section for
-  faster convergence (trades strict consistency for speed)
-- Add health checks: the mock origin supports `/healthz`; tune thresholds
-  in `upstream_pools[].health_checks`
+- Add a warm tier: set `warm_dir` and `warm_max_bytes` in `config.yaml`.
+  The image runs as an unprivileged user, so the directory must be one
+  that user can write to. Without such a directory the daemon refuses to
+  start.
+- Switch to eventual mode: add `mode: eventual` to the `cluster` section.
+  Each node then serves from its own copy and invalidations travel by
+  gossip only, which is faster but not strictly consistent.
+- Tune health checks: the mock origin answers `/healthz`, so the
+  thresholds under `upstream_pools[].health` can be adjusted.
 
 ## Related
 
-- [Configuration reference](../../docs/configuration.md)
-- [Varnish migration guide](../../docs/migration/varnish.md)
-- [Admin API](../../docs/admin-api.md)
+- [Configuration reference](https://bouine.org/docs/reference/config/)
+- [Varnish migration guide](https://bouine.org/docs/guides/varnish-migration/)
+- [Admin API](https://bouine.org/docs/reference/api/)

@@ -10,7 +10,7 @@ import (
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
 
-	"github.com/bouine-cache/bouine/pkg/bouineapi"
+	"github.com/bouine-cache/bouine/pkg/client"
 )
 
 // Global connection/output settings shared by every admin-plane subcommand (issue #812),
@@ -78,7 +78,7 @@ func FlagOrEnv(cmd *cobra.Command, name, env, def string) string {
 // named with --server, else the remote named with --remote or the single remote a --selector
 // matches, else the server in $BOUINE_SERVER, the file's current-remote, or the local default.
 // A remote that cannot be used is an error, never a silent fall-back to another server.
-func AdminClient(cmd *cobra.Command) (*bouineapi.Client, error) {
+func AdminClient(cmd *cobra.Command) (*client.Client, error) {
 	remoteFlag := FlagOrEnv(cmd, FlagRemote, "", "")
 	selector := FlagOrEnv(cmd, FlagSelector, "", "")
 	serverFlagSet := LookupFlag(cmd, FlagServer) != nil && LookupFlag(cmd, FlagServer).Changed
@@ -104,7 +104,7 @@ func AdminClient(cmd *cobra.Command) (*bouineapi.Client, error) {
 
 // serverClient resolves the server of a command that names no remote: --server or $BOUINE_SERVER
 // win, else the file's current-remote, else the local default.
-func serverClient(cmd *cobra.Command) (*bouineapi.Client, error) {
+func serverClient(cmd *cobra.Command) (*client.Client, error) {
 	serverSet := LookupFlag(cmd, FlagServer) != nil && LookupFlag(cmd, FlagServer).Changed || os.Getenv(EnvServer) != ""
 	if !serverSet {
 		rf, err := LoadRemotesFile(ConfigFilePath(cmd))
@@ -119,27 +119,27 @@ func serverClient(cmd *cobra.Command) (*bouineapi.Client, error) {
 			return namedRemoteClient(remote)
 		}
 	}
-	client := bouineapi.New("http://" + FlagOrEnv(cmd, FlagServer, EnvServer, DefaultServer))
+	c := client.New("http://" + FlagOrEnv(cmd, FlagServer, EnvServer, DefaultServer))
 	if token := FlagOrEnv(cmd, FlagToken, EnvToken, ""); token != "" {
-		client = client.WithToken(token)
+		c = c.WithToken(token)
 	}
-	return client, nil
+	return c, nil
 }
 
 // namedRemoteClient returns a client for a remote of the remotes file; a kube:// server is
 // reached through the Kubernetes API server.
-func namedRemoteClient(remote bouineapi.Remote) (*bouineapi.Client, error) {
-	client := bouineapi.New(remote.Server).WithToken(remote.Token)
+func namedRemoteClient(remote client.Remote) (*client.Client, error) {
+	c := client.New(remote.Server).WithToken(remote.Token)
 	if !strings.HasPrefix(remote.Server, "kube://") {
-		return client, nil
+		return c, nil
 	}
 	transport, err := newKubeTransport(remote.Server, remote.Context, remote.Kubeconfig)
 	if err != nil {
 		return nil, err
 	}
-	client.Transport = transport
-	client.BaseURL = remote.Server
-	return client, nil
+	c.Transport = transport
+	c.BaseURL = remote.Server
+	return c, nil
 }
 
 // OutputFormat returns the requested output format, rejecting unsupported values.

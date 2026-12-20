@@ -113,7 +113,7 @@ Shared kernels (importable by every layer): /pkg/api, /pkg/header,
 internal/observability, internal/config.
 ```
 
-- `pkg/api` and `pkg/bouineapi` are leaves; they import nothing from
+- `pkg/api` and `pkg/client` are leaves; they import nothing from
   `internal/`.
 - `internal/config` and `internal/observability` are shared kernels:
   every layer may import them directly (ADR-0050). They must stay
@@ -427,7 +427,7 @@ Observability is a product feature, not an afterthought.
   own value inherit). Investigate chain-TTL behavior there, not here:
   ADR-0063 holds the behavior matrix, the per-CDN portability table
   (Cloudflare, Fastly, bunny.net) and the ceiling math.
-- The Go SDK (`pkg/bouineapi`) follows semver. Wire types in `pkg/api` are
+- The Go SDK (`pkg/client`) follows semver. Wire types in `pkg/api` are
   additive — add fields, never remove or rename in the same major.
 - Feature flags for experimental work live under `experimental:` in
   config and default to off.

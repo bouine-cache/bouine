@@ -119,7 +119,7 @@ for the full migration plan and performance analysis.
 /internal/cli                CLI support, not a daemon layer (ADR-0085): flags, admin
                              client, remotes, fan-out, exit codes, rendering, config diff
 /web/dashboard               embedded dashboard assets (embed.FS)
-/pkg/bouineapi               public Go SDK (purge/ban/refresh/stats client)
+/pkg/client                  public Go SDK (purge/ban/refresh/stats client)
 /pkg/api                     shared types between SDK, admin server, dashboard
 /test/integration            in-process 3-node cluster scenarios + chaos
 /test/cachetests             http-tests/cache-tests harness
@@ -924,7 +924,7 @@ be used.
 These decisions are locked in for v1.0. See also
 [`docs/decisions/`](decisions/) for individual ADRs.
 
-1. **Go SDK shipped** — `pkg/bouineapi` exposes a typed client for every admin
+1. **Go SDK shipped** — `pkg/client` exposes a typed client for every admin
    endpoint. Cobra subcommands are thin wrappers over the SDK.
 2. **No encryption-at-rest in bouine** — warm tier writes plaintext segments.
    Operators back `warm_dir` with an encrypted cloud volume.

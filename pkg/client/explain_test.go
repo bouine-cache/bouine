@@ -1,4 +1,4 @@
-package bouineapi
+package client
 
 import (
 	"encoding/json"

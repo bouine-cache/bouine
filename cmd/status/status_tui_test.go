@@ -14,7 +14,7 @@ import (
 
 	"github.com/bouine-cache/bouine/internal/cli"
 	"github.com/bouine-cache/bouine/internal/testutil/reportfixture"
-	"github.com/bouine-cache/bouine/pkg/bouineapi"
+	"github.com/bouine-cache/bouine/pkg/client"
 ) // tuiPaletteFor builds a palette over a non-terminal writer, so the
 // color profile resolves to Ascii and frames are deterministic in
 // tests (no ANSI bytes).
@@ -53,8 +53,8 @@ func TestRenderStatusFrame_InlineHasSectionsAndBars(t *testing.T) {
 func TestRenderStatusFrame_TierBarAlignmentAndUnlimited(t *testing.T) {
 	t.Parallel()
 	report := reportfixture.Report()
-	report.Cache.Hot = bouineapi.StatusTier{Entries: 5, Bytes: 1024, MaxBytes: 4096}
-	report.Cache.Warm = bouineapi.StatusTier{Entries: 9, Bytes: 2048} // no budget
+	report.Cache.Hot = client.StatusTier{Entries: 5, Bytes: 1024, MaxBytes: 4096}
+	report.Cache.Warm = client.StatusTier{Entries: 9, Bytes: 2048} // no budget
 	frame := renderStatusFrame(tuiPaletteFor(io.Discard), &report, nil, frameMeta{width: 100})
 
 	hotLine := tierBarLine(t, frame, "hot")
@@ -99,7 +99,7 @@ func TestRenderStatusFrame_WatchFooterAndDeltas(t *testing.T) {
 func TestRenderStatusFrame_InsightActionAlignment(t *testing.T) {
 	t.Parallel()
 	report := reportfixture.Report()
-	report.Insights = []bouineapi.StatusInsight{
+	report.Insights = []client.StatusInsight{
 		{ID: "one", Severity: "high", Title: "Pool api has 1/1 targets unhealthy", Action: "/dashboard/config"},
 		{ID: "two", Severity: "med", Title: "No default TTL", Action: "/dashboard/config"},
 		{ID: "three", Severity: "low", Title: "A considerably longer insight title than the rest", Action: "/act"},
@@ -123,13 +123,13 @@ func TestRenderStatusFrame_InsightActionAlignment(t *testing.T) {
 func TestRenderStatusFrame_OriginLastChangeAlignment(t *testing.T) {
 	t.Parallel()
 	report := reportfixture.Report()
-	report.Origins = []bouineapi.StatusPool{
-		{Name: "api", Targets: []bouineapi.StatusTarget{
+	report.Origins = []client.StatusPool{
+		{Name: "api", Targets: []client.StatusTarget{
 			{Addr: "10.0.0.1:80", Healthy: true, ProbeSuccesses: 3},
 			{Addr: "10.0.0.2:80", Healthy: false, PassiveErrors: 3, ProbeErrors: 8607,
 				LastChange: "2026-10-23T09:00:00Z"},
 		}},
-		{Name: "a-much-longer-pool-name", Targets: []bouineapi.StatusTarget{
+		{Name: "a-much-longer-pool-name", Targets: []client.StatusTarget{
 			{Addr: "10.0.0.3:80", Healthy: true},
 		}},
 	}

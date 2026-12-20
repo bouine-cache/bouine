@@ -10,7 +10,7 @@ import (
 
 	"github.com/bouine-cache/bouine/internal/cli"
 	"github.com/bouine-cache/bouine/pkg/api"
-	"github.com/bouine-cache/bouine/pkg/bouineapi"
+	"github.com/bouine-cache/bouine/pkg/client"
 )
 
 // keys command flags.
@@ -155,7 +155,7 @@ func newKeysRecentCmd() *cobra.Command {
 
 // renderKeysFind renders the find report: derivation block, then local state, then the
 // owner's answer when requested; the answering node names itself first (issue #971).
-func renderKeysFind(res *bouineapi.KeysFindResult) string {
+func renderKeysFind(res *client.KeysFindResult) string {
 	var b strings.Builder
 	if res.Node != "" {
 		fmt.Fprintf(&b, "node:         %s\n", res.Node)
@@ -265,7 +265,7 @@ func keyStateFlags(st api.KeyState, variants int) []string {
 
 // renderKeysTop renders the ring listing as an aligned table with a summary line. Sample
 // rate 0 means every non-HIT request records; the cluster aggregate adds coverage (issue #971).
-func renderKeysTop(res *bouineapi.KeysTopResult) string {
+func renderKeysTop(res *client.KeysTopResult) string {
 	var b strings.Builder
 	if res.Node != "" {
 		fmt.Fprintf(&b, "node: %s\n", res.Node)

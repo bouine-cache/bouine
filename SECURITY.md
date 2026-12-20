@@ -128,7 +128,7 @@ In scope:
   cache engine, storage, clustering, admin API, and CLI.
 - Default configuration shipped under `examples/` and the Helm chart.
 - The official container image.
-- The Go SDK (`pkg/bouineapi`).
+- The Go SDK (`pkg/client`).
 
 Out of scope:
 

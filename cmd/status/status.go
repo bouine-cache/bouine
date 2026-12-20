@@ -13,7 +13,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/bouine-cache/bouine/internal/cli"
-	"github.com/bouine-cache/bouine/pkg/bouineapi"
+	"github.com/bouine-cache/bouine/pkg/client"
 )
 
 // New returns the status command: one-shot report, --watch TUI, or JSON.
@@ -94,7 +94,7 @@ func runStatus(ctx context.Context, cmd *cobra.Command, node, watch bool, interv
 
 // printStatusReport fetches once and renders line-based text or JSON — the non-TTY path
 // shared by one-shot output and the --watch loop.
-func printStatusReport(ctx context.Context, cmd *cobra.Command, client *bouineapi.Client, format string, node bool) error {
+func printStatusReport(ctx context.Context, cmd *cobra.Command, client *client.Client, format string, node bool) error {
 	report, err := client.Status(ctx, node)
 	if err != nil {
 		return err
@@ -114,7 +114,7 @@ func printStatusReport(ctx context.Context, cmd *cobra.Command, client *bouineap
 }
 
 // renderStatusText writes the five status sections (node, cache, origins, cluster, insights).
-func renderStatusText(b *strings.Builder, r *bouineapi.StatusReport) {
+func renderStatusText(b *strings.Builder, r *client.StatusReport) {
 	fmt.Fprintf(b, "node     %s  version %s  uptime %s",
 		r.Node.Name, r.Node.Version, formatUptime(r.Node.UptimeSec))
 	if !r.Node.Ready {
@@ -187,7 +187,7 @@ func renderStatusText(b *strings.Builder, r *bouineapi.StatusReport) {
 	}
 }
 
-func renderTierLine(b *strings.Builder, name string, t bouineapi.StatusTier) {
+func renderTierLine(b *strings.Builder, name string, t client.StatusTier) {
 	line := fmt.Sprintf("    %s: %d entries, %s", name, t.Entries, cli.HumanBytes(t.Bytes))
 	if t.MaxBytes > 0 {
 		line += fmt.Sprintf(" / %s (%.1f%%)", cli.HumanBytes(t.MaxBytes), float64(t.Bytes)/float64(t.MaxBytes)*100)
@@ -199,7 +199,7 @@ func renderTierLine(b *strings.Builder, name string, t bouineapi.StatusTier) {
 }
 
 // renderOriginsText writes the origins section with two-pass last-change column alignment.
-func renderOriginsText(b *strings.Builder, r *bouineapi.StatusReport) {
+func renderOriginsText(b *strings.Builder, r *client.StatusReport) {
 	b.WriteString("origins\n")
 	type originRow struct{ head, change string }
 	var rows []originRow
@@ -226,7 +226,7 @@ func renderOriginsText(b *strings.Builder, r *bouineapi.StatusReport) {
 	}
 }
 
-func hitPct(p bouineapi.StatusPeer) float64 {
+func hitPct(p client.StatusPeer) float64 {
 	if p.Requests == 0 {
 		return 0
 	}

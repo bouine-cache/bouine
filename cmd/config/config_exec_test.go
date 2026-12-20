@@ -17,7 +17,7 @@ import (
 	"github.com/bouine-cache/bouine/internal/cli"
 	"github.com/bouine-cache/bouine/internal/testutil/clitest"
 	"github.com/bouine-cache/bouine/internal/testutil/testfile"
-	"github.com/bouine-cache/bouine/pkg/bouineapi"
+	"github.com/bouine-cache/bouine/pkg/client"
 )
 
 func TestNewConfigCmd(t *testing.T) {
@@ -71,7 +71,7 @@ func run(t *testing.T, args ...string) (string, string, error) {
 // hotStub serves the hot-config surface: a mutable knob document and
 // a POST endpoint that records requests and echoes a canned result.
 // The returned probe reports what the CLI sent to POST.
-func hotStub(t *testing.T, knobs *[]bouineapi.HotKnob) (string, func() []map[string]any) {
+func hotStub(t *testing.T, knobs *[]client.HotKnob) (string, func() []map[string]any) {
 	t.Helper()
 	var mu sync.Mutex
 	var posts []map[string]any
@@ -89,7 +89,7 @@ func hotStub(t *testing.T, knobs *[]bouineapi.HotKnob) (string, func() []map[str
 			mu.Lock()
 			posts = append(posts, req)
 			mu.Unlock()
-			res := bouineapi.HotSetResult{
+			res := client.HotSetResult{
 				Key:      req["key"].(string),
 				OldValue: "24h0m0s",
 				NewValue: "1h30m0s",
@@ -112,8 +112,8 @@ func hotStub(t *testing.T, knobs *[]bouineapi.HotKnob) (string, func() []map[str
 	}
 }
 
-func hotKnobDoc() []bouineapi.HotKnob {
-	return []bouineapi.HotKnob{
+func hotKnobDoc() []client.HotKnob {
+	return []client.HotKnob{
 		{Key: "cluster.ban_ttl", Value: "24h0m0s", Source: "default",
 			FileValue: "24h0m0s", Default: "24h0m0s", Description: "ban lifetime"},
 		{Key: "url_ring_sample_rate", Value: "100", Source: "runtime",
@@ -154,7 +154,7 @@ func TestConfigGetJSON(t *testing.T) {
 	server, _ := hotStub(t, &knobs)
 	stdout, _, err := run(t, "config", "get", "--server", server, "--format", "json")
 	require.NoError(t, err)
-	var got []bouineapi.HotKnob
+	var got []client.HotKnob
 	require.NoError(t, json.Unmarshal([]byte(stdout), &got))
 	require.Len(t, got, 2)
 	assert.Equal(t, "24h0m0s", got[0].FileValue)
@@ -191,7 +191,7 @@ func TestConfigSetJSON(t *testing.T) {
 	server, _ := hotStub(t, &knobs)
 	stdout, _, err := run(t, "config", "set", "cluster.ban_ttl", "90m", "--server", server, "--format", "json")
 	require.NoError(t, err)
-	var res bouineapi.HotSetResult
+	var res client.HotSetResult
 	require.NoError(t, json.Unmarshal([]byte(stdout), &res))
 	assert.True(t, res.Applied)
 	assert.Equal(t, "not persisted; add to your YAML before the next deploy", res.Warning)
@@ -209,7 +209,7 @@ func TestConfigSetServerErrorFails(t *testing.T) {
 }
 
 func TestConfigDiffNoDrift(t *testing.T) {
-	knobs := []bouineapi.HotKnob{
+	knobs := []client.HotKnob{
 		{Key: "cluster.ban_ttl", Value: "24h0m0s", Source: "default", FileValue: "24h0m0s"},
 		{Key: "url_ring_sample_rate", Value: "0", Source: "file", FileValue: "0"},
 	}
@@ -301,9 +301,9 @@ func reloadStub(t *testing.T) (string, func() map[string]any) {
 		w.Header().Set("Content-Type", "application/json")
 		require.Equal(t, "POST", r.Method)
 		require.NoError(t, json.NewDecoder(r.Body).Decode(&body))
-		_ = json.NewEncoder(w).Encode(bouineapi.ConfigReloadResult{
+		_ = json.NewEncoder(w).Encode(client.ConfigReloadResult{
 			Path:         "/etc/bouine/config.yaml",
-			Applied:      []bouineapi.ConfigReloadChange{{Key: "cluster.ban_ttl", Old: "24h0m0s", New: "1h30m0s"}},
+			Applied:      []client.ConfigReloadChange{{Key: "cluster.ban_ttl", Old: "24h0m0s", New: "1h30m0s"}},
 			Unchanged:    []string{"url_ring_sample_rate"},
 			NeedsRestart: []string{"listen.http: 127.0.0.1:1 -> 127.0.0.1:2"},
 		})
@@ -337,7 +337,7 @@ func TestConfigReloadJSONOutput(t *testing.T) {
 	server, _ := reloadStub(t)
 	stdout, _, err := run(t, "config", "reload", "--server", server, "--format", "json")
 	require.NoError(t, err)
-	var res bouineapi.ConfigReloadResult
+	var res client.ConfigReloadResult
 	require.NoError(t, json.Unmarshal([]byte(stdout), &res))
 	assert.Equal(t, "/etc/bouine/config.yaml", res.Path)
 	require.Len(t, res.Applied, 1)

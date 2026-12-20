@@ -13,7 +13,7 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"github.com/bouine-cache/bouine/internal/testutil/testfile"
-	"github.com/bouine-cache/bouine/pkg/bouineapi"
+	"github.com/bouine-cache/bouine/pkg/client"
 )
 
 func TestLoadRemotesFile_Validation(t *testing.T) {
@@ -436,7 +436,7 @@ func TestToRemote(t *testing.T) {
 	}.ToRemote()
 
 	require.NoError(t, err)
-	assert.Equal(t, bouineapi.Remote{
+	assert.Equal(t, client.Remote{
 		Name:          "prod",
 		Server:        "kube://prod/bouine-admin:9000",
 		Token:         "env-token",
@@ -572,7 +572,7 @@ remotes:
 
 func TestRemotesFileFallback(t *testing.T) {
 	t.Parallel()
-	out := []bouineapi.Remote{{Name: "adhoc"}}
+	out := []client.Remote{{Name: "adhoc"}}
 	cause := errors.New("read remotes file: is a directory")
 
 	got, err := remotesFileFallback(out, cause, true, "", "")
@@ -599,7 +599,7 @@ func TestRemotesFileFallback(t *testing.T) {
 }
 
 // remoteNames lists the names of remotes, in order.
-func remoteNames(remotes []bouineapi.Remote) []string {
+func remoteNames(remotes []client.Remote) []string {
 	names := make([]string, 0, len(remotes))
 	for _, remote := range remotes {
 		names = append(names, remote.Name)
@@ -609,7 +609,7 @@ func remoteNames(remotes []bouineapi.Remote) []string {
 
 func TestResolveRemotes(t *testing.T) {
 	isolateClientEnv(t)
-	resolve := func(t *testing.T, args ...string) ([]bouineapi.Remote, error) {
+	resolve := func(t *testing.T, args ...string) ([]client.Remote, error) {
 		t.Helper()
 		cmd, _, _ := newGlobalCmd(t, args...)
 		return ResolveRemotes(cmd)
@@ -625,7 +625,7 @@ func TestResolveRemotes(t *testing.T) {
 		got, err := resolve(t, "--server", "edge.example.net:9000", "--token", "adhoc-token")
 
 		require.NoError(t, err)
-		assert.Equal(t, []bouineapi.Remote{{Name: "adhoc", Server: "edge.example.net:9000", Token: "adhoc-token"}}, got)
+		assert.Equal(t, []client.Remote{{Name: "adhoc", Server: "edge.example.net:9000", Token: "adhoc-token"}}, got)
 	})
 	t.Run("server from env", func(t *testing.T) {
 		t.Setenv(EnvServer, "env.example.net:9000")
@@ -634,7 +634,7 @@ func TestResolveRemotes(t *testing.T) {
 		got, err := resolve(t)
 
 		require.NoError(t, err)
-		assert.Equal(t, []bouineapi.Remote{{Name: "adhoc", Server: "env.example.net:9000", Token: "env-token"}}, got)
+		assert.Equal(t, []client.Remote{{Name: "adhoc", Server: "env.example.net:9000", Token: "env-token"}}, got)
 	})
 	t.Run("server plus named remote", func(t *testing.T) {
 		writeClientConfig(t, loopbackRemotes)
@@ -650,7 +650,7 @@ func TestResolveRemotes(t *testing.T) {
 
 		got, err := resolve(t, "--remote", "a")
 		require.NoError(t, err)
-		assert.Equal(t, []bouineapi.Remote{{Name: "a", Server: "127.0.0.1:9000", Labels: map[string]string{"tier": "edge"}}}, got)
+		assert.Equal(t, []client.Remote{{Name: "a", Server: "127.0.0.1:9000", Labels: map[string]string{"tier": "edge"}}}, got)
 
 		_, err = resolve(t, "--remote", "ghost")
 		assert.EqualError(t, err, `unknown remote "ghost" not found in `+path)
@@ -691,12 +691,12 @@ func TestResolveRemotes(t *testing.T) {
 	t.Run("default remote", func(t *testing.T) {
 		got, err := resolve(t)
 		require.NoError(t, err)
-		assert.Equal(t, []bouineapi.Remote{{Name: "default", Server: DefaultServer}}, got)
+		assert.Equal(t, []client.Remote{{Name: "default", Server: DefaultServer}}, got)
 
 		t.Setenv(EnvToken, "env-token")
 		got, err = resolve(t)
 		require.NoError(t, err)
-		assert.Equal(t, []bouineapi.Remote{{Name: "default", Server: DefaultServer, Token: "env-token"}}, got)
+		assert.Equal(t, []client.Remote{{Name: "default", Server: DefaultServer, Token: "env-token"}}, got)
 	})
 	t.Run("broken config without a server", func(t *testing.T) {
 		t.Setenv(envConfigFile, t.TempDir())
@@ -737,12 +737,12 @@ func TestCheckWriteTransportSchemes(t *testing.T) {
 func TestWarnDuplicateTokens(t *testing.T) {
 	t.Run("nothing shared", func(t *testing.T) {
 		cmd, _, stderr := newGlobalCmd(t)
-		warnDuplicateTokens(cmd, []bouineapi.Remote{{Name: "a", Token: "one"}, {Name: "b", Token: "two"}, {Name: "c"}})
+		warnDuplicateTokens(cmd, []client.Remote{{Name: "a", Token: "one"}, {Name: "b", Token: "two"}, {Name: "c"}})
 		assert.Empty(t, stderr.String())
 	})
 	t.Run("shared credential", func(t *testing.T) {
 		cmd, _, stderr := newGlobalCmd(t)
-		warnDuplicateTokens(cmd, []bouineapi.Remote{{Name: "a", Token: "same"}, {Name: "b"}, {Name: "c", Token: "same"}})
+		warnDuplicateTokens(cmd, []client.Remote{{Name: "a", Token: "same"}, {Name: "b"}, {Name: "c", Token: "same"}})
 		assert.Equal(t,
 			"warning: remotes a, c share the same credential value; a single leak fans out to all of them\n",
 			stderr.String())

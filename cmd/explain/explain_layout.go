@@ -5,19 +5,19 @@ import (
 	"strings"
 
 	"github.com/bouine-cache/bouine/internal/cli"
-	"github.com/bouine-cache/bouine/pkg/bouineapi"
+	"github.com/bouine-cache/bouine/pkg/client"
 )
 
 // explainLabelW is the label column: indent 2, labels pad to 12, values at column 15 (issue #814).
 const explainLabelW = 12
 
 // renderExplainText writes the plain (piped) rendering: zero styling, pure layout bytes.
-func renderExplainText(b *strings.Builder, doc *bouineapi.ExplainResult) {
+func renderExplainText(b *strings.Builder, doc *client.ExplainResult) {
 	b.WriteString(renderExplain(doc, plainExplainStylist()))
 }
 
 // renderExplain assembles the document: verdict headline, URL, freshness strip, aligned rows.
-func renderExplain(doc *bouineapi.ExplainResult, st explainStylist) string {
+func renderExplain(doc *client.ExplainResult, st explainStylist) string {
 	var b strings.Builder
 	verdict, headline := explainHeadline(doc)
 	b.WriteString(st.verdict(verdict, headline))
@@ -33,7 +33,7 @@ func renderExplain(doc *bouineapi.ExplainResult, st explainStylist) string {
 }
 
 // explainHeadline builds the `VERDICT · why` headline and the verdict kind that colors it.
-func explainHeadline(doc *bouineapi.ExplainResult) (verdict, headline string) {
+func explainHeadline(doc *client.ExplainResult) (verdict, headline string) {
 	switch doc.Verdict {
 	case "hit":
 		headline = "HIT · fresh"
@@ -68,7 +68,7 @@ func explainHeadline(doc *bouineapi.ExplainResult) (verdict, headline string) {
 
 // explainRows writes one row per JSON branch in document order, so text and JSON map 1:1;
 // every row is always present — empty branches render an explicit empty value.
-func explainRows(b *strings.Builder, doc *bouineapi.ExplainResult, st explainStylist) {
+func explainRows(b *strings.Builder, doc *client.ExplainResult, st explainStylist) {
 	explainKeyRow(b, doc, st)
 	explainRow(b, st, "route", explainRouteValue(doc))
 	explainVariantRow(b, doc, st)
@@ -89,7 +89,7 @@ func explainCont(b *strings.Builder, st explainStylist, text string) {
 	b.WriteString("    " + st.dim(text) + "\n")
 }
 
-func explainKeyRow(b *strings.Builder, doc *bouineapi.ExplainResult, st explainStylist) {
+func explainKeyRow(b *strings.Builder, doc *client.ExplainResult, st explainStylist) {
 	explainRow(b, st, "key", doc.Key.Hex)
 	var parts []string
 	for _, step := range doc.Key.Derivation {
@@ -107,7 +107,7 @@ func explainKeyRow(b *strings.Builder, doc *bouineapi.ExplainResult, st explainS
 	}
 }
 
-func explainRouteValue(doc *bouineapi.ExplainResult) string {
+func explainRouteValue(doc *client.ExplainResult) string {
 	if doc.Route.Name == "" {
 		return "no matching route · default key policy"
 	}
@@ -117,7 +117,7 @@ func explainRouteValue(doc *bouineapi.ExplainResult) string {
 	return doc.Route.Name + " · pool " + doc.Route.Pool
 }
 
-func explainVariantRow(b *strings.Builder, doc *bouineapi.ExplainResult, st explainStylist) {
+func explainVariantRow(b *strings.Builder, doc *client.ExplainResult, st explainStylist) {
 	if doc.Variant.Vary == "" {
 		explainRow(b, st, "variant", "none (no Vary)")
 		return
@@ -146,7 +146,7 @@ func explainVariantRow(b *strings.Builder, doc *bouineapi.ExplainResult, st expl
 	explainCont(b, st, value)
 }
 
-func explainCacheableValue(doc *bouineapi.ExplainResult) string {
+func explainCacheableValue(doc *client.ExplainResult) string {
 	switch doc.Cacheable.Verdict {
 	case "cacheable":
 		return "yes · Cache-Control: " + doc.Cacheable.Directives
@@ -157,7 +157,7 @@ func explainCacheableValue(doc *bouineapi.ExplainResult) string {
 	}
 }
 
-func explainFreshnessRow(b *strings.Builder, doc *bouineapi.ExplainResult, st explainStylist) {
+func explainFreshnessRow(b *strings.Builder, doc *client.ExplainResult, st explainStylist) {
 	value, cont := explainFreshnessValue(doc)
 	explainRow(b, st, "freshness", value)
 	if cont != "" {
@@ -165,7 +165,7 @@ func explainFreshnessRow(b *strings.Builder, doc *bouineapi.ExplainResult, st ex
 	}
 }
 
-func explainFreshnessValue(doc *bouineapi.ExplainResult) (value, cont string) {
+func explainFreshnessValue(doc *client.ExplainResult) (value, cont string) {
 	ttl, age := parseDur(doc.TTL.Lifetime), parseDur(doc.TTL.Age)
 	stale := age - ttl
 	switch doc.TTL.Verdict {
@@ -208,8 +208,8 @@ func explainFreshnessValue(doc *bouineapi.ExplainResult) (value, cont string) {
 }
 
 // freshestStoredVariant returns the variant with the most remaining life (fresh preferred).
-func freshestStoredVariant(doc *bouineapi.ExplainResult) *bouineapi.ExplainStoredVariant {
-	var best *bouineapi.ExplainStoredVariant
+func freshestStoredVariant(doc *client.ExplainResult) *client.ExplainStoredVariant {
+	var best *client.ExplainStoredVariant
 	for i := range doc.Variant.StoredVariants {
 		sv := &doc.Variant.StoredVariants[i]
 		if best == nil || (sv.Fresh && !best.Fresh) ||
@@ -220,7 +220,7 @@ func freshestStoredVariant(doc *bouineapi.ExplainResult) *bouineapi.ExplainStore
 	return best
 }
 
-func explainStoredValue(doc *bouineapi.ExplainResult) string {
+func explainStoredValue(doc *client.ExplainResult) string {
 	switch {
 	case doc.Stored.Present:
 		value := doc.Stored.Tier + " tier · " + cli.HumanBytes(doc.Stored.SizeBytes) +
@@ -238,7 +238,7 @@ func explainStoredValue(doc *bouineapi.ExplainResult) string {
 	}
 }
 
-func explainBansRow(b *strings.Builder, doc *bouineapi.ExplainResult, st explainStylist) {
+func explainBansRow(b *strings.Builder, doc *client.ExplainResult, st explainStylist) {
 	if len(doc.Bans) == 0 {
 		explainRow(b, st, "bans", "none matched")
 		return
@@ -250,7 +250,7 @@ func explainBansRow(b *strings.Builder, doc *bouineapi.ExplainResult, st explain
 }
 
 // explainBanLine renders one matched ban: its pattern, when it was placed, when it expires.
-func explainBanLine(ban bouineapi.ExplainBan) string {
+func explainBanLine(ban client.ExplainBan) string {
 	var parts []string
 	if ban.HostRegex != "" {
 		parts = append(parts, "host "+ban.HostRegex)
@@ -265,7 +265,7 @@ func explainBanLine(ban bouineapi.ExplainBan) string {
 		" · expires " + ban.ExpiresAt
 }
 
-func explainClusterValue(doc *bouineapi.ExplainResult) string {
+func explainClusterValue(doc *client.ExplainResult) string {
 	if doc.Cluster.Local {
 		return "this node owns the key"
 	}

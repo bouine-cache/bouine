@@ -12,14 +12,14 @@ import (
 	"golang.org/x/term"
 
 	"github.com/bouine-cache/bouine/internal/cli"
-	"github.com/bouine-cache/bouine/pkg/bouineapi"
+	"github.com/bouine-cache/bouine/pkg/client"
 )
 
 // statusTickMsg re-arms the poll loop; statusMsg carries one fetch.
 type statusTickMsg struct{}
 
 type statusMsg struct {
-	report *bouineapi.StatusReport
+	report *client.StatusReport
 	err    error
 	at     time.Time
 }
@@ -27,11 +27,11 @@ type statusMsg struct {
 // statusTUI is the bubbletea model for `bouine status --watch` on a terminal;
 // View and the frame renderer are pure functions of it, so the TUI is testable without a pty.
 type statusTUI struct { //nolint:govet // fieldalignment: TUI state grouped by role; cold-path UI struct
-	client  *bouineapi.Client
+	client  *client.Client
 	ctx     context.Context
 	palette cli.Palette
-	report  *bouineapi.StatusReport
-	prev    *bouineapi.StatusReport
+	report  *client.StatusReport
+	prev    *client.StatusReport
 	fetchEr error
 	node    bool
 	pending bool
@@ -41,7 +41,7 @@ type statusTUI struct { //nolint:govet // fieldalignment: TUI state grouped by r
 	cycle   time.Duration
 }
 
-func newStatusTUI(client *bouineapi.Client, ctx context.Context, r *lipgloss.Renderer, node bool, interval time.Duration) *statusTUI {
+func newStatusTUI(client *client.Client, ctx context.Context, r *lipgloss.Renderer, node bool, interval time.Duration) *statusTUI {
 	return &statusTUI{
 		client:  client,
 		ctx:     ctx,
@@ -124,7 +124,7 @@ func (m *statusTUI) View() string {
 
 // runStatusTUI runs the fullscreen alternate-screen program; SIGINT cancellation
 // quits promptly, even mid-exchange, and Ctrl-C aborts the in-flight frame.
-func runStatusTUI(ctx context.Context, client *bouineapi.Client, node bool, interval time.Duration) error {
+func runStatusTUI(ctx context.Context, client *client.Client, node bool, interval time.Duration) error {
 	renderer := lipgloss.NewRenderer(os.Stdout)
 	prog := tea.NewProgram(newStatusTUI(client, ctx, renderer, node, interval), tea.WithAltScreen())
 	ctxDone := make(chan struct{})
@@ -142,7 +142,7 @@ func runStatusTUI(ctx context.Context, client *bouineapi.Client, node bool, inte
 
 // renderInlineFrame prints the styled frame in the normal buffer (no fullscreen,
 // no raw mode) for a one-shot TTY status; the writer is a parameter so tests can capture it.
-func renderInlineFrame(w io.Writer, report *bouineapi.StatusReport, width int) error {
+func renderInlineFrame(w io.Writer, report *client.StatusReport, width int) error {
 	palette := cli.NewPalette(lipgloss.NewRenderer(w))
 	_, err := fmt.Fprintln(w, renderStatusFrame(palette, report, nil, frameMeta{width: width}))
 	return err

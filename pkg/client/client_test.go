@@ -1,4 +1,4 @@
-package bouineapi
+package client
 
 import (
 	"bytes"
@@ -39,7 +39,7 @@ func TestClient_StatusErrorStripsQuery(t *testing.T) {
 	c.Transport = &stubTransport{status: 401, body: []byte("unauthorized")}
 	_, err := c.Status(context.Background(), true)
 	require.Error(t, err)
-	assert.Contains(t, err.Error(), "bouineapi: GET /v1/status: status 401: unauthorized")
+	assert.Contains(t, err.Error(), "client: GET /v1/status: status 401: unauthorized")
 	assert.NotContains(t, err.Error(), "node=1", "?node=1 is SDK plumbing and must not leak into errors")
 }
 

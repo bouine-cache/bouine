@@ -16,7 +16,7 @@ import (
 	"github.com/bouine-cache/bouine/internal/testutil/clitest"
 	"github.com/bouine-cache/bouine/internal/testutil/reportfixture"
 	"github.com/bouine-cache/bouine/internal/testutil/testfile"
-	"github.com/bouine-cache/bouine/pkg/bouineapi"
+	"github.com/bouine-cache/bouine/pkg/client"
 )
 
 // run executes args against a root carrying the command and the global flags.
@@ -71,7 +71,7 @@ func TestStatusJSONOutput(t *testing.T) {
 	server := statusStub(t)
 	stdout, _, err := run(t, "status", "--server", server, "--format", "json")
 	require.NoError(t, err)
-	var got bouineapi.StatusReport
+	var got client.StatusReport
 	require.NoError(t, json.Unmarshal([]byte(stdout), &got))
 	require.Equal(t, "bouine-0", got.Node.Name)
 	require.InDelta(t, 0.8, got.Cache.HitRatio, 0.0001)

@@ -246,11 +246,11 @@ linters:
           list-mode: strict
           files:
             - "**/pkg/api/**"
-            - "**/pkg/bouineapi/**"
+            - "**/pkg/client/**"
           allow:
             - $gostd
             - github.com/bouine-cache/bouine/pkg/api
-            - github.com/bouine-cache/bouine/pkg/bouineapi
+            - github.com/bouine-cache/bouine/pkg/client
             - github.com/bouine-cache/bouine/pkg/header
             - github.com/valyala/fasthttp
         transport:
@@ -290,7 +290,7 @@ linters:
             - $gostd
             - github.com/bouine-cache/bouine/internal/cli
             - github.com/bouine-cache/bouine/internal/config
-            - github.com/bouine-cache/bouine/pkg/bouineapi
+            - github.com/bouine-cache/bouine/pkg/client
             - github.com/spf13/cobra
             - github.com/spf13/pflag
             - github.com/charmbracelet/lipgloss

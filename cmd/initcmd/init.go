@@ -17,7 +17,7 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"github.com/bouine-cache/bouine/internal/cli"
-	"github.com/bouine-cache/bouine/pkg/bouineapi"
+	"github.com/bouine-cache/bouine/pkg/client"
 )
 
 // Flags and env vars for `bouine init` (issue #967); non-interactive mode never blocks on stdin.
@@ -899,9 +899,9 @@ func buildEntryNonInteractive(cand initCandidate, opts initOptions) (cli.RemoteE
 // verifyRemote probes GET /version then an authenticated GET /v1/status; a pasted token is
 // used directly (the kube:// version gate runs inside cli.ClientForRemote).
 func verifyRemote(ctx context.Context, entry cli.RemoteEntry, pastedToken string) error {
-	var remote bouineapi.Remote
+	var remote client.Remote
 	if pastedToken != "" {
-		remote = bouineapi.Remote{Name: entry.Name, Server: entry.Server, Token: pastedToken, Labels: entry.Labels, Context: entry.Context, Kubeconfig: entry.Kubeconfig}
+		remote = client.Remote{Name: entry.Name, Server: entry.Server, Token: pastedToken, Labels: entry.Labels, Context: entry.Context, Kubeconfig: entry.Kubeconfig}
 	} else {
 		var err error
 		remote, err = entry.ToRemote()

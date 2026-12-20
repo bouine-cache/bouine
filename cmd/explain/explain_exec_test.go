@@ -13,7 +13,7 @@ import (
 	"github.com/bouine-cache/bouine/internal/testutil/clitest"
 	"github.com/bouine-cache/bouine/internal/testutil/reportfixture"
 	"github.com/bouine-cache/bouine/internal/testutil/testfile"
-	"github.com/bouine-cache/bouine/pkg/bouineapi"
+	"github.com/bouine-cache/bouine/pkg/client"
 )
 
 // run executes args against a root carrying the command and the global flags.
@@ -53,7 +53,7 @@ func TestExplainCmd_JSONOutput(t *testing.T) {
 	server := explainStub(t)
 	stdout, _, err := run(t, "explain", "--server", server, "--format", "json", "https://shop.example.com/x?b=1&a=2")
 	require.NoError(t, err)
-	var doc bouineapi.ExplainResult
+	var doc client.ExplainResult
 	require.NoError(t, json.Unmarshal([]byte(stdout), &doc))
 	assert.Equal(t, "hit", doc.Verdict)
 	assert.Equal(t, "fresh", doc.TTL.Verdict)

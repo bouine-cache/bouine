@@ -160,17 +160,17 @@ rules:
       - github.com/bouine-cache/bouine/pkg/api
       - github.com/bouine-cache/bouine/pkg/header
 
-  # pkg/api and pkg/bouineapi are leaves. They import nothing from
+  # pkg/api and pkg/client are leaves. They import nothing from
   # internal/*.
   public-api:
     list-mode: strict
     files:
       - "**/pkg/api/**"
-      - "**/pkg/bouineapi/**"
+      - "**/pkg/client/**"
     allow:
       - $gostd
       - github.com/bouine-cache/bouine/pkg/api
-      - github.com/bouine-cache/bouine/pkg/bouineapi
+      - github.com/bouine-cache/bouine/pkg/client
       - github.com/bouine-cache/bouine/pkg/header
 
   # internal/config is a leaf. It defines the configuration tree;
@@ -224,7 +224,7 @@ rules:
       - $gostd
       - github.com/bouine-cache/bouine/internal/cli
       - github.com/bouine-cache/bouine/internal/config
-      - github.com/bouine-cache/bouine/pkg/bouineapi
+      - github.com/bouine-cache/bouine/pkg/client
       - github.com/spf13/cobra
       - github.com/spf13/pflag
       - github.com/charmbracelet/lipgloss

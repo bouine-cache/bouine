@@ -12,7 +12,7 @@ import (
 
 // explainGoldenJSON is the canonical wire document for GET /v1/explain:
 // every field populated. It is byte-identical to the fixture in
-// pkg/bouineapi/explain_test.go — the two packages cannot import each
+// pkg/client/explain_test.go — the two packages cannot import each
 // other, so the shared golden is duplicated and any drift between the
 // admin encoder and the SDK decoder breaks exactly one of the two
 // tests. Edit both together.
@@ -117,7 +117,7 @@ func TestExplainEndpoint_DisabledWithoutFn(t *testing.T) {
 // against the canonical wire document: a fully-populated ExplainResult
 // must encode to exactly the golden's field set (order-insensitive),
 // and the golden must decode back losslessly. The same golden literal
-// lives in pkg/bouineapi/explain_test.go to pin the SDK decoder —
+// lives in pkg/client/explain_test.go to pin the SDK decoder —
 // edit both together.
 func TestExplainWire_EncodesCanonicalGolden(t *testing.T) {
 	t.Parallel()

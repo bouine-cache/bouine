@@ -8,7 +8,7 @@ import (
 	"github.com/charmbracelet/lipgloss"
 
 	"github.com/bouine-cache/bouine/internal/cli"
-	"github.com/bouine-cache/bouine/pkg/bouineapi"
+	"github.com/bouine-cache/bouine/pkg/client"
 )
 
 // explainTrackCells is the freshness bar's fixed track width: never terminal-adaptive,
@@ -138,7 +138,7 @@ type explainBarMeta struct {
 
 // newExplainBarMeta extracts the bar's inputs: the resolved object's lifecycle, or on a
 // variant-absent miss the freshest stored variant (ttl only); ok=false when nothing to gauge.
-func newExplainBarMeta(doc *bouineapi.ExplainResult) (explainBarMeta, bool) {
+func newExplainBarMeta(doc *client.ExplainResult) (explainBarMeta, bool) {
 	if doc.TTL.Verdict != "" {
 		zone := "fresh"
 		switch doc.TTL.Verdict {

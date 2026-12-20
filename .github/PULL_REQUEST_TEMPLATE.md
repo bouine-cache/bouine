@@ -62,7 +62,7 @@ $ benchstat main.txt head.txt
      control state (shipped / deferred / unchanged). -->
 
 ## Semver impact
-<!-- For public API changes only (pkg/api, pkg/bouineapi, wire protocol). -->
+<!-- For public API changes only (pkg/api, pkg/client, wire protocol). -->
 - [ ] Patch (no API change)
 - [ ] Minor (additive)
 - [ ] Major (breaking) — migration note below

@@ -1,5 +1,5 @@
 // Package api exposes the wire-stable types shared between the HTTP
-// admin surface, the Go SDK (pkg/bouineapi), and the dashboard. It MUST
+// admin surface, the Go SDK (pkg/client), and the dashboard. It MUST
 // NOT import any internal/* package.
 //
 // Compatibility rules:

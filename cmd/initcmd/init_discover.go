@@ -18,7 +18,7 @@ import (
 	"github.com/valyala/fasthttp"
 
 	"github.com/bouine-cache/bouine/internal/cli"
-	"github.com/bouine-cache/bouine/pkg/bouineapi"
+	"github.com/bouine-cache/bouine/pkg/client"
 )
 
 // bouineServiceLabel selects bouine Services; the Helm chart applies it to every resource.
@@ -259,7 +259,7 @@ func defaultTokenEnv(name string) string {
 
 // probeLocalDaemon returns a "local" candidate when an admin server answers on loopback.
 func probeLocalDaemon(ctx context.Context) *initCandidate {
-	c := bouineapi.New(cli.DefaultServer)
+	c := client.New(cli.DefaultServer)
 	c.HTTPClient = &fasthttp.Client{ReadTimeout: time.Second, WriteTimeout: time.Second}
 	if _, err := c.Version(ctx); err != nil {
 		return nil

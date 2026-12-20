@@ -9,13 +9,13 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/bouine-cache/bouine/pkg/bouineapi"
+	"github.com/bouine-cache/bouine/pkg/client"
 )
 
 // doc is a shorthand builder for row-branch fixtures: the fields the
 // row renderers read, nothing else.
-func doc(verdict, reason string, mutate func(*bouineapi.ExplainResult)) bouineapi.ExplainResult {
-	d := bouineapi.ExplainResult{
+func doc(verdict, reason string, mutate func(*client.ExplainResult)) client.ExplainResult {
+	d := client.ExplainResult{
 		Verdict:     verdict,
 		CacheResult: "MISS",
 		Reason:      reason,
@@ -35,7 +35,7 @@ func doc(verdict, reason string, mutate func(*bouineapi.ExplainResult)) bouineap
 
 // rendered renders a single fixture and returns the block split into
 // trimmed lines.
-func rendered(d bouineapi.ExplainResult) []string {
+func rendered(d client.ExplainResult) []string {
 	return strings.Split(strings.TrimRight(renderExplainPlain(&d), "\n"), "\n")
 }
 
@@ -55,12 +55,12 @@ func rowOf(t *testing.T, lines []string, label string) string {
 func TestExplainRows_RouteVariant(t *testing.T) {
 	t.Parallel()
 	assert.Equal(t, "  route       shop · pool origins-shop",
-		rowOf(t, rendered(doc("hit", "", func(d *bouineapi.ExplainResult) {
-			d.Route = bouineapi.ExplainRoute{Name: "shop", Pool: "origins-shop"}
+		rowOf(t, rendered(doc("hit", "", func(d *client.ExplainResult) {
+			d.Route = client.ExplainRoute{Name: "shop", Pool: "origins-shop"}
 		})), "route"))
 	assert.Equal(t, "  route       static · no pool",
-		rowOf(t, rendered(doc("hit", "", func(d *bouineapi.ExplainResult) {
-			d.Route = bouineapi.ExplainRoute{Name: "static"}
+		rowOf(t, rendered(doc("hit", "", func(d *client.ExplainResult) {
+			d.Route = client.ExplainRoute{Name: "static"}
 		})), "route"))
 	assert.Equal(t, "  route       no matching route · default key policy",
 		rowOf(t, rendered(doc("miss", "not-stored", nil)), "route"))
@@ -73,8 +73,8 @@ func TestExplainRows_VariantBranches(t *testing.T) {
 	assert.Equal(t, "  variant     none (no Vary)",
 		rowOf(t, rendered(doc("hit", "", nil)), "variant"))
 
-	noStored := rendered(doc("miss", "variant-absent", func(d *bouineapi.ExplainResult) {
-		d.Variant = bouineapi.ExplainVariant{
+	noStored := rendered(doc("miss", "variant-absent", func(d *client.ExplainResult) {
+		d.Variant = client.ExplainVariant{
 			Vary: "Accept-Encoding", RequestBucket: "br", RequestKeyHex: "abc",
 		}
 	}))
@@ -82,10 +82,10 @@ func TestExplainRows_VariantBranches(t *testing.T) {
 	assert.Contains(t, strings.Join(noStored, "\n"), "    request bucket br · stored: none",
 		"the continuation reports an empty index view")
 
-	matched := rendered(doc("hit", "", func(d *bouineapi.ExplainResult) {
-		d.Variant = bouineapi.ExplainVariant{
+	matched := rendered(doc("hit", "", func(d *client.ExplainResult) {
+		d.Variant = client.ExplainVariant{
 			Vary: "Accept-Encoding", RequestBucket: "br", Matched: true,
-			StoredVariants: []bouineapi.ExplainStoredVariant{
+			StoredVariants: []client.ExplainStoredVariant{
 				{KeyHex: "1111", Bucket: "br"}, {KeyHex: "2222", Bucket: "gzip"},
 			},
 		}
@@ -98,12 +98,12 @@ func TestExplainRows_VariantBranches(t *testing.T) {
 func TestExplainRows_CacheableBranches(t *testing.T) {
 	t.Parallel()
 	assert.Equal(t, "  cacheable   yes · Cache-Control: public, max-age=86400",
-		rowOf(t, rendered(doc("hit", "", func(d *bouineapi.ExplainResult) {
-			d.Cacheable = bouineapi.ExplainCacheability{Verdict: "cacheable", Directives: "public, max-age=86400"}
+		rowOf(t, rendered(doc("hit", "", func(d *client.ExplainResult) {
+			d.Cacheable = client.ExplainCacheability{Verdict: "cacheable", Directives: "public, max-age=86400"}
 		})), "cacheable"))
 	assert.Equal(t, "  cacheable   no · Cache-Control: private",
-		rowOf(t, rendered(doc("miss", "not-cacheable", func(d *bouineapi.ExplainResult) {
-			d.Cacheable = bouineapi.ExplainCacheability{Verdict: "not-cacheable", Directives: "private"}
+		rowOf(t, rendered(doc("miss", "not-cacheable", func(d *client.ExplainResult) {
+			d.Cacheable = client.ExplainCacheability{Verdict: "not-cacheable", Directives: "private"}
 		})), "cacheable"))
 	assert.Equal(t, "  cacheable   unknown · nothing stored to evaluate",
 		rowOf(t, rendered(doc("miss", "not-stored", nil)), "cacheable"))
@@ -116,49 +116,49 @@ func TestExplainRows_FreshnessBranches(t *testing.T) {
 	t.Parallel()
 	cases := []struct {
 		name  string
-		d     bouineapi.ExplainResult
+		d     client.ExplainResult
 		want  string
 		wantC string // continuation; empty to skip
 	}{
 		{
 			name: "fresh with armed windows",
-			d: doc("hit", "", func(d *bouineapi.ExplainResult) {
-				d.TTL = bouineapi.ExplainTTL{Verdict: "fresh", FreshFor: "21h13m0s", Age: "2h47m0s", Lifetime: "24h0m0s", SWR: "5m0s", SIE: "30m0s", ExpiresAt: "2026-10-26T04:03:11Z"}
+			d: doc("hit", "", func(d *client.ExplainResult) {
+				d.TTL = client.ExplainTTL{Verdict: "fresh", FreshFor: "21h13m0s", Age: "2h47m0s", Lifetime: "24h0m0s", SWR: "5m0s", SIE: "30m0s", ExpiresAt: "2026-10-26T04:03:11Z"}
 			}),
 			want:  "  freshness   fresh for 21h13m · age 2h47m / ttl 24h",
 			wantC: "    expires at 2026-10-26T04:03:11Z",
 		},
 		{
 			name: "stale in swr window",
-			d: doc("stale-hit", "", func(d *bouineapi.ExplainResult) {
-				d.TTL = bouineapi.ExplainTTL{Verdict: "stale-swr", FreshFor: "2m48s0s", Age: "3m12s0s", Lifetime: "1m0s", SWR: "5m0s"}
+			d: doc("stale-hit", "", func(d *client.ExplainResult) {
+				d.TTL = client.ExplainTTL{Verdict: "stale-swr", FreshFor: "2m48s0s", Age: "3m12s0s", Lifetime: "1m0s", SWR: "5m0s"}
 			}),
 			want:  "  freshness   stale since 2m12s · swr window open for 2m48s more",
 			wantC: "    age 3m12s · next request revalidates in background",
 		},
 		{
 			name: "stale in sie window",
-			d: doc("stale-hit", "", func(d *bouineapi.ExplainResult) {
-				d.TTL = bouineapi.ExplainTTL{Verdict: "stale-sie", FreshFor: "4m30s0s", Age: "5m30s0s", Lifetime: "1m0s", SIE: "5m0s"}
+			d: doc("stale-hit", "", func(d *client.ExplainResult) {
+				d.TTL = client.ExplainTTL{Verdict: "stale-sie", FreshFor: "4m30s0s", Age: "5m30s0s", Lifetime: "1m0s", SIE: "5m0s"}
 			}),
 			want:  "  freshness   stale since 4m30s · sie window open for 4m30s more",
 			wantC: "    age 5m30s · served only when the origin errors",
 		},
 		{
 			name: "dead entry still present",
-			d: doc("miss", "expired", func(d *bouineapi.ExplainResult) {
-				d.TTL = bouineapi.ExplainTTL{Verdict: "dead", Age: "1m45s0s", Lifetime: "1m0s"}
-				d.Stored = bouineapi.ExplainStored{Present: true, Tier: "warm"}
+			d: doc("miss", "expired", func(d *client.ExplainResult) {
+				d.TTL = client.ExplainTTL{Verdict: "dead", Age: "1m45s0s", Lifetime: "1m0s"}
+				d.Stored = client.ExplainStored{Present: true, Tier: "warm"}
 			}),
 			want:  "  freshness   expired 45s ago · age 1m45s / ttl 1m",
 			wantC: "    expired entry still present · next request goes to origin",
 		},
 		{
 			name: "variant absent reports stored variants",
-			d: doc("miss", "variant-absent", func(d *bouineapi.ExplainResult) {
-				d.Variant = bouineapi.ExplainVariant{
+			d: doc("miss", "variant-absent", func(d *client.ExplainResult) {
+				d.Variant = client.ExplainVariant{
 					Vary: "Accept-Encoding", RequestBucket: "br",
-					StoredVariants: []bouineapi.ExplainStoredVariant{
+					StoredVariants: []client.ExplainStoredVariant{
 						{KeyHex: "1111", Bucket: "gzip", Fresh: true, Age: "3h12m0s", Lifetime: "168h0m0s"},
 					},
 				}
@@ -193,15 +193,15 @@ func TestExplainRows_FreshnessBranches(t *testing.T) {
 func TestExplainRows_StoredBranches(t *testing.T) {
 	t.Parallel()
 	assert.Equal(t, "  stored      hot tier · 84.1KiB · 1 variants · protected",
-		rowOf(t, rendered(doc("hit", "", func(d *bouineapi.ExplainResult) {
-			d.Stored = bouineapi.ExplainStored{Present: true, Tier: "hot", SizeBytes: 86118, Protected: true}
-			d.Variant = bouineapi.ExplainVariant{StoredVariants: []bouineapi.ExplainStoredVariant{{KeyHex: "1"}}}
+		rowOf(t, rendered(doc("hit", "", func(d *client.ExplainResult) {
+			d.Stored = client.ExplainStored{Present: true, Tier: "hot", SizeBytes: 86118, Protected: true}
+			d.Variant = client.ExplainVariant{StoredVariants: []client.ExplainStoredVariant{{KeyHex: "1"}}}
 		})), "stored"))
 	assert.Equal(t, "  stored      none · invalidated by ban (lazily dropped on lookup)",
 		rowOf(t, rendered(doc("miss", "banned", nil)), "stored"))
 	assert.Equal(t, "  stored      none for this request · resolver present, variant absent",
-		rowOf(t, rendered(doc("miss", "variant-absent", func(d *bouineapi.ExplainResult) {
-			d.Variant = bouineapi.ExplainVariant{Vary: "Accept-Encoding", RequestKeyHex: "abc"}
+		rowOf(t, rendered(doc("miss", "variant-absent", func(d *client.ExplainResult) {
+			d.Variant = client.ExplainVariant{Vary: "Accept-Encoding", RequestKeyHex: "abc"}
 		})), "stored"))
 	assert.Equal(t, "  stored      none · nothing stored for this key",
 		rowOf(t, rendered(doc("miss", "not-stored", nil)), "stored"))
@@ -211,13 +211,13 @@ func TestExplainRows_StoredBranches(t *testing.T) {
 // condition bans join with &&) and both cluster shapes.
 func TestExplainRows_BansAndCluster(t *testing.T) {
 	t.Parallel()
-	lines := rendered(doc("miss", "banned", func(d *bouineapi.ExplainResult) {
-		d.Bans = []bouineapi.ExplainBan{{
+	lines := rendered(doc("miss", "banned", func(d *client.ExplainResult) {
+		d.Bans = []client.ExplainBan{{
 			HostRegex: "shop.example.com", PathRegex: "^/p/", SurrogateKey: "products",
 			CreatedAt: "2026-10-25T05:54:00Z", ExpiresAt: "2026-10-26T05:54:00Z",
 		}}
-		d.Cluster = bouineapi.ExplainCluster{OwnerPeer: "bouine-2 (10.0.0.2:9010)"}
-		d.Stored = bouineapi.ExplainStored{Present: true, Tier: "hot", SizeBytes: 100}
+		d.Cluster = client.ExplainCluster{OwnerPeer: "bouine-2 (10.0.0.2:9010)"}
+		d.Stored = client.ExplainStored{Present: true, Tier: "hot", SizeBytes: 100}
 	}))
 	joined := strings.Join(lines, "\n")
 	assert.Contains(t, joined, "  bans        1 matched")
@@ -225,8 +225,8 @@ func TestExplainRows_BansAndCluster(t *testing.T) {
 		"    host shop.example.com && path ^/p/ && surrogate products · placed 2026-10-25T05:54:00Z · expires 2026-10-26T05:54:00Z")
 	assert.Contains(t, joined, "  cluster     key owned by bouine-2 (10.0.0.2:9010) · entry stored on this node")
 
-	local := rendered(doc("hit", "", func(d *bouineapi.ExplainResult) {
-		d.Cluster = bouineapi.ExplainCluster{Local: true}
+	local := rendered(doc("hit", "", func(d *client.ExplainResult) {
+		d.Cluster = client.ExplainCluster{Local: true}
 	}))
 	assert.Contains(t, strings.Join(local, "\n"), "  cluster     this node owns the key")
 }
@@ -236,9 +236,9 @@ func TestExplainRows_BansAndCluster(t *testing.T) {
 // never-armed case.
 func TestExplainHeadline_ExpiredWindowsExhausted(t *testing.T) {
 	t.Parallel()
-	out := renderExplainPlain(&bouineapi.ExplainResult{
+	out := renderExplainPlain(&client.ExplainResult{
 		Verdict: "miss", CacheResult: "MISS", Reason: "expired",
-		TTL: bouineapi.ExplainTTL{Verdict: "dead", SWR: "5m0s", SIE: "30m0s"},
+		TTL: client.ExplainTTL{Verdict: "dead", SWR: "5m0s", SIE: "30m0s"},
 	})
 	assert.Equal(t, "MISS · expired · windows exhausted", firstLine(out))
 }
@@ -336,12 +336,12 @@ func TestExplainHelpers(t *testing.T) {
 	assert.InDelta(t, 0, explainEaseOut(-1), 1e-9)
 	assert.InDelta(t, 1, explainEaseOut(2), 1e-9)
 
-	fresh := bouineapi.ExplainStoredVariant{Fresh: true, Age: "1m0s", Lifetime: "10m0s"}
-	stale := bouineapi.ExplainStoredVariant{Age: "1h0m0s", Lifetime: "100h0m0s"}
-	result := bouineapi.ExplainResult{}
-	result.Variant.StoredVariants = []bouineapi.ExplainStoredVariant{stale, fresh}
+	fresh := client.ExplainStoredVariant{Fresh: true, Age: "1m0s", Lifetime: "10m0s"}
+	stale := client.ExplainStoredVariant{Age: "1h0m0s", Lifetime: "100h0m0s"}
+	result := client.ExplainResult{}
+	result.Variant.StoredVariants = []client.ExplainStoredVariant{stale, fresh}
 	got := freshestStoredVariant(&result)
 	require.NotNil(t, got)
 	assert.Equal(t, fresh, *got, "fresh beats stale regardless of raw remaining")
-	assert.Nil(t, freshestStoredVariant(&bouineapi.ExplainResult{}))
+	assert.Nil(t, freshestStoredVariant(&client.ExplainResult{}))
 }

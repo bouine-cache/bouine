@@ -15,6 +15,7 @@ import (
 
 	"github.com/bouine-cache/bouine/internal/testutil/clitest"
 	"github.com/bouine-cache/bouine/internal/testutil/reportfixture"
+	"github.com/bouine-cache/bouine/internal/testutil/testfile"
 	"github.com/bouine-cache/bouine/pkg/bouineapi"
 )
 
@@ -145,4 +146,25 @@ func TestStatusWatchIntervalValidation(t *testing.T) {
 	server := statusStub(t)
 	_, _, err := run(t, "status", "--server", server, "--watch", "--interval", "0s")
 	require.Error(t, err, "zero interval must be rejected")
+}
+
+// remoteFile returns a remotes file whose current-remote is a closed port and whose remote
+// "demo" is server, so a command reaches server only if it honors --remote.
+func remoteFile(t *testing.T, server string) string {
+	t.Helper()
+	return testfile.Write(t, "remotes.yaml", "current-remote: closed\nremotes:\n  - name: closed\n    server: 127.0.0.1:9\n  - name: demo\n    server: "+server+"\n")
+}
+
+// TestStatusRemoteFlagSelectsServer pins that --remote picks the server of a command that reports
+// on one server.
+func TestStatusRemoteFlagSelectsServer(t *testing.T) {
+	t.Setenv("BOUINE_SERVER", "")
+	remotes := remoteFile(t, statusStub(t))
+
+	stdout, _, err := run(t, "status", "--remote", "demo", "--remotes-file", remotes)
+
+	require.NoError(t, err)
+	assert.Contains(t, stdout, "node")
+	_, _, err = run(t, "status", "--remotes-file", remotes)
+	require.Error(t, err, "without --remote the command reaches the current remote, which is closed")
 }

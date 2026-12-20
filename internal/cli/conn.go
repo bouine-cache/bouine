@@ -2,6 +2,7 @@ package cli
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"strings"
@@ -73,41 +74,71 @@ func FlagOrEnv(cmd *cobra.Command, name, env, def string) string {
 	return def
 }
 
-// AdminClient builds the admin client: --server wins, else current-remote, else local default;
-// an unusable current-remote is an error, never a silent local fall-back.
+// AdminClient builds the client for the one server a command reports on or changes: the server
+// named with --server, else the remote named with --remote or the single remote a --selector
+// matches, else the server in $BOUINE_SERVER, the file's current-remote, or the local default.
+// A remote that cannot be used is an error, never a silent fall-back to another server.
 func AdminClient(cmd *cobra.Command) (*bouineapi.Client, error) {
+	remoteFlag := FlagOrEnv(cmd, FlagRemote, "", "")
+	selector := FlagOrEnv(cmd, FlagSelector, "", "")
+	serverFlagSet := LookupFlag(cmd, FlagServer) != nil && LookupFlag(cmd, FlagServer).Changed
+	switch {
+	case remoteFlag != "" && selector != "":
+		return nil, errors.New("--remote and --selector are mutually exclusive")
+	case serverFlagSet && (remoteFlag != "" || selector != ""):
+		return nil, errors.New("--server cannot be combined with --remote or --selector")
+	}
+	if remoteFlag == "" && selector == "" {
+		return serverClient(cmd)
+	}
+	rf, err := LoadRemotesFile(ConfigFilePath(cmd))
+	if err != nil {
+		return nil, fmt.Errorf("read remotes file: %w", err)
+	}
+	remote, err := selectOneRemote(remoteFlag, selector, rf)
+	if err != nil {
+		return nil, err
+	}
+	return namedRemoteClient(remote)
+}
+
+// serverClient resolves the server of a command that names no remote: --server or $BOUINE_SERVER
+// win, else the file's current-remote, else the local default.
+func serverClient(cmd *cobra.Command) (*bouineapi.Client, error) {
 	serverSet := LookupFlag(cmd, FlagServer) != nil && LookupFlag(cmd, FlagServer).Changed || os.Getenv(EnvServer) != ""
 	if !serverSet {
-		path := ConfigFilePath(cmd)
-		rf, err := LoadRemotesFile(path)
+		rf, err := LoadRemotesFile(ConfigFilePath(cmd))
 		if err != nil {
 			return nil, fmt.Errorf("read remotes file: %w", err)
 		}
 		if rf.CurrentRemote != "" {
-			entry := findRemoteEntry(rf.CurrentRemote, rf)
-			if entry == nil {
-				return nil, fmt.Errorf("current-remote %q not found in %s", rf.CurrentRemote, path)
-			}
-			remote, err := entry.ToRemote()
+			remote, err := findRemote(rf.CurrentRemote, rf)
 			if err != nil {
 				return nil, err
 			}
-			c := bouineapi.New(remote.Server).WithToken(remote.Token)
-			if strings.HasPrefix(remote.Server, "kube://") {
-				tr, err := newKubeTransport(remote.Server, remote.Context, remote.Kubeconfig)
-				if err != nil {
-					return nil, err
-				}
-				c.Transport = tr
-				c.BaseURL = remote.Server
-			}
-			return c, nil
+			return namedRemoteClient(remote)
 		}
 	}
 	client := bouineapi.New("http://" + FlagOrEnv(cmd, FlagServer, EnvServer, DefaultServer))
 	if token := FlagOrEnv(cmd, FlagToken, EnvToken, ""); token != "" {
 		client = client.WithToken(token)
 	}
+	return client, nil
+}
+
+// namedRemoteClient returns a client for a remote of the remotes file; a kube:// server is
+// reached through the Kubernetes API server.
+func namedRemoteClient(remote bouineapi.Remote) (*bouineapi.Client, error) {
+	client := bouineapi.New(remote.Server).WithToken(remote.Token)
+	if !strings.HasPrefix(remote.Server, "kube://") {
+		return client, nil
+	}
+	transport, err := newKubeTransport(remote.Server, remote.Context, remote.Kubeconfig)
+	if err != nil {
+		return nil, err
+	}
+	client.Transport = transport
+	client.BaseURL = remote.Server
 	return client, nil
 }
 

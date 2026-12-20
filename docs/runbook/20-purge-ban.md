@@ -260,6 +260,13 @@ Rules that matter operationally:
 - An ambient `--token`/`$BOUINE_TOKEN` is never used for named remotes; each
   remote uses its own `token-env`/`token-file`. Sharing one token value
   across remotes prints a warning.
+- A named remote whose `token-env` variable is not set, or whose token file
+  cannot be read, stops the command before any remote is contacted. The
+  error names the variable or the file.
+- `--remote` and `--selector` also choose the server of the commands that
+  work on one server: `status`, `config`, `keys`, `explain` and
+  `cluster peers`. There `--selector` must match exactly one remote. When it
+  matches several, the command refuses and lists them.
 - Plaintext writes to non-loopback `http://` remotes are refused unless the
   remote sets `allow-insecure: true` (loopback = literal `127.0.0.0/8`,
   `::1`).

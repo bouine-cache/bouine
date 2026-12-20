@@ -729,6 +729,10 @@ Global flags beyond `--server`/`--token`/`--format` (issue #953, ADR-0076):
 Invalidations (`purge`/`ban`/`refresh`) fan out over matching remotes,
 sequentially in file order, printing one `name<TAB>result` line per remote
 (bare JSON array with `--format json`) and exiting 1 if any remote failed.
+The commands that work on one server (`status`, `config`, `keys`, `explain`,
+`cluster peers`) use the remote named with `--remote`, or the single remote a
+`--selector` matches; a selector that matches several is an error that lists
+them.
 A remote's `server` may be `kube://<namespace>/<admin-svc>:<port>` (optionally
 pinned to a kubeconfig context via `context: <name>` on the entry), reached
 through the Kubernetes API-server `services/proxy` subresource (ADR-0077);

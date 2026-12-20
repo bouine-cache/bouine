@@ -14,6 +14,7 @@ import (
 
 	"github.com/bouine-cache/bouine/internal/testutil/clitest"
 	"github.com/bouine-cache/bouine/internal/testutil/fasthttptest"
+	"github.com/bouine-cache/bouine/internal/testutil/testfile"
 )
 
 // peersStub serves /v1/cluster/peers with one peer.
@@ -89,4 +90,25 @@ func TestClusterPeersOutput(t *testing.T) {
 func run(t *testing.T, args ...string) (string, string, error) {
 	t.Helper()
 	return clitest.Run(t, clitest.NewRoot(New()), args...)
+}
+
+// remoteFile returns a remotes file whose current-remote is a closed port and whose remote
+// "demo" is server, so a command reaches server only if it honors --remote.
+func remoteFile(t *testing.T, server string) string {
+	t.Helper()
+	return testfile.Write(t, "remotes.yaml", "current-remote: closed\nremotes:\n  - name: closed\n    server: 127.0.0.1:9\n  - name: demo\n    server: "+server+"\n")
+}
+
+// TestClusterPeersRemoteFlagSelectsServer pins that --remote picks the server the peers command
+// asks.
+func TestClusterPeersRemoteFlagSelectsServer(t *testing.T) {
+	t.Setenv("BOUINE_SERVER", "")
+	remotes := remoteFile(t, peersStub(t))
+
+	stdout, _, err := run(t, "cluster", "peers", "--remote", "demo", "--remotes-file", remotes)
+
+	require.NoError(t, err)
+	assert.Contains(t, stdout, "bouine-0")
+	_, _, err = run(t, "cluster", "peers", "--remotes-file", remotes)
+	require.Error(t, err, "without --remote the command reaches the current remote, which is closed")
 }

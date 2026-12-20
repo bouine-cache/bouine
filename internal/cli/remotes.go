@@ -211,26 +211,27 @@ func ResolveRemotes(cmd *cobra.Command) ([]bouineapi.Remote, error) {
 	}
 
 	if remoteFlag != "" {
-		r, err := findRemote(remoteFlag, rf)
+		remote, err := findRemote(remoteFlag, rf)
 		if err != nil {
 			return nil, err
 		}
-		return append(out, r...), nil
+		return append(out, remote), nil
 	}
 
 	if selector != "" {
-		r, err := selectByLabels(selector, rf)
+		matched, err := selectByLabels(selector, rf)
 		if err != nil {
 			return nil, err
 		}
-		return append(out, r...), nil
+		return append(out, matched...), nil
 	}
 	if len(out) > 0 {
 		// --server alone stays ad-hoc; it fans out only with an explicit --remote/--selector.
 		return out, nil
 	}
 	if rf.CurrentRemote != "" {
-		return findRemote(rf.CurrentRemote, rf)
+		remote, err := findRemote(rf.CurrentRemote, rf)
+		return []bouineapi.Remote{remote}, err
 	}
 	return []bouineapi.Remote{{Name: "default", Server: DefaultServer, Token: FlagOrEnv(cmd, FlagToken, EnvToken, "")}}, nil
 }
@@ -239,10 +240,15 @@ func selectByLabels(selector string, rf *RemotesFile) ([]bouineapi.Remote, error
 	pairs := strings.Split(selector, ",")
 	var matched []bouineapi.Remote
 	for _, e := range rf.Remotes {
-		r := bouineapi.Remote{Name: e.Name, Server: e.Server, Labels: e.Labels, Context: e.Context}
-		if r.MatchesSelector(pairs) {
-			matched = append(matched, mustRemote(e))
+		candidate := bouineapi.Remote{Labels: e.Labels}
+		if !candidate.MatchesSelector(pairs) {
+			continue
 		}
+		remote, err := e.ToRemote()
+		if err != nil {
+			return nil, err
+		}
+		matched = append(matched, remote)
 	}
 	if len(matched) == 0 {
 		return nil, fmt.Errorf("selector %q matched no remotes", selector)
@@ -250,15 +256,40 @@ func selectByLabels(selector string, rf *RemotesFile) ([]bouineapi.Remote, error
 	return matched, nil
 }
 
-func findRemote(name string, rf *RemotesFile) ([]bouineapi.Remote, error) {
-	if e := findRemoteEntry(name, rf); e != nil {
-		return []bouineapi.Remote{mustRemote(*e)}, nil
+// findRemote returns the remote named name; a remote that cannot be used, for want of a
+// credential, is an error rather than a remote to try without one.
+func findRemote(name string, rf *RemotesFile) (bouineapi.Remote, error) {
+	if entry := findRemoteEntry(name, rf); entry != nil {
+		return entry.ToRemote()
 	}
 	kind := "unknown remote"
 	if name == rf.CurrentRemote {
 		kind = "current-remote"
 	}
-	return nil, fmt.Errorf("%s %q not found in %s", kind, name, rf.path)
+	return bouineapi.Remote{}, fmt.Errorf("%s %q not found in %s", kind, name, rf.path)
+}
+
+// selectOneRemote returns the remote a command that talks to one server must use: the one named
+// with --remote, or the one a --selector matches. A selector that matches several remotes is an
+// error, because such a command would otherwise have to pick one of them silently.
+func selectOneRemote(remoteFlag, selector string, rf *RemotesFile) (bouineapi.Remote, error) {
+	if remoteFlag != "" {
+		return findRemote(remoteFlag, rf)
+	}
+	matched, err := selectByLabels(selector, rf)
+	if err != nil {
+		return bouineapi.Remote{}, err
+	}
+	if len(matched) > 1 {
+		names := make([]string, 0, len(matched))
+		for _, remote := range matched {
+			names = append(names, remote.Name)
+		}
+		return bouineapi.Remote{}, fmt.Errorf(
+			"selector %q matched %d remotes (%s): this command talks to one server, name it with --remote",
+			selector, len(matched), strings.Join(names, ", "))
+	}
+	return matched[0], nil
 }
 
 // findRemoteEntry returns the raw entry for name, or nil.
@@ -269,18 +300,6 @@ func findRemoteEntry(name string, rf *RemotesFile) *RemoteEntry {
 		}
 	}
 	return nil
-}
-
-// mustRemote converts an entry, returning a zero Remote on error; the caller surfaces it.
-func mustRemote(e RemoteEntry) bouineapi.Remote {
-	r, err := e.ToRemote()
-	if err != nil {
-		r = bouineapi.Remote{
-			Name: e.Name, Server: e.Server, Labels: e.Labels,
-			Context: e.Context, Kubeconfig: e.Kubeconfig, AllowInsecure: e.AllowInsecure,
-		}
-	}
-	return r
 }
 
 // isLoopbackHost reports whether host is a loopback literal (127.0.0.0/8 or ::1).

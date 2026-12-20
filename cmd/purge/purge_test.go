@@ -199,6 +199,24 @@ func TestRefreshOutput(t *testing.T) {
 	assert.Equal(t, "refreshed", res["status"])
 }
 
+func TestRefreshFailedRequest(t *testing.T) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /v1/refresh", func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusUnauthorized)
+	})
+	ts := httptest.NewServer(mux)
+	t.Cleanup(ts.Close)
+	server := strings.TrimPrefix(ts.URL, "http://")
+
+	for _, args := range [][]string{
+		{"refresh", "http://example.com/img.png"},
+		{"refresh", "--surrogate-key", "img"},
+	} {
+		_, _, err := run(t, append(args, "--server", server)...)
+		require.ErrorContains(t, err, "status 401")
+	}
+}
+
 func TestFanout_MiddleFailureExit1(t *testing.T) {
 	good := stubAdmin(t)
 	rf := testfile.Write(t, "remotes.yaml", "remotes:\n"+

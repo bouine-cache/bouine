@@ -4,7 +4,7 @@
 - **Date**: 2026-11-27
 - **Deciders**: @bouine-core
 - **Phase**: post-v1.0 operator surface (issue #953)
-- **References**: issue #953 (design + review addenda), ADR-0077 (transport dependency), `cmd/bouine/cmd/remotes.go`, `pkg/bouineapi/remotes.go`, `docs/plans/cli-remotes-kube-proxy.md`
+- **References**: issue #953 (design + review addenda), ADR-0077 (transport dependency), `cmd/bouine/remote/remote.go`, `pkg/bouineapi/remotes.go`, `docs/plans/cli-remotes-kube-proxy.md`
 
 ## Context and Problem Statement
 

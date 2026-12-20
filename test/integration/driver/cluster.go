@@ -23,7 +23,7 @@ import (
 
 	"github.com/valyala/fasthttp"
 
-	"github.com/bouine-cache/bouine/cmd/bouine/cmd"
+	"github.com/bouine-cache/bouine/cmd/bouine/serve"
 	"github.com/bouine-cache/bouine/internal/cluster"
 	"github.com/bouine-cache/bouine/internal/testutil/poll"
 	"github.com/bouine-cache/bouine/pkg/api"
@@ -622,10 +622,13 @@ func BootCluster(t *testing.T, opts ClusterOptions) *ClusterStack {
 		s.errChs[i] = make(chan error, 1)
 
 		releasePorts(p.http, p.https, p.admin, p.gossip)
-		root := cmd.Root()
-		root.SetArgs([]string{"serve", "--config", cfgPath, "--log-level", "warn"})
+		serveCmd := serve.New()
+		// Like the bouine root, a failed start reports to the harness only.
+		serveCmd.SilenceUsage = true
+		serveCmd.SilenceErrors = true
+		serveCmd.SetArgs([]string{"--config", cfgPath, "--log-level", "warn"})
 		go func(ch chan error) {
-			ch <- root.ExecuteContext(ctx)
+			ch <- serveCmd.ExecuteContext(ctx)
 		}(s.errChs[i])
 	}
 
@@ -834,10 +837,12 @@ func (s *ClusterStack) restartNode(t *testing.T, n int, tlsOpts *TLSOptions) {
 	s.errChs[n] = make(chan error, 1)
 
 	releasePorts(httpPort, httpsPort, adminPort, gossipPort)
-	root := cmd.Root()
-	root.SetArgs([]string{"serve", "--config", cfgPath, "--log-level", "warn"})
+	serveCmd := serve.New()
+	serveCmd.SilenceUsage = true
+	serveCmd.SilenceErrors = true
+	serveCmd.SetArgs([]string{"--config", cfgPath, "--log-level", "warn"})
 	go func(ch chan error) {
-		ch <- root.ExecuteContext(ctx)
+		ch <- serveCmd.ExecuteContext(ctx)
 	}(s.errChs[n])
 
 	poll.Eventually(t, 30*time.Second, 50*time.Millisecond, func() bool {

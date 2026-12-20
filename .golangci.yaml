@@ -298,14 +298,15 @@ linters:
             - gopkg.in/yaml.v3
             - k8s.io/apimachinery
             - k8s.io/client-go
-        # No package under internal/ imports the CLI support package, so its
-        # CLI-only dependencies never reach the daemon layers (ADR-0085).
+        # No daemon package under internal/ imports the CLI support package, so its
+        # CLI-only dependencies never reach the daemon layers (ADR-0085). Test support
+        # under internal/testutil may.
         no-cli-in-internal:
           list-mode: lax
-          files: ["**/internal/**"]
+          files: ["**/internal/**", "!**/internal/testutil/**"]
           deny:
             - pkg: "github.com/bouine-cache/bouine/internal/cli"
-              desc: "CLI support package; only cmd/bouine may import it (ADR-0085)."
+              desc: "CLI support package; only cmd/bouine and internal/testutil may import it (ADR-0085)."
 
   exclusions:
     rules:

@@ -1,6 +1,7 @@
-package cmd
+package config
 
 import (
+	"bytes"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -13,10 +14,60 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/bouine-cache/bouine/cmd/bouine/config"
 	"github.com/bouine-cache/bouine/internal/cli"
+	"github.com/bouine-cache/bouine/internal/testutil/clitest"
 	"github.com/bouine-cache/bouine/pkg/bouineapi"
-) // hotStub serves the hot-config surface: a mutable knob document and
+)
+
+func TestNewConfigCmd(t *testing.T) {
+	t.Parallel()
+	c := New()
+	require.NotNil(t, c)
+	assert.Equal(t, "config", c.Use)
+}
+
+func TestConfigValidateCmd_Valid(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "bouine.yaml")
+	err := os.WriteFile(cfgPath, []byte("listen:\n  http: \":0\"\n  admin: \":0\"\n"), 0o600)
+	require.NoError(t, err)
+
+	root := clitest.NewRoot(New())
+	root.SetArgs([]string{"config", "validate", cfgPath})
+	var stdout bytes.Buffer
+	root.SetOut(&stdout)
+	err = root.Execute()
+	require.NoError(t, err)
+	assert.Contains(t, stdout.String(), "config is valid")
+}
+
+func TestConfigValidateCmd_Invalid(t *testing.T) {
+	t.Parallel()
+	root := clitest.NewRoot(New())
+	root.SetArgs([]string{"config", "validate", "/nonexistent/config.yaml"})
+	err := root.Execute()
+	require.Error(t, err)
+}
+
+func TestConfigSchemaCmd(t *testing.T) {
+	t.Parallel()
+	root := clitest.NewRoot(New())
+	root.SetArgs([]string{"config", "schema"})
+	var stdout bytes.Buffer
+	root.SetOut(&stdout)
+	err := root.Execute()
+	require.NoError(t, err)
+	assert.NotEmpty(t, stdout.String())
+}
+
+// run executes args against a root carrying the command and the global flags.
+func run(t *testing.T, args ...string) (string, string, error) {
+	t.Helper()
+	return clitest.Run(t, clitest.NewRoot(New()), args...)
+}
+
+// hotStub serves the hot-config surface: a mutable knob document and
 // a POST endpoint that records requests and echoes a canned result.
 // The returned probe reports what the CLI sent to POST.
 func hotStub(t *testing.T, knobs *[]bouineapi.HotKnob) (string, func() []map[string]any) {
@@ -181,7 +232,7 @@ func TestConfigDiffJSON(t *testing.T) {
 	server, _ := hotStub(t, &knobs)
 	stdout, _, err := run(t, "config", "diff", "--server", server, "--format", "json")
 	require.NoError(t, err)
-	var rows []config.HotDriftRow
+	var rows []HotDriftRow
 	require.NoError(t, json.Unmarshal([]byte(stdout), &rows))
 	require.Len(t, rows, 1)
 	assert.Equal(t, "url_ring_sample_rate", rows[0].Key)

@@ -48,10 +48,13 @@ but the placement had costs:
    standard library, `internal/config`, `pkg/bouineapi`, cobra, pflag,
    lipgloss, `golang.org/x/term`, yaml.v3 and the `k8s.io` client
    libraries.
-3. No package under `internal/` imports `internal/cli`. The depguard
-   rule `no-cli-in-internal` enforces it, so cobra, lipgloss and the
-   Kubernetes client libraries cannot reach a daemon layer through
-   this package. Only `cmd/bouine` imports it.
+3. No daemon package under `internal/` imports `internal/cli`. The
+   depguard rule `no-cli-in-internal` enforces it, so cobra, lipgloss
+   and the Kubernetes client libraries cannot reach a daemon layer
+   through this package. Two kinds of code import it: the `bouine`
+   binary under `cmd/bouine`, and the test support under
+   `internal/testutil`, whose `clitest` package builds a bouine-style
+   root for the tests of the command packages.
 4. `docs/deps.md` restates the scope of the client-go dependency: it
    is never imported by any `internal/*` package other than
    `internal/cli`, and never by `pkg/*`.

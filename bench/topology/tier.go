@@ -12,7 +12,7 @@ import (
 
 	"github.com/valyala/fasthttp"
 
-	"github.com/bouine-cache/bouine/cmd/bouine/cmd"
+	"github.com/bouine-cache/bouine/cmd/bouine/serve"
 )
 
 // tier boots a 3-node strong cluster in-process: one cobra entrypoint per
@@ -115,9 +115,12 @@ routes:
 
 	ctx, cancel := context.WithCancel(context.Background())
 	errCh := make(chan error, 1)
-	root := cmd.Root()
-	root.SetArgs([]string{"serve", "--config", cfgPath, "--log-level", "error"})
-	go func() { errCh <- root.ExecuteContext(ctx) }()
+	serveCmd := serve.New()
+	// Like the bouine root, a failed start reports to the harness only.
+	serveCmd.SilenceUsage = true
+	serveCmd.SilenceErrors = true
+	serveCmd.SetArgs([]string{"--config", cfgPath, "--log-level", "error"})
+	go func() { errCh <- serveCmd.ExecuteContext(ctx) }()
 
 	return tierNode{
 		name:      name,

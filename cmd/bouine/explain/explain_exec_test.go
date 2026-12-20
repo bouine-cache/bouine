@@ -1,4 +1,4 @@
-package cmd
+package explain
 
 import (
 	"encoding/json"
@@ -10,9 +10,18 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/bouine-cache/bouine/internal/testutil/clitest"
 	"github.com/bouine-cache/bouine/internal/testutil/reportfixture"
 	"github.com/bouine-cache/bouine/pkg/bouineapi"
-) // explainStub serves the hit fixture at /v1/explain.
+)
+
+// run executes args against a root carrying the command and the global flags.
+func run(t *testing.T, args ...string) (string, string, error) {
+	t.Helper()
+	return clitest.Run(t, clitest.NewRoot(New()), args...)
+}
+
+// explainStub serves the hit fixture at /v1/explain.
 func explainStub(t *testing.T) string {
 	t.Helper()
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

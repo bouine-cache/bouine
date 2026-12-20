@@ -1,16 +1,14 @@
-// Package main is the bouine CLI entrypoint; it wires the Cobra command tree
-// defined under cmd/bouine/cmd.
+// Package main is the bouine CLI entrypoint; root.go assembles its command tree.
 package main
 
 import (
 	"os"
 
-	"github.com/bouine-cache/bouine/cmd/bouine/cmd"
 	"github.com/bouine-cache/bouine/internal/cli"
 )
 
 func main() {
-	root := cmd.Root()
+	root := Root()
 	if err := root.Execute(); err != nil {
 		os.Exit(cli.Fatal(root, os.Stderr, err))
 	}

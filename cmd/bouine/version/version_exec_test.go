@@ -1,4 +1,4 @@
-package cmd
+package version
 
 import (
 	"net/http"
@@ -8,7 +8,16 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/bouine-cache/bouine/internal/testutil/clitest"
+	"github.com/bouine-cache/bouine/internal/testutil/testfile"
 )
+
+// run executes args against a root carrying the command and the global flags.
+func run(t *testing.T, args ...string) (string, string, error) {
+	t.Helper()
+	return clitest.Run(t, clitest.NewRoot(New()), args...)
+}
 
 // versionStub serves /version and, when withPeers, /v1/cluster/peers.
 func versionStub(t *testing.T, withPeers bool) string {
@@ -29,7 +38,7 @@ func versionStub(t *testing.T, withPeers bool) string {
 
 func versionRemotes(t *testing.T, server string) string {
 	t.Helper()
-	return writeRemotes(t, "remotes:\n  - name: t\n    server: "+server+"\n    allow-insecure: true\n")
+	return testfile.Write(t, "remotes.yaml", "remotes:\n  - name: t\n    server: "+server+"\n    allow-insecure: true\n")
 }
 
 // TestVersionCmd_PeersUnavailableIsNotFatal pins the round-2 review

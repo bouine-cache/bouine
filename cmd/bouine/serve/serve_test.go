@@ -1,4 +1,4 @@
-package cmd
+package serve
 
 import (
 	"context"
@@ -12,6 +12,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/bouine-cache/bouine/internal/testutil/clitest"
 	"github.com/bouine-cache/bouine/internal/testutil/fasthttptest"
 	"github.com/bouine-cache/bouine/internal/testutil/poll"
 	"github.com/bouine-cache/bouine/internal/testutil/tlsutil"
@@ -97,7 +98,7 @@ routes:
 	err := os.WriteFile(cfgPath, []byte(cfg), 0o600)
 	require.NoError(t, err)
 
-	root := Root()
+	root := clitest.NewRoot(New())
 	root.SetArgs([]string{"serve", "--config", cfgPath, "--log-format", "text"})
 
 	ctx, cancel := context.WithCancel(context.Background())

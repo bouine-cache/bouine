@@ -4,7 +4,7 @@
 
 There are two separate Cloudflare propagation paths:
 
-1. **bouine-cache** (`cfPropagator` in `cmd/bouine/cmd/cloudflare.go`): Inline
+1. **bouine-cache** (`cfPropagator` in `internal/cloudflare/propagator.go`): Inline
    propagation from bouine admin API (purge/ban/refresh) → CF. Async by
    default, retry with jitter, rate-limit handling, metrics, and a
    `GET /v1/cloudflare/status` endpoint.
@@ -46,9 +46,9 @@ CF client.
   during the retry window is merged, not duplicated.
 
 **Files affected:**
-- `cmd/bouine/cmd/cloudflare.go` (cfPropagator)
+- `internal/cloudflare/propagator.go` (cfPropagator)
 - `internal/cloudflare/client.go` (Client)
-- New: `cmd/bouine/cmd/cloudflare_batcher.go` (batcher logic)
+- New: `internal/cloudflare/batcher.go` (batcher logic)
 - `internal/config/config.go` (batch config)
 - `deploy/helm/bouine/values.yaml` + `values.schema.json` (batch config)
 
@@ -65,7 +65,7 @@ CF client.
 - `internal/cloudflare/client.go` (Client — multi-token support)
 - `internal/config/config.go` (multi-token config)
 - New: `internal/cloudflare/token_pool.go` (token rotation logic)
-- `cmd/bouine/cmd/engine.go` (initCloudflare — pass multiple tokens)
+- `cmd/bouine/serve/subsystems.go` (initCloudflare — pass multiple tokens)
 - `deploy/helm/bouine/values.yaml` + `values.schema.json`
 
 ### C. Circuit Breaker
@@ -79,7 +79,7 @@ CF client.
 
 **Files affected:**
 - New: `internal/cloudflare/circuit_breaker.go`
-- `cmd/bouine/cmd/cloudflare.go` (integrate circuit breaker into dispatch)
+- `internal/cloudflare/propagator.go` (integrate circuit breaker into dispatch)
 - `internal/observability/dataplane.go` (circuit state metrics)
 
 ### D. Persistent Retry Queue (DLQ) — designed to not increase CF load
@@ -97,7 +97,7 @@ increasing CF API request volume.
 
 **Files affected:**
 - New: `internal/cloudflare/retry_queue.go`
-- `cmd/bouine/cmd/cloudflare.go` (enqueue on failure, background retry loop)
+- `internal/cloudflare/propagator.go` (enqueue on failure, background retry loop)
 - `internal/config/config.go` (DLQ config: max queue size, max retries)
 - `internal/admin/server.go` (queue depth in status endpoint)
 - `internal/observability/dataplane.go` (DLQ metrics)
@@ -114,7 +114,7 @@ increasing CF API request volume.
   than skipping.
 
 **Files affected:**
-- `cmd/bouine/cmd/cloudflare.go` (PropagateForBan — change compound ban
+- `internal/cloudflare/propagator.go` (PropagateForBan — change compound ban
   handling)
 - `internal/cloudflare/mapper.go` (add MapCompoundBan function)
 
@@ -145,7 +145,7 @@ Failure scenarios to instrument:
 
 **Files affected:**
 - `internal/observability/dataplane.go` (new metrics)
-- `cmd/bouine/cmd/cloudflare.go` (emit metrics for each scenario)
+- `internal/cloudflare/propagator.go` (emit metrics for each scenario)
 - `internal/admin/server.go` (expand status endpoint)
 
 ### G. Migration Path for the invalidation service

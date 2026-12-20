@@ -100,7 +100,7 @@ change and would silently alter behaviour for operators relying on
 
 - `internal/cache/handler.go` — `buildObject`, `computeTTL`, revalidation paths.
 - `internal/config/config.go` — `RouteCache.TTLOverride`.
-- `cmd/bouine/cmd/builder.go` — wiring `RouteCache → HandlerConfig`.
+- `cmd/bouine/serve/builder.go` — wiring `RouteCache → HandlerConfig`.
 - `internal/cache/override_test.go` — test coverage for all stated invariants.
 - RFC 9111 §4.2 (freshness), §5.2.2.3 (no-store), §5.2.1.4 (no-cache).
 - ADR-0009 (cache state-machine hardening).

@@ -95,8 +95,8 @@ for the full migration plan and performance analysis.
 ### 2.2 Module layout
 
 ```
-/cmd/bouine                  CLI: entrypoint and command packages
-  /cmd/bouine/cmd            command-tree assembly (Root) + CLI tree tests
+/cmd/bouine                  CLI binary (package main): entrypoint, command-tree
+                             assembly (Root) and the tests of the tree itself
   /cmd/bouine/serve          the daemon: serve command + engine + builders
   /cmd/bouine/status         per-command packages (status, explain, keys,
                              purge, cluster, config, initcmd, remote,

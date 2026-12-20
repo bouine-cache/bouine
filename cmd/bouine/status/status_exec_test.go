@@ -1,4 +1,4 @@
-package cmd
+package status
 
 import (
 	"context"
@@ -13,9 +13,16 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/bouine-cache/bouine/internal/testutil/clitest"
 	"github.com/bouine-cache/bouine/internal/testutil/reportfixture"
 	"github.com/bouine-cache/bouine/pkg/bouineapi"
 )
+
+// run executes args against a root carrying the command and the global flags.
+func run(t *testing.T, args ...string) (string, string, error) {
+	t.Helper()
+	return clitest.Run(t, clitest.NewRoot(New()), args...)
+}
 
 // statusStub serves the fixture at /v1/status. The default (no node
 // param, issue #971) is the cluster view, so the stub marks the peer
@@ -90,8 +97,7 @@ func TestStatusClusterFlagDeprecatedNoop(t *testing.T) {
 
 	// The flag is registered and marked deprecated (pflag prints the
 	// warning to the process stderr, outside the captured buffer).
-	c, _, err := Root().Find([]string{"status"})
-	require.NoError(t, err)
+	c := New()
 	f := c.Flags().Lookup("cluster")
 	require.NotNil(t, f, "--cluster must stay registered")
 	assert.NotEmpty(t, f.Deprecated, "--cluster must be marked deprecated")
@@ -115,7 +121,7 @@ func TestStatusWatchAbortsInFlightFetchOnCancel(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	root := Root()
+	root := clitest.NewRoot(New())
 	var stdout strings.Builder
 	root.SetOut(&stdout)
 	root.SetErr(&stdout)

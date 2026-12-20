@@ -1,6 +1,4 @@
-// Package cmd assembles the bouine Cobra command tree; subcommands live in
-// their own packages and register through Root.
-package cmd
+package main
 
 import (
 	"github.com/spf13/cobra"

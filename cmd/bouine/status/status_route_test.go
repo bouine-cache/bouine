@@ -1,4 +1,4 @@
-package cmd
+package status
 
 import (
 	"testing"
@@ -7,7 +7,9 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/bouine-cache/bouine/internal/cli"
-) // TestStatusRouting_TTYOneShotIsStyled pins the TTY routing: with the
+)
+
+// TestStatusRouting_TTYOneShotIsStyled pins the TTY routing: with the
 // terminal probe overridden, a one-shot prints the styled inline
 // frame (bars, sections) and not the plain line format or key footer.
 func TestStatusRouting_TTYOneShotIsStyled(t *testing.T) {

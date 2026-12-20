@@ -1,4 +1,4 @@
-package cmd
+package keys
 
 import (
 	"encoding/json"
@@ -10,7 +10,17 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-) // cannedKeyHex is the find fixture's key hex: a valid 32-char hex
+
+	"github.com/bouine-cache/bouine/internal/testutil/clitest"
+)
+
+// run executes args against a root carrying the command and the global flags.
+func run(t *testing.T, args ...string) (string, string, error) {
+	t.Helper()
+	return clitest.Run(t, clitest.NewRoot(New()), args...)
+}
+
+// cannedKeyHex is the find fixture's key hex: a valid 32-char hex
 // with deliberately low entropy (a repeating pattern) so the secret
 // scanner does not read the fixture as a credential literal.
 func cannedKeyHex() string { return strings.Repeat("01", 16) }

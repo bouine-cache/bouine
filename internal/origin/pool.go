@@ -406,7 +406,7 @@ type PoolConfig struct {
 	// ResponseHeaderTimeout bounds the wait for origin response headers; zero
 	// applies a 30s default. Also the default origin wait inherited by every
 	// pool route without its own fetch timeout (see
-	// cmd/bouine/cmd.resolveRouteFetchTimeout); the client carries no
+	// cmd/bouine/serve.resolveRouteFetchTimeout); the client carries no
 	// client-level read cap, so per-request deadlines are the only bound.
 	ResponseHeaderTimeout time.Duration
 }

@@ -4,7 +4,7 @@
 - **Date**: 2026-11-30
 - **Deciders**: @bouine-core
 - **Phase**: CLI onboarding (issue #967)
-- **References**: issue #967, ADR-0077 (CLI-only deps pattern), `docs/deps.md`, `cmd/bouine/cmd/init*.go`
+- **References**: issue #967, ADR-0077 (CLI-only deps pattern), `docs/deps.md`, `cmd/bouine/initcmd/init*.go`
 
 ## Context and Problem Statement
 

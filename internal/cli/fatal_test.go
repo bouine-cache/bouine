@@ -64,7 +64,7 @@ func TestFatalTerminalWritesStyledBlock(t *testing.T) {
 	code := Fatal(&cobra.Command{Use: "bouine"}, writer, cause)
 
 	assert.Equal(t, ExitUsage, code)
-	assert.Equal(t, FatalMark+" boom\n\ndetail line\n\nRun 'bouine --help' for usage.\n", drain())
+	assert.Equal(t, FatalMark+" boom\n\n    detail line\n\nRun 'bouine --help' for usage.\n", drain())
 }
 
 func TestIsFatalTTY(t *testing.T) {
@@ -91,7 +91,14 @@ func TestWriteFatalTTY(t *testing.T) {
 		{name: "empty error", err: errors.New(""), want: "✖ unknown error\n"},
 		{name: "whitespace-only error", err: errors.New(" \n\t"), want: "✖ unknown error\n"},
 		{name: "detail tabs become spaces", err: errors.New("boom\n\tdetail\n\tmore"),
-			want: "✖ boom\n\ndetail\n    more\n"},
+			want: "✖ boom\n\n    detail\n    more\n"},
+		{name: "first detail line keeps its indentation",
+			err:  errors.New("config is invalid:\n  - listen.http\n  - routes[0]"),
+			want: "✖ config is invalid:\n\n  - listen.http\n  - routes[0]\n"},
+		{name: "blank lines before the detail are dropped", err: errors.New("boom\n\n  detail"),
+			want: "✖ boom\n\n  detail\n"},
+		{name: "blank lines after the detail are dropped", err: rawError("boom\n  detail\n\n  "),
+			want: "✖ boom\n\n  detail\n"},
 		{name: "blank detail is dropped", err: rawError("boom\n   \n"), want: "✖ boom\n"},
 		{name: "usage error gets the hint", err: ExitWith(ExitUsage, errors.New("boom")),
 			want: "✖ boom\n\nRun 'bouine --help' for usage.\n"},

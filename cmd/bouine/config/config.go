@@ -136,7 +136,7 @@ func newConfigSetCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			client, err := cli.AdminClient(cmd.Context(), cmd)
+			client, err := cli.AdminWriteClient(cmd.Context(), cmd)
 			if err != nil {
 				return err
 			}
@@ -222,7 +222,7 @@ func newConfigReloadCmd() *cobra.Command {
 			if file != "" {
 				return fmt.Errorf("--%s is deprecated: the daemon only reloads its own boot config file; edit that file in place and run 'bouine config reload' (issue #951 decision 5)", flagFile)
 			}
-			client, err := cli.AdminClient(cmd.Context(), cmd)
+			client, err := cli.AdminWriteClient(cmd.Context(), cmd)
 			if err != nil {
 				return err
 			}

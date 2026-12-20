@@ -302,6 +302,95 @@ func TestAdminClientCurrentRemote(t *testing.T) {
 	})
 }
 
+// TestAdminWriteClient pins the transport check of the commands that change a server: they
+// select the server as AdminClient does, and a write over plain HTTP to a server outside the
+// loopback interface is refused unless the remote sets allow-insecure.
+func TestAdminWriteClient(t *testing.T) {
+	isolateClientEnv(t)
+	t.Setenv("BOUINE_TEST_REMOTE_TOKEN", "remote-token")
+	const entry = "current-remote: prod\nremotes:\n  - name: prod\n" +
+		"    server: %s\n    token-env: BOUINE_TEST_REMOTE_TOKEN\n%s"
+	const refusal = `refusing plaintext write to non-loopback remote "10.0.0.5:9000": ` +
+		`use https:// or a kube:// remote, or set allow-insecure: true on the remote`
+	plain := fmt.Sprintf(entry, "10.0.0.5:9000", "")
+	secure := fmt.Sprintf(entry, "https://10.0.0.5:9000", "")
+	allowed := fmt.Sprintf(entry, "10.0.0.5:9000", "    allow-insecure: true\n")
+
+	cases := []struct {
+		name    string
+		args    []string
+		env     string
+		file    string
+		baseURL string
+		err     string
+	}{
+		{name: "local default", baseURL: "http://" + DefaultServer},
+		{name: "--server over plain HTTP", args: []string{"--server", "10.0.0.5:9000"}, err: refusal},
+		{name: "$BOUINE_SERVER over plain HTTP", env: "10.0.0.5:9000", err: refusal},
+		{
+			name:    "--server over HTTPS",
+			args:    []string{"--server", "https://10.0.0.5:9000"},
+			baseURL: "https://10.0.0.5:9000",
+		},
+		{name: "current remote over plain HTTP", file: plain, err: refusal},
+		{
+			name:    "current remote over plain HTTP with allow-insecure",
+			file:    allowed,
+			baseURL: "http://10.0.0.5:9000",
+		},
+		{name: "current remote over HTTPS", file: secure, baseURL: "https://10.0.0.5:9000"},
+		{
+			name: "remote named with --remote",
+			args: []string{"--remote", "prod"},
+			file: plain,
+			err:  refusal,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv(EnvServer, tc.env)
+			if tc.file != "" {
+				writeClientConfig(t, tc.file)
+			}
+			cmd, _, _ := newGlobalCmd(t, tc.args...)
+
+			c, err := AdminWriteClient(t.Context(), cmd)
+
+			if tc.err != "" {
+				assert.EqualError(t, err, tc.err)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, tc.baseURL, c.BaseURL)
+		})
+	}
+
+	t.Run("a remote that cannot be used is an error", func(t *testing.T) {
+		cmd, _, _ := newGlobalCmd(t, "--remote", "prod")
+
+		_, err := AdminWriteClient(t.Context(), cmd)
+
+		assert.ErrorContains(t, err, `unknown remote "prod" not found`)
+	})
+	t.Run("an unreadable remotes file is an error", func(t *testing.T) {
+		t.Setenv(envConfigFile, t.TempDir())
+		cmd, _, _ := newGlobalCmd(t, "--remote", "prod")
+
+		_, err := AdminWriteClient(t.Context(), cmd)
+
+		assert.ErrorContains(t, err, "read remotes file: ")
+	})
+
+	t.Run("the same server serves a read", func(t *testing.T) {
+		writeClientConfig(t, fmt.Sprintf(entry, "10.0.0.5:9000", ""))
+
+		c, err := AdminClient(t.Context(), mustGlobalCmd(t))
+
+		require.NoError(t, err)
+		assert.Equal(t, "http://10.0.0.5:9000", c.BaseURL)
+	})
+}
+
 // TestAdminClientServerForms pins that --server takes the same addresses for these commands as
 // for purge, ban and refresh: a host:port, an http:// or https:// URL, or a kube:// address.
 func TestAdminClientServerForms(t *testing.T) {

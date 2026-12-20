@@ -6,8 +6,7 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/bouine-cache/bouine/cmd/bouine/internal/cli"
-	"github.com/bouine-cache/bouine/cmd/bouine/internal/configdiff"
+	"github.com/bouine-cache/bouine/internal/cli"
 	bouinecfg "github.com/bouine-cache/bouine/internal/config"
 )
 
@@ -22,11 +21,11 @@ func runConfigFileDiff(cmd *cobra.Command, pathA, pathB string) error {
 	if err != nil {
 		return fmt.Errorf("%s: %w", pathB, err)
 	}
-	rows := configdiff.Configs(a, b)
+	rows := cli.Configs(a, b)
 	return cli.PrintResult(cmd, renderConfigDiffRows(rows), rows)
 }
 
-func renderConfigDiffRows(rows []configdiff.Row) string {
+func renderConfigDiffRows(rows []cli.Row) string {
 	if len(rows) == 0 {
 		return "no differences"
 	}

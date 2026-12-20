@@ -26,6 +26,8 @@ const (
 )
 
 // RemotesFile is the parsed remotes file: the current-remote pin and the named remotes.
+//
+// Unstable.
 type RemotesFile struct {
 	path          string
 	CurrentRemote string        `yaml:"current-remote"`
@@ -34,6 +36,8 @@ type RemotesFile struct {
 
 // RemoteEntry is one named remote: a server address, a credential source (token env or
 // file), optional kubeconfig pins for kube:// servers, and selection labels.
+//
+// Unstable.
 type RemoteEntry struct {
 	Labels        map[string]string `yaml:"labels"`
 	Name          string            `yaml:"name"`

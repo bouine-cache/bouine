@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/bouine-cache/bouine/cmd/bouine/internal/view"
+	"github.com/bouine-cache/bouine/internal/cli"
 	"github.com/bouine-cache/bouine/pkg/bouineapi"
 )
 
@@ -223,7 +223,7 @@ func freshestStoredVariant(doc *bouineapi.ExplainResult) *bouineapi.ExplainStore
 func explainStoredValue(doc *bouineapi.ExplainResult) string {
 	switch {
 	case doc.Stored.Present:
-		value := doc.Stored.Tier + " tier · " + view.HumanBytes(doc.Stored.SizeBytes) +
+		value := doc.Stored.Tier + " tier · " + cli.HumanBytes(doc.Stored.SizeBytes) +
 			" · " + fmt.Sprintf("%d", len(doc.Variant.StoredVariants)) + " variants"
 		if doc.Stored.Protected {
 			return value + " · protected"

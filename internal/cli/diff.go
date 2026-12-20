@@ -1,6 +1,4 @@
-// Package configdiff compares two effective configs leaf-by-leaf and reports YAML-keyed
-// paths matching both the config file vocabulary and the hot-knob keys.
-package configdiff
+package cli
 
 import (
 	"fmt"
@@ -13,6 +11,8 @@ import (
 )
 
 // Row is one differing leaf between two effective configs.
+//
+// Unstable.
 type Row struct {
 	Path string `json:"path"`
 	A    string `json:"a"`
@@ -145,7 +145,11 @@ func formatConfigValue(v reflect.Value) string {
 // file vocabulary; "" means the field is excluded from serialization ("-").
 func configFieldName(field reflect.StructField) string {
 	for _, tag := range []string{"yaml", "json"} {
-		if name, _, _ := strings.Cut(field.Tag.Get(tag), ","); name != "" {
+		name, _, _ := strings.Cut(field.Tag.Get(tag), ",")
+		if name == "-" {
+			return ""
+		}
+		if name != "" {
 			return name
 		}
 	}

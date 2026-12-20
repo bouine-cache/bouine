@@ -9,7 +9,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/bouine-cache/bouine/cmd/bouine/internal/view"
+	"github.com/bouine-cache/bouine/internal/cli"
 	"github.com/bouine-cache/bouine/internal/testutil/reportfixture"
 ) // TestExplainRender_FreshHitGolden pins the full plain block byte for
 // byte for one representative case: the piped output contract scripts
@@ -126,7 +126,7 @@ func TestExplainRender_NoANSIPlain(t *testing.T) {
 func TestExplainRender_StyledMatchesPlainUnderNoColor(t *testing.T) {
 	t.Setenv("NO_COLOR", "1")
 	for name, doc := range reportfixture.Docs() {
-		styled := renderExplain(doc, tuiExplainStylist(lipgloss.NewRenderer(io.Discard), view.NewPalette(lipgloss.NewRenderer(io.Discard))))
+		styled := renderExplain(doc, tuiExplainStylist(lipgloss.NewRenderer(io.Discard), cli.NewPalette(lipgloss.NewRenderer(io.Discard))))
 		assert.Equal(t, renderExplainPlain(doc), styled, "case %q", name)
 	}
 }

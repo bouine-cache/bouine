@@ -11,7 +11,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/bouine-cache/bouine/cmd/bouine/internal/cli"
+	"github.com/bouine-cache/bouine/internal/cli"
 )
 
 // stubAdmin serves canned admin API responses so command tests can run

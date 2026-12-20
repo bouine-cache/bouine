@@ -11,7 +11,7 @@ import (
 	"github.com/charmbracelet/lipgloss"
 	"golang.org/x/term"
 
-	"github.com/bouine-cache/bouine/cmd/bouine/internal/view"
+	"github.com/bouine-cache/bouine/internal/cli"
 	"github.com/bouine-cache/bouine/pkg/bouineapi"
 )
 
@@ -29,7 +29,7 @@ type statusMsg struct {
 type statusTUI struct { //nolint:govet // fieldalignment: TUI state grouped by role; cold-path UI struct
 	client  *bouineapi.Client
 	ctx     context.Context
-	palette view.Palette
+	palette cli.Palette
 	report  *bouineapi.StatusReport
 	prev    *bouineapi.StatusReport
 	fetchEr error
@@ -45,7 +45,7 @@ func newStatusTUI(client *bouineapi.Client, ctx context.Context, r *lipgloss.Ren
 	return &statusTUI{
 		client:  client,
 		ctx:     ctx,
-		palette: view.NewPalette(r),
+		palette: cli.NewPalette(r),
 		node:    node,
 		width:   80,
 		height:  24,
@@ -143,7 +143,7 @@ func runStatusTUI(ctx context.Context, client *bouineapi.Client, node bool, inte
 // renderInlineFrame prints the styled frame in the normal buffer (no fullscreen,
 // no raw mode) for a one-shot TTY status; the writer is a parameter so tests can capture it.
 func renderInlineFrame(w io.Writer, report *bouineapi.StatusReport, width int) error {
-	palette := view.NewPalette(lipgloss.NewRenderer(w))
+	palette := cli.NewPalette(lipgloss.NewRenderer(w))
 	_, err := fmt.Fprintln(w, renderStatusFrame(palette, report, nil, frameMeta{width: width}))
 	return err
 }

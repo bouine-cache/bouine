@@ -80,6 +80,8 @@ func versionAtLeast(v string) bool {
 
 // ClosureResult pairs the human line with the JSON payload, so single-remote runs stay
 // byte-identical to the pre-fan-out CLI.
+//
+// Unstable.
 type ClosureResult struct {
 	Payload any
 	Text    string

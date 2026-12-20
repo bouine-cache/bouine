@@ -6,7 +6,7 @@ import (
 	"os"
 
 	"github.com/bouine-cache/bouine/cmd/bouine/cmd"
-	"github.com/bouine-cache/bouine/cmd/bouine/internal/cli"
+	"github.com/bouine-cache/bouine/internal/cli"
 )
 
 func main() {

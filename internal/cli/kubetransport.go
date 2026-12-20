@@ -146,10 +146,11 @@ func (t *kubeTransport) Do(ctx context.Context, method, path string, body []byte
 	if err != nil {
 		// res.Error() decodes the API server's JSON Status body (the RBAC sentence, the Service
 		// name); Raw()'s error alone is the generic per-code message. Wrap with the base path.
+		cause := err
 		if result := res.Error(); result != nil {
-			return 0, nil, fmt.Errorf("kube proxy %s %s: %w", method, base, result)
+			cause = result
 		}
-		return 0, nil, fmt.Errorf("kube proxy %s %s: %w", method, base, err)
+		return 0, nil, fmt.Errorf("kube proxy %s %s: %w", method, base, cause)
 	}
 	var status int
 	res.StatusCode(&status)

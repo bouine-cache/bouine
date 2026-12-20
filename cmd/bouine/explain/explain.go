@@ -12,8 +12,7 @@ import (
 	"github.com/charmbracelet/lipgloss"
 	"github.com/spf13/cobra"
 
-	"github.com/bouine-cache/bouine/cmd/bouine/internal/cli"
-	"github.com/bouine-cache/bouine/cmd/bouine/internal/view"
+	"github.com/bouine-cache/bouine/internal/cli"
 	"github.com/bouine-cache/bouine/pkg/bouineapi"
 )
 
@@ -107,7 +106,7 @@ func runExplainText(w interface{ Write([]byte) (int, error) }, doc *bouineapi.Ex
 		header = explainNodeLine(doc)
 	}
 	out, isTTY := w.(*os.File)
-	if !isTTY || !view.IsTTY(fd) {
+	if !isTTY || !cli.IsTTY(fd) {
 		return printExplain(w, header+renderExplainPlain(doc))
 	}
 	renderer := lipgloss.NewRenderer(out)
@@ -115,7 +114,7 @@ func runExplainText(w interface{ Write([]byte) (int, error) }, doc *bouineapi.Ex
 		// The animation is decoration; a failing program run must never lose the document.
 		_ = animateExplainBar(renderer, meta)
 	}
-	st := tuiExplainStylist(renderer, view.NewPalette(renderer))
+	st := tuiExplainStylist(renderer, cli.NewPalette(renderer))
 	return printExplain(w, header+renderExplain(doc, st))
 }
 
@@ -135,7 +134,7 @@ func printExplain(w interface{ Write([]byte) (int, error) }, s string) error {
 // animateExplainBar runs the inline ~300 ms ease-out fill animation (no alt screen),
 // leaving the final frame in scrollback; it byte-equals the static render — pinned by test.
 func animateExplainBar(renderer *lipgloss.Renderer, meta explainBarMeta) error {
-	palette := view.NewPalette(renderer)
+	palette := cli.NewPalette(renderer)
 	prog := tea.NewProgram(&explainBarModel{
 		stylist: tuiExplainStylist(renderer, palette),
 		meta:    meta,

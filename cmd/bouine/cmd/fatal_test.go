@@ -15,7 +15,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/bouine-cache/bouine/cmd/bouine/initcmd"
-	"github.com/bouine-cache/bouine/cmd/bouine/internal/cli"
+	"github.com/bouine-cache/bouine/internal/cli"
 ) // unknownCommandErr reproduces the exact error Cobra returns for a
 // mistyped subcommand, suggestions included.
 func unknownCommandErr(t *testing.T, name string) error {

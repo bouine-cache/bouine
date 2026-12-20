@@ -7,7 +7,7 @@ import (
 	"github.com/charmbracelet/lipgloss"
 	"github.com/spf13/cobra"
 
-	"github.com/bouine-cache/bouine/cmd/bouine/internal/cli"
+	"github.com/bouine-cache/bouine/internal/cli"
 	bouinecfg "github.com/bouine-cache/bouine/internal/config"
 	"github.com/bouine-cache/bouine/pkg/bouineapi"
 )

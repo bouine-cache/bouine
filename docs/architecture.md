@@ -101,10 +101,6 @@ for the full migration plan and performance analysis.
   /cmd/bouine/status         per-command packages (status, explain, keys,
                              purge, cluster, config, initcmd, remote,
                              version), each exporting New()
-  /cmd/bouine/internal/cli   shared client machinery: flags, admin client,
-                             remotes file model, fan-out, exit codes, fatal
-  /cmd/bouine/internal/view  rendering primitives shared by status/explain
-  /cmd/bouine/internal/configdiff  config diff engine (client + daemon)
 /internal/server             L1 — HTTP/1, /2, TLS, route matching
 /internal/cache              L3 — RFC 9111 state machine, Vary, conditionals
 /internal/storage            L2 — RAM tier, mmap tier, eviction, WAL
@@ -120,6 +116,8 @@ for the full migration plan and performance analysis.
 /internal/cloudflare         Cloudflare Cache API invalidation propagation
 /internal/config             config loader, schema, validation
 /internal/runtime            supervised goroutines, graceful shutdown
+/internal/cli                CLI support, not a daemon layer (ADR-0085): flags, admin
+                             client, remotes, fan-out, exit codes, rendering, config diff
 /web/dashboard               embedded dashboard assets (embed.FS)
 /pkg/bouineapi               public Go SDK (purge/ban/refresh/stats client)
 /pkg/api                     shared types between SDK, admin server, dashboard

@@ -1,6 +1,4 @@
-// Package view holds the rendering primitives shared by the status and explain commands:
-// the TUI palette, the terminal probe, and human-readable byte formatting.
-package view
+package cli
 
 import (
 	"fmt"
@@ -15,6 +13,8 @@ var IsTTY = func(fd uintptr) bool {
 }
 
 // Palette holds the semantic styles; colors degrade with the profile (NO_COLOR, TERM=dumb).
+//
+// Unstable.
 type Palette struct {
 	Title    lipgloss.Style
 	Dim      lipgloss.Style

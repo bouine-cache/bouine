@@ -7,7 +7,7 @@ import (
 
 	"github.com/charmbracelet/lipgloss"
 
-	"github.com/bouine-cache/bouine/cmd/bouine/internal/view"
+	"github.com/bouine-cache/bouine/internal/cli"
 	"github.com/bouine-cache/bouine/pkg/bouineapi"
 )
 
@@ -22,7 +22,7 @@ type frameMeta struct {
 
 // renderStatusFrame renders the whole status document as a styled plain-text frame.
 // Pure — same inputs give the same bytes — so TUI and inline share one layout.
-func renderStatusFrame(p view.Palette, r *bouineapi.StatusReport, prev *bouineapi.StatusReport, meta frameMeta) string {
+func renderStatusFrame(p cli.Palette, r *bouineapi.StatusReport, prev *bouineapi.StatusReport, meta frameMeta) string {
 	width := meta.width
 	if width < 40 {
 		width = 40
@@ -45,7 +45,7 @@ func renderStatusFrame(p view.Palette, r *bouineapi.StatusReport, prev *bouineap
 	return b.String()
 }
 
-func statusHeader(p view.Palette, r *bouineapi.StatusReport, meta frameMeta, width int) string {
+func statusHeader(p cli.Palette, r *bouineapi.StatusReport, meta frameMeta, width int) string {
 	var b strings.Builder
 	ready := p.Healthy.Render("READY")
 	if !r.Node.Ready {
@@ -65,7 +65,7 @@ func statusHeader(p view.Palette, r *bouineapi.StatusReport, meta frameMeta, wid
 	return b.String()
 }
 
-func statusCacheSection(p view.Palette, r *bouineapi.StatusReport, prev *bouineapi.StatusReport, meta frameMeta) string {
+func statusCacheSection(p cli.Palette, r *bouineapi.StatusReport, prev *bouineapi.StatusReport, meta frameMeta) string {
 	var b strings.Builder
 	b.WriteString(" CACHE\n")
 	drift := ""
@@ -85,27 +85,27 @@ func statusCacheSection(p view.Palette, r *bouineapi.StatusReport, prev *bouinea
 
 // renderTierBar renders one tier's fill bar, names padded so hot/warm bars align; an
 // unbudgeted tier (MaxBytes 0) renders an empty "unlimited" bar — a full bar would misread.
-func renderTierBar(p view.Palette, name string, t bouineapi.StatusTier) string {
+func renderTierBar(p cli.Palette, name string, t bouineapi.StatusTier) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "    %-4s ", name)
 	frac := 0.0
-	detail := fmt.Sprintf(" %s", view.HumanBytes(t.Bytes))
+	detail := fmt.Sprintf(" %s", cli.HumanBytes(t.Bytes))
 	if t.MaxBytes > 0 {
 		frac = float64(t.Bytes) / float64(t.MaxBytes)
-		detail += fmt.Sprintf(" / %s (%s)", view.HumanBytes(t.MaxBytes), humanPct(frac))
+		detail += fmt.Sprintf(" / %s (%s)", cli.HumanBytes(t.MaxBytes), humanPct(frac))
 	} else {
 		detail += " / unlimited"
 	}
 	b.WriteString(renderBar(p, frac, 20))
 	if t.DiskBytes > 0 {
-		detail += fmt.Sprintf("  disk %s", view.HumanBytes(t.DiskBytes))
+		detail += fmt.Sprintf("  disk %s", cli.HumanBytes(t.DiskBytes))
 	}
 	b.WriteString(p.Dim.Render(detail))
 	b.WriteString("\n")
 	return b.String()
 }
 
-func renderBar(p view.Palette, frac float64, width int) string {
+func renderBar(p cli.Palette, frac float64, width int) string {
 	if frac < 0 {
 		frac = 0
 	}
@@ -116,7 +116,7 @@ func renderBar(p view.Palette, frac float64, width int) string {
 	return p.BarFill.Render(strings.Repeat("█", fill)) + p.BarEmpty.Render(strings.Repeat("░", width-fill))
 }
 
-func statusOriginsSection(p view.Palette, r *bouineapi.StatusReport, width int) string {
+func statusOriginsSection(p cli.Palette, r *bouineapi.StatusReport, width int) string {
 	if len(r.Origins) == 0 {
 		return ""
 	}
@@ -193,7 +193,7 @@ func statusRelTime(r *bouineapi.StatusReport, ts string) string {
 	}
 }
 
-func statusClusterSection(p view.Palette, r *bouineapi.StatusReport, width int) string {
+func statusClusterSection(p cli.Palette, r *bouineapi.StatusReport, width int) string {
 	var b strings.Builder
 	b.WriteString(" CLUSTER\n")
 	fmt.Fprintf(&b, "    peer-fetch %s hits / %s misses  avg %.1fms\n",
@@ -224,7 +224,7 @@ func statusClusterSection(p view.Palette, r *bouineapi.StatusReport, width int) 
 }
 
 // statusInsightsSection renders insights, padding heads to the widest so actions align.
-func statusInsightsSection(p view.Palette, r *bouineapi.StatusReport, width int) string {
+func statusInsightsSection(p cli.Palette, r *bouineapi.StatusReport, width int) string {
 	if len(r.Insights) == 0 {
 		return " INSIGHTS  none\n"
 	}
@@ -252,7 +252,7 @@ func statusInsightsSection(p view.Palette, r *bouineapi.StatusReport, width int)
 	return b.String()
 }
 
-func severityStyle(p view.Palette, severity string) lipgloss.Style {
+func severityStyle(p cli.Palette, severity string) lipgloss.Style {
 	switch strings.ToLower(severity) {
 	case "high":
 		return p.High
@@ -270,7 +270,7 @@ func hitPeerRatio(p bouineapi.StatusPeer) float64 {
 	return float64(p.Hits) / float64(p.Requests)
 }
 
-func truncateLine(p view.Palette, line string, width int) string {
+func truncateLine(p cli.Palette, line string, width int) string {
 	if lipgloss.Width(line) <= width {
 		return line
 	}

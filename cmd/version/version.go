@@ -10,7 +10,7 @@ import (
 	"github.com/bouine-cache/bouine/internal/buildinfo"
 	"github.com/bouine-cache/bouine/internal/cli"
 	"github.com/bouine-cache/bouine/pkg/api"
-	"github.com/bouine-cache/bouine/pkg/bouineapi"
+	"github.com/bouine-cache/bouine/pkg/client"
 )
 
 // versionReport is the document of `bouine version --format json`: the CLI's own build and, when a
@@ -108,7 +108,7 @@ func encodeReport(out io.Writer, report versionReport) error {
 
 // fetchDaemonVersion asks one remote for its daemon's version and for its peers' (issue #971); a
 // peers failure is reported in the entry instead of failing the command.
-func fetchDaemonVersion(cmd *cobra.Command, r bouineapi.Remote) (daemonVersion, error) {
+func fetchDaemonVersion(cmd *cobra.Command, r client.Remote) (daemonVersion, error) {
 	client, err := cli.ClientForRemote(cmd.Context(), r)
 	if err != nil {
 		return daemonVersion{}, err

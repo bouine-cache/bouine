@@ -13,7 +13,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/bouine-cache/bouine/internal/cli"
-	"github.com/bouine-cache/bouine/pkg/bouineapi"
+	"github.com/bouine-cache/bouine/pkg/client"
 )
 
 // explainEaseSteps is the fill animation's frame budget: ~300 ms ease-out at ~30 fps (issue #814).
@@ -79,7 +79,7 @@ func New() *cobra.Command {
 
 // explainNodeLine is the attribution header above the document (issue #971): the
 // producing node, the ring owner, and the partial mark for a fallback document.
-func explainNodeLine(doc *bouineapi.ExplainResult) string {
+func explainNodeLine(doc *client.ExplainResult) string {
 	node := doc.Cluster.Node
 	if node == "" {
 		node = "unknown"
@@ -99,7 +99,7 @@ func explainNodeLine(doc *bouineapi.ExplainResult) string {
 
 // runExplainText renders the styled TTY frame (with the bar's ease-in animation) on a
 // terminal, plain line-based output everywhere else (issue #814; pipes never see escapes).
-func runExplainText(w interface{ Write([]byte) (int, error) }, doc *bouineapi.ExplainResult, fd uintptr) error {
+func runExplainText(w interface{ Write([]byte) (int, error) }, doc *client.ExplainResult, fd uintptr) error {
 	// The producer may be the ring owner, not this pod; always print the header (issue #971).
 	header := ""
 	if doc.Cluster.Node != "" {
@@ -120,7 +120,7 @@ func runExplainText(w interface{ Write([]byte) (int, error) }, doc *bouineapi.Ex
 
 // renderExplainPlain renders the byte-stable version: zero escape codes, identical
 // modulo ANSI to the styled frame.
-func renderExplainPlain(doc *bouineapi.ExplainResult) string {
+func renderExplainPlain(doc *client.ExplainResult) string {
 	var b strings.Builder
 	renderExplainText(&b, doc)
 	return b.String()

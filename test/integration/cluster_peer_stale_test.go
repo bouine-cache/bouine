@@ -12,7 +12,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/bouine-cache/bouine/pkg/bouineapi"
+	"github.com/bouine-cache/bouine/pkg/client"
 	"github.com/bouine-cache/bouine/test/integration/driver"
 )
 
@@ -90,7 +90,7 @@ func ownerNode(t *testing.T, s *driver.ClusterStack, host, path string) int {
 	t.Helper()
 	code, body := s.AdminGet(t, 0, "/v1/explain?url="+url.QueryEscape("http://"+host+path))
 	require.Equal(t, 200, code, "explain body: %s", body)
-	var doc bouineapi.ExplainResult
+	var doc client.ExplainResult
 	require.NoError(t, json.Unmarshal(body, &doc))
 	for i, node := range s.Nodes {
 		if strings.HasPrefix(doc.Cluster.OwnerPeer, node.Name+" ") {

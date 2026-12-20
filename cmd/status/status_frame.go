@@ -8,7 +8,7 @@ import (
 	"github.com/charmbracelet/lipgloss"
 
 	"github.com/bouine-cache/bouine/internal/cli"
-	"github.com/bouine-cache/bouine/pkg/bouineapi"
+	"github.com/bouine-cache/bouine/pkg/client"
 )
 
 // frameMeta carries the options that differ between the fullscreen TUI and the inline frame.
@@ -22,7 +22,7 @@ type frameMeta struct {
 
 // renderStatusFrame renders the whole status document as a styled plain-text frame.
 // Pure — same inputs give the same bytes — so TUI and inline share one layout.
-func renderStatusFrame(p cli.Palette, r *bouineapi.StatusReport, prev *bouineapi.StatusReport, meta frameMeta) string {
+func renderStatusFrame(p cli.Palette, r *client.StatusReport, prev *client.StatusReport, meta frameMeta) string {
 	width := meta.width
 	if width < 40 {
 		width = 40
@@ -45,7 +45,7 @@ func renderStatusFrame(p cli.Palette, r *bouineapi.StatusReport, prev *bouineapi
 	return b.String()
 }
 
-func statusHeader(p cli.Palette, r *bouineapi.StatusReport, meta frameMeta, width int) string {
+func statusHeader(p cli.Palette, r *client.StatusReport, meta frameMeta, width int) string {
 	var b strings.Builder
 	ready := p.Healthy.Render("READY")
 	if !r.Node.Ready {
@@ -65,7 +65,7 @@ func statusHeader(p cli.Palette, r *bouineapi.StatusReport, meta frameMeta, widt
 	return b.String()
 }
 
-func statusCacheSection(p cli.Palette, r *bouineapi.StatusReport, prev *bouineapi.StatusReport, meta frameMeta) string {
+func statusCacheSection(p cli.Palette, r *client.StatusReport, prev *client.StatusReport, meta frameMeta) string {
 	var b strings.Builder
 	b.WriteString(" CACHE\n")
 	drift := ""
@@ -85,7 +85,7 @@ func statusCacheSection(p cli.Palette, r *bouineapi.StatusReport, prev *bouineap
 
 // renderTierBar renders one tier's fill bar, names padded so hot/warm bars align; an
 // unbudgeted tier (MaxBytes 0) renders an empty "unlimited" bar — a full bar would misread.
-func renderTierBar(p cli.Palette, name string, t bouineapi.StatusTier) string {
+func renderTierBar(p cli.Palette, name string, t client.StatusTier) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "    %-4s ", name)
 	frac := 0.0
@@ -116,7 +116,7 @@ func renderBar(p cli.Palette, frac float64, width int) string {
 	return p.BarFill.Render(strings.Repeat("█", fill)) + p.BarEmpty.Render(strings.Repeat("░", width-fill))
 }
 
-func statusOriginsSection(p cli.Palette, r *bouineapi.StatusReport, width int) string {
+func statusOriginsSection(p cli.Palette, r *client.StatusReport, width int) string {
 	if len(r.Origins) == 0 {
 		return ""
 	}
@@ -152,7 +152,7 @@ func statusOriginsSection(p cli.Palette, r *bouineapi.StatusReport, width int) s
 
 // targetCounterSignals renders a target's non-zero health counters (streaks since
 // the last health transition, not totals); zero counters stay hidden.
-func targetCounterSignals(t bouineapi.StatusTarget) string {
+func targetCounterSignals(t client.StatusTarget) string {
 	var parts []string
 	if t.PassiveErrors > 0 {
 		parts = append(parts, fmt.Sprintf("passive errors %d", t.PassiveErrors))
@@ -168,7 +168,7 @@ func targetCounterSignals(t bouineapi.StatusTarget) string {
 
 // statusRelTime renders a report timestamp as a short relative string ("42m ago",
 // "never" when empty), anchored to the server clock so client skew cannot distort ages.
-func statusRelTime(r *bouineapi.StatusReport, ts string) string {
+func statusRelTime(r *client.StatusReport, ts string) string {
 	if ts == "" {
 		return "never"
 	}
@@ -193,7 +193,7 @@ func statusRelTime(r *bouineapi.StatusReport, ts string) string {
 	}
 }
 
-func statusClusterSection(p cli.Palette, r *bouineapi.StatusReport, width int) string {
+func statusClusterSection(p cli.Palette, r *client.StatusReport, width int) string {
 	var b strings.Builder
 	b.WriteString(" CLUSTER\n")
 	fmt.Fprintf(&b, "    peer-fetch %s hits / %s misses  avg %.1fms\n",
@@ -224,7 +224,7 @@ func statusClusterSection(p cli.Palette, r *bouineapi.StatusReport, width int) s
 }
 
 // statusInsightsSection renders insights, padding heads to the widest so actions align.
-func statusInsightsSection(p cli.Palette, r *bouineapi.StatusReport, width int) string {
+func statusInsightsSection(p cli.Palette, r *client.StatusReport, width int) string {
 	if len(r.Insights) == 0 {
 		return " INSIGHTS  none\n"
 	}
@@ -263,7 +263,7 @@ func severityStyle(p cli.Palette, severity string) lipgloss.Style {
 	}
 }
 
-func hitPeerRatio(p bouineapi.StatusPeer) float64 {
+func hitPeerRatio(p client.StatusPeer) float64 {
 	if p.Requests == 0 {
 		return 0
 	}

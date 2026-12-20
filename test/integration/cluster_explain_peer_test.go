@@ -11,7 +11,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/bouine-cache/bouine/pkg/bouineapi"
+	"github.com/bouine-cache/bouine/pkg/client"
 	"github.com/bouine-cache/bouine/test/integration/driver"
 )
 
@@ -34,11 +34,11 @@ func TestStrong_ExplainDefaultIsOwnerTargeted(t *testing.T) {
 	require.Equal(t, "HIT", resp.Header.Get("X-Cache"))
 
 	q := url.QueryEscape(rawURL)
-	var ownerDocs []bouineapi.ExplainResult
+	var ownerDocs []client.ExplainResult
 	for _, i := range s.AliveNodes() {
 		code, body := s.AdminGet(t, i, "/v1/explain?url="+q)
 		require.Equal(t, 200, code, "node %d body: %s", i, body)
-		var doc bouineapi.ExplainResult
+		var doc client.ExplainResult
 		require.NoError(t, json.Unmarshal(body, &doc))
 		assert.False(t, doc.Partial, "node %d: owner answer must be complete", i)
 		assert.Equal(t, "hit", doc.Verdict, "node %d: the owner reports the stored object", i)
@@ -59,7 +59,7 @@ func TestStrong_ExplainDefaultIsOwnerTargeted(t *testing.T) {
 	for _, i := range s.AliveNodes() {
 		code, body := s.AdminGet(t, i, "/v1/explain?url="+q+"&node=1")
 		require.Equal(t, 200, code, "node %d body: %s", i, body)
-		var doc bouineapi.ExplainResult
+		var doc client.ExplainResult
 		require.NoError(t, json.Unmarshal(body, &doc))
 		assert.False(t, doc.Partial, "node %d: node-local is never partial", i)
 		assert.NotEmpty(t, doc.Cluster.Node, "node %d: the document names the answering node", i)
@@ -88,7 +88,7 @@ func TestStrong_ExplainDefaultPostBan(t *testing.T) {
 	for _, i := range s.AliveNodes() {
 		code, body := s.AdminGet(t, i, "/v1/explain?url="+q)
 		require.Equal(t, 200, code, "node %d body: %s", i, body)
-		var doc bouineapi.ExplainResult
+		var doc client.ExplainResult
 		require.NoError(t, json.Unmarshal(body, &doc))
 		assert.Equal(t, "miss", doc.Verdict, "node %d: default answer after ban", i)
 		assert.Equal(t, "banned", doc.Reason, "node %d", i)

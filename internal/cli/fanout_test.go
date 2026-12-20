@@ -15,7 +15,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/bouine-cache/bouine/pkg/bouineapi"
+	"github.com/bouine-cache/bouine/pkg/client"
 )
 
 // loopbackRemotes names two plaintext loopback remotes sharing a label.
@@ -30,17 +30,17 @@ remotes:
 `
 
 // doneFn is an invalidation closure that succeeds with a fixed line and payload.
-func doneFn(*bouineapi.Client) (ClosureResult, error) {
+func doneFn(*client.Client) (ClosureResult, error) {
 	return ClosureResult{Text: "done", Payload: map[string]string{"status": "done"}}, nil
 }
 
 // kubeTestRemote returns a kube:// remote whose pinned kubeconfig points at an admin
 // server answering with handler.
-func kubeTestRemote(t *testing.T, name string, handler http.HandlerFunc) bouineapi.Remote {
+func kubeTestRemote(t *testing.T, name string, handler http.HandlerFunc) client.Remote {
 	t.Helper()
 	srv := httptest.NewServer(handler)
 	t.Cleanup(srv.Close)
-	return bouineapi.Remote{
+	return client.Remote{
 		Name:       name,
 		Server:     "kube://prod/" + name + ":9000",
 		Token:      "remote-token",
@@ -57,7 +57,7 @@ func serveVersion(version string) http.HandlerFunc {
 
 func TestClientForRemote(t *testing.T) {
 	t.Run("direct server", func(t *testing.T) {
-		remote := bouineapi.Remote{Name: "edge", Server: "edge.example.net:9000", Token: "edge-token"}
+		remote := client.Remote{Name: "edge", Server: "edge.example.net:9000", Token: "edge-token"}
 
 		client, err := ClientForRemote(context.Background(), remote)
 
@@ -77,14 +77,14 @@ func TestClientForRemote(t *testing.T) {
 		assert.NotNil(t, client.Transport)
 	})
 	t.Run("malformed kube server", func(t *testing.T) {
-		remote := bouineapi.Remote{Name: "prod", Server: "kube://prod/bouine-admin"}
+		remote := client.Remote{Name: "prod", Server: "kube://prod/bouine-admin"}
 
 		_, err := ClientForRemote(context.Background(), remote)
 
 		require.ErrorContains(t, err, "kube service must include a port")
 	})
 	t.Run("missing kubeconfig", func(t *testing.T) {
-		remote := bouineapi.Remote{
+		remote := client.Remote{
 			Name:       "prod",
 			Server:     "kube://prod/bouine-admin:9000",
 			Kubeconfig: "/no/such/kubeconfig.yaml",
@@ -108,7 +108,7 @@ func TestClientForRemote(t *testing.T) {
 	t.Run("version probe cannot reach the daemon", func(t *testing.T) {
 		srv := httptest.NewServer(http.NotFoundHandler())
 		srv.Close()
-		remote := bouineapi.Remote{
+		remote := client.Remote{
 			Name:       "prod",
 			Server:     "kube://prod/bouine-admin:9000",
 			Kubeconfig: writeKubeconfigForServer(t, srv.URL),
@@ -134,7 +134,7 @@ func TestRunInvalidationDryRun(t *testing.T) {
 	cmd, stdout, _ := newGlobalCmd(t, "--selector", "tier=edge", "--dry-run")
 	var calls atomic.Int32
 
-	err := RunInvalidation(cmd, "purge /a", func(*bouineapi.Client) (ClosureResult, error) {
+	err := RunInvalidation(cmd, "purge /a", func(*client.Client) (ClosureResult, error) {
 		calls.Add(1)
 		return ClosureResult{}, nil
 	})
@@ -149,9 +149,9 @@ func TestRunInvalidationSingleRemote(t *testing.T) {
 	t.Run("prints the legacy line", func(t *testing.T) {
 		writeClientConfig(t, loopbackRemotes)
 		cmd, stdout, _ := newGlobalCmd(t, "--remote", "a")
-		var seen *bouineapi.Client
+		var seen *client.Client
 
-		err := RunInvalidation(cmd, "purge /a", func(client *bouineapi.Client) (ClosureResult, error) {
+		err := RunInvalidation(cmd, "purge /a", func(client *client.Client) (ClosureResult, error) {
 			seen = client
 			return doneFn(client)
 		})
@@ -165,7 +165,7 @@ func TestRunInvalidationSingleRemote(t *testing.T) {
 		writeClientConfig(t, loopbackRemotes)
 		cmd, stdout, _ := newGlobalCmd(t, "--remote", "a")
 
-		err := RunInvalidation(cmd, "purge /a", func(*bouineapi.Client) (ClosureResult, error) {
+		err := RunInvalidation(cmd, "purge /a", func(*client.Client) (ClosureResult, error) {
 			return ClosureResult{}, errors.New("boom")
 		})
 
@@ -205,7 +205,7 @@ remotes:
 	cmd, stdout, stderr := newGlobalCmd(t, "--selector", "tier=edge")
 	var calls atomic.Int32
 
-	err := RunInvalidation(cmd, "purge /a", func(client *bouineapi.Client) (ClosureResult, error) {
+	err := RunInvalidation(cmd, "purge /a", func(client *client.Client) (ClosureResult, error) {
 		calls.Add(1)
 		return doneFn(client)
 	})
@@ -252,7 +252,7 @@ remotes:
 	cmd, stdout, _ := newGlobalCmd(t, "--remote", "edge")
 	var calls atomic.Int32
 
-	err := RunInvalidation(cmd, "purge /a", func(*bouineapi.Client) (ClosureResult, error) {
+	err := RunInvalidation(cmd, "purge /a", func(*client.Client) (ClosureResult, error) {
 		calls.Add(1)
 		return doneFn(nil)
 	})
@@ -277,7 +277,7 @@ func TestRunInvalidationFanoutText(t *testing.T) {
 			writeClientConfig(t, loopbackRemotes)
 			cmd, stdout, stderr := newGlobalCmd(t, "--selector", "tier=edge")
 
-			err := RunInvalidation(cmd, "purge /a", func(client *bouineapi.Client) (ClosureResult, error) {
+			err := RunInvalidation(cmd, "purge /a", func(client *client.Client) (ClosureResult, error) {
 				if tc.fail && strings.HasSuffix(client.BaseURL, ":9001") {
 					return ClosureResult{}, errors.New("boom")
 				}
@@ -317,7 +317,7 @@ func TestRunInvalidationFanoutJSON(t *testing.T) {
 		writeClientConfig(t, loopbackRemotes)
 		cmd, stdout, stderr := newGlobalCmd(t, "--selector", "tier=edge", "--format", FormatJSON)
 
-		err := RunInvalidation(cmd, "purge /a", func(client *bouineapi.Client) (ClosureResult, error) {
+		err := RunInvalidation(cmd, "purge /a", func(client *client.Client) (ClosureResult, error) {
 			if strings.HasSuffix(client.BaseURL, ":9001") {
 				return ClosureResult{}, errors.New("boom")
 			}
@@ -372,7 +372,7 @@ remotes:
 		writeClientConfig(t, loopbackRemotes)
 		cmd, stdout, _ := newGlobalCmd(t, "--selector", "tier=edge", "--format", FormatJSON)
 
-		err := RunInvalidation(cmd, "purge /a", func(*bouineapi.Client) (ClosureResult, error) {
+		err := RunInvalidation(cmd, "purge /a", func(*client.Client) (ClosureResult, error) {
 			return ClosureResult{Payload: math.NaN()}, nil
 		})
 

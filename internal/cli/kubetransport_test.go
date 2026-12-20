@@ -14,7 +14,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/bouine-cache/bouine/internal/testutil/testfile"
-	"github.com/bouine-cache/bouine/pkg/bouineapi"
+	"github.com/bouine-cache/bouine/pkg/client"
 )
 
 func writeNamedKubeconfig(t *testing.T, dir, ctxName string) string {
@@ -181,7 +181,7 @@ func TestClientForRemoteVersionGate(t *testing.T) {
 		kc := writeKubeconfigForServer(t, srv.URL)
 		t.Cleanup(srv.Close)
 
-		_, err := ClientForRemote(context.Background(), bouineapi.Remote{Name: "prod", Server: "kube://prod/bouine-admin:9000", Kubeconfig: kc})
+		_, err := ClientForRemote(context.Background(), client.Remote{Name: "prod", Server: "kube://prod/bouine-admin:9000", Kubeconfig: kc})
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), tc.want)
 	}

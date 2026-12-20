@@ -7,12 +7,12 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/bouine-cache/bouine/internal/admin"
-	"github.com/bouine-cache/bouine/pkg/bouineapi"
+	"github.com/bouine-cache/bouine/pkg/client"
 )
 
 func TestRenderHotKnobs(t *testing.T) {
 	t.Parallel()
-	out := renderHotKnobs([]bouineapi.HotKnob{
+	out := renderHotKnobs([]client.HotKnob{
 		{Key: "cluster.ban_ttl", Value: "24h0m0s", Source: "default"},
 		{Key: "url_ring_sample_rate", Value: "100", Source: "runtime"},
 	})
@@ -25,14 +25,14 @@ func TestRenderHotKnobs(t *testing.T) {
 
 func TestRenderHotSet(t *testing.T) {
 	t.Parallel()
-	applied := renderHotSet(&bouineapi.HotSetResult{
+	applied := renderHotSet(&client.HotSetResult{
 		Key: "cluster.ban_ttl", OldValue: "24h0m0s", NewValue: "1h30m0s",
 		Applied: true, Warning: admin.HotSetWarning,
 	})
 	assert.Contains(t, applied, "cluster.ban_ttl: 24h0m0s -> 1h30m0s")
 	assert.Contains(t, applied, "warning: not persisted")
 
-	dry := renderHotSet(&bouineapi.HotSetResult{
+	dry := renderHotSet(&client.HotSetResult{
 		Key: "cluster.ban_ttl", OldValue: "24h0m0s", NewValue: "1h30m0s", Applied: false,
 	})
 	assert.Contains(t, dry, "dry-run: would set cluster.ban_ttl: 24h0m0s -> 1h30m0s (not applied)")

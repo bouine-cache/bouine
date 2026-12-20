@@ -15,13 +15,13 @@ import (
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/clientcmd"
 
-	"github.com/bouine-cache/bouine/pkg/bouineapi"
+	"github.com/bouine-cache/bouine/pkg/client"
 )
 
 // kubeProxyMinVersion is the first daemon version stripping the /proxy prefix (kube:// gate).
 const kubeProxyMinVersion = "0.7.0"
 
-// kubeTransport implements bouineapi.RoundTripper over the Kubernetes API-server
+// kubeTransport implements client.RoundTripper over the Kubernetes API-server
 // services/proxy subresource: /api/v1/namespaces/<ns>/services/<svc>:<port>/proxy/<path>.
 type kubeTransport struct {
 	client   *rest.RESTClient
@@ -105,7 +105,7 @@ func kubeconfigSearchPath(kubeconfigPath string) string {
 	return "~/.kube/config"
 }
 
-// Do implements bouineapi.RoundTripper.
+// Do implements client.RoundTripper.
 func (t *kubeTransport) Do(ctx context.Context, method, path string, body []byte, bearerToken string) (int, []byte, error) {
 	var req *rest.Request
 	switch method {
@@ -157,4 +157,4 @@ func (t *kubeTransport) Do(ctx context.Context, method, path string, body []byte
 	return status, raw, nil
 }
 
-var _ bouineapi.RoundTripper = (*kubeTransport)(nil)
+var _ client.RoundTripper = (*kubeTransport)(nil)

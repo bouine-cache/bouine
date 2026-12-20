@@ -11,7 +11,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/bouine-cache/bouine/pkg/bouineapi"
+	"github.com/bouine-cache/bouine/pkg/client"
 )
 
 // Strong mode: bare `GET /v1/status` (no param) is the cluster view on
@@ -34,7 +34,7 @@ func TestStrong_StatusDefaultIsClusterView(t *testing.T) {
 	for _, i := range alive {
 		code, body := s.AdminGet(t, i, "/v1/status")
 		require.Equal(t, 200, code, "node %d body: %s", i, body)
-		var doc bouineapi.StatusReport
+		var doc client.StatusReport
 		require.NoError(t, json.Unmarshal(body, &doc))
 		require.NotNil(t, doc.CacheCluster, "node %d: the default status carries the cluster cache aggregate", i)
 		assert.False(t, doc.CacheCluster.Partial, "node %d", i)
@@ -46,7 +46,7 @@ func TestStrong_StatusDefaultIsClusterView(t *testing.T) {
 
 		code, body = s.AdminGet(t, i, "/v1/status?node=1")
 		require.Equal(t, 200, code, "node %d body: %s", i, body)
-		var local bouineapi.StatusReport
+		var local client.StatusReport
 		require.NoError(t, json.Unmarshal(body, &local))
 		assert.Nil(t, local.CacheCluster, "node %d: node=1 has no cluster aggregate", i)
 	}
@@ -68,7 +68,7 @@ func TestStrong_KeysTopDefaultMergesCluster(t *testing.T) {
 	for _, i := range s.AliveNodes() {
 		code, body := s.AdminGet(t, i, "/v1/keys/top?limit=10")
 		require.Equal(t, 200, code, "node %d body: %s", i, body)
-		var doc bouineapi.KeysTopResult
+		var doc client.KeysTopResult
 		require.NoError(t, json.Unmarshal(body, &doc))
 		assert.True(t, doc.Cluster, "node %d: the default listing is the cluster merge", i)
 		assert.NotEmpty(t, doc.Peers, "node %d: peer coverage reported", i)
@@ -85,7 +85,7 @@ func TestStrong_KeysTopDefaultMergesCluster(t *testing.T) {
 
 		code, body = s.AdminGet(t, i, "/v1/keys/top?limit=10&node=1")
 		require.Equal(t, 200, code, "node %d body: %s", i, body)
-		var local bouineapi.KeysTopResult
+		var local client.KeysTopResult
 		require.NoError(t, json.Unmarshal(body, &local))
 		assert.False(t, local.Cluster, "node %d: node=1 is not a cluster merge", i)
 		assert.Empty(t, local.Peers, "node %d: node=1 carries no coverage", i)

@@ -8,7 +8,7 @@ import (
 
 	"github.com/bouine-cache/bouine/internal/cli"
 	"github.com/bouine-cache/bouine/pkg/api"
-	"github.com/bouine-cache/bouine/pkg/bouineapi"
+	"github.com/bouine-cache/bouine/pkg/client"
 )
 
 // New returns the purge command: exact-key invalidation fanned out over the selected remotes.
@@ -18,7 +18,7 @@ func New() *cobra.Command {
 		Short: "Purge a URL from the cache",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return cli.RunInvalidation(cmd, "purge "+args[0], func(c *bouineapi.Client) (cli.ClosureResult, error) {
+			return cli.RunInvalidation(cmd, "purge "+args[0], func(c *client.Client) (cli.ClosureResult, error) {
 				res, err := c.Purge(cmd.Context(), args[0])
 				if err != nil {
 					return cli.ClosureResult{}, err
@@ -56,7 +56,7 @@ func NewBan() *cobra.Command {
 					return fmt.Errorf("unknown predicate key %q", k)
 				}
 			}
-			return cli.RunInvalidation(cmd, "ban "+strings.Join(args, " "), func(c *bouineapi.Client) (cli.ClosureResult, error) {
+			return cli.RunInvalidation(cmd, "ban "+strings.Join(args, " "), func(c *client.Client) (cli.ClosureResult, error) {
 				res, err := c.Ban(cmd.Context(), expr)
 				if err != nil {
 					return cli.ClosureResult{}, err
@@ -89,7 +89,7 @@ func NewRefresh() *cobra.Command {
 			if surrogateKey == "" {
 				plan = "refresh " + args[0]
 			}
-			return cli.RunInvalidation(cmd, plan, func(c *bouineapi.Client) (cli.ClosureResult, error) {
+			return cli.RunInvalidation(cmd, plan, func(c *client.Client) (cli.ClosureResult, error) {
 				if surrogateKey != "" {
 					res, err := c.RefreshSurrogate(cmd.Context(), surrogateKey)
 					if err != nil {

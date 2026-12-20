@@ -9,7 +9,7 @@ import (
 
 	"github.com/bouine-cache/bouine/internal/cli"
 	bouinecfg "github.com/bouine-cache/bouine/internal/config"
-	"github.com/bouine-cache/bouine/pkg/bouineapi"
+	"github.com/bouine-cache/bouine/pkg/client"
 )
 
 // flagFile points a subcommand at a specific config file (bouine config reload --file).
@@ -97,7 +97,7 @@ func newConfigGetCmd() *cobra.Command {
 	}
 }
 
-func showHotKnob(cmd *cobra.Command, knobs []bouineapi.HotKnob, key string) error {
+func showHotKnob(cmd *cobra.Command, knobs []client.HotKnob, key string) error {
 	for _, k := range knobs {
 		if k.Key == key {
 			return cli.PrintResult(cmd, k.Value, k)
@@ -108,7 +108,7 @@ func showHotKnob(cmd *cobra.Command, knobs []bouineapi.HotKnob, key string) erro
 
 // renderHotKnobs writes the aligned key/value/source table. Alignment uses
 // lipgloss.Width rather than len so multi-byte values line up.
-func renderHotKnobs(knobs []bouineapi.HotKnob) string {
+func renderHotKnobs(knobs []client.HotKnob) string {
 	kw, vw := lipgloss.Width("key"), lipgloss.Width("value")
 	for _, k := range knobs {
 		kw = max(kw, lipgloss.Width(k.Key))
@@ -153,7 +153,7 @@ func newConfigSetCmd() *cobra.Command {
 
 // renderHotSet renders from the wire result, not the request flag, so the output cannot
 // claim an application the server did not make. Applied sets report their fan-out coverage.
-func renderHotSet(res *bouineapi.HotSetResult) string {
+func renderHotSet(res *client.HotSetResult) string {
 	if !res.Applied {
 		return fmt.Sprintf("dry-run: would set %s: %s -> %s (not applied)",
 			res.Key, res.OldValue, res.NewValue)
@@ -239,7 +239,7 @@ func newConfigReloadCmd() *cobra.Command {
 
 // renderConfigReload prints the three-section report; needs_restart is the section the
 // operator must never miss, so it gets its own shouting header.
-func renderConfigReload(res *bouineapi.ConfigReloadResult) string {
+func renderConfigReload(res *client.ConfigReloadResult) string {
 	if len(res.Applied) == 0 && len(res.Unchanged) == 0 && len(res.NeedsRestart) == 0 {
 		return fmt.Sprintf("reloaded %s: no differences", res.Path)
 	}

@@ -1,4 +1,4 @@
-package bouineapi
+package client
 
 import (
 	"context"
@@ -327,7 +327,7 @@ func (c *Client) setAuth(req *fasthttp.Request) {
 // never typed, and they made 401s read like URL trouble.
 func statusError(method, path string, status int, body []byte) error {
 	base, _, _ := strings.Cut(path, "?")
-	return fmt.Errorf("bouineapi: %s %s: status %d: %s",
+	return fmt.Errorf("client: %s %s: status %d: %s",
 		method, base, status, sanitizeErrorBody(body))
 }
 

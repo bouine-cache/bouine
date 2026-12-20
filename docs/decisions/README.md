@@ -114,3 +114,4 @@ field to `Superseded by ADR-NNNN`.
 | 0083   | Per-route stale-while-revalidate override | Accepted |
 | 0084   | Hot reload phase 2 — route table + pool target swap with cluster fan-out | Accepted |
 | 0085   | CLI support code lives in internal/cli           | Accepted |
+| 0086   | The Go SDK lives in pkg/client | Accepted |

@@ -14,7 +14,7 @@ func TestVerificationHint(t *testing.T) {
 		want   string
 	}{
 		{"127.0.0.1:9000",
-			"status probe: bouineapi: GET /v1/status: status 401: unauthorized",
+			"status probe: client: GET /v1/status: status 401: unauthorized",
 			"the token was rejected, check it for this remote"},
 		{"kube://prod/bouine-admin:9000",
 			"status probe: kube proxy GET /v1/status: the server has asked for the client to provide credentials",

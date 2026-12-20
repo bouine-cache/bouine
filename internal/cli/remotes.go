@@ -11,7 +11,7 @@ import (
 	"github.com/spf13/cobra"
 	"gopkg.in/yaml.v3"
 
-	"github.com/bouine-cache/bouine/pkg/bouineapi"
+	"github.com/bouine-cache/bouine/pkg/client"
 )
 
 // Flag and environment names for the remotes file and remote selection (issue #953, ADR-0076).
@@ -166,13 +166,13 @@ func (r RemoteEntry) resolveToken() (string, error) {
 	return "", nil
 }
 
-// ToRemote converts an entry to a bouineapi.Remote.
-func (r RemoteEntry) ToRemote() (bouineapi.Remote, error) {
+// ToRemote converts an entry to a client.Remote.
+func (r RemoteEntry) ToRemote() (client.Remote, error) {
 	token, err := r.resolveToken()
 	if err != nil {
-		return bouineapi.Remote{}, err
+		return client.Remote{}, err
 	}
-	return bouineapi.Remote{
+	return client.Remote{
 		Name: r.Name, Server: r.Server, Token: token, Labels: r.Labels,
 		Context: r.Context, Kubeconfig: r.Kubeconfig, AllowInsecure: r.AllowInsecure,
 	}, nil
@@ -180,7 +180,7 @@ func (r RemoteEntry) ToRemote() (bouineapi.Remote, error) {
 
 // remotesFileFallback decides what a failed remotes-file load means: never silently
 // ignored when a named remote or selector was asked for; --server alone stays ad-hoc (issue #953).
-func remotesFileFallback(out []bouineapi.Remote, err error, serverSet bool, remoteFlag, selector string) ([]bouineapi.Remote, error) {
+func remotesFileFallback(out []client.Remote, err error, serverSet bool, remoteFlag, selector string) ([]client.Remote, error) {
 	if serverSet && remoteFlag == "" && selector == "" {
 		return out, nil
 	}
@@ -189,7 +189,7 @@ func remotesFileFallback(out []bouineapi.Remote, err error, serverSet bool, remo
 
 // ResolveRemotes resolves the targeted remotes: --remote/--selector selection, the ad-hoc
 // --server remote, the file's current-remote, or the built-in default (issue #953).
-func ResolveRemotes(cmd *cobra.Command) ([]bouineapi.Remote, error) {
+func ResolveRemotes(cmd *cobra.Command) ([]client.Remote, error) {
 	serverSet := LookupFlag(cmd, FlagServer) != nil && LookupFlag(cmd, FlagServer).Changed || os.Getenv(EnvServer) != ""
 	remoteFlag := FlagOrEnv(cmd, FlagRemote, "", "")
 	selector := FlagOrEnv(cmd, FlagSelector, "", "")
@@ -198,11 +198,11 @@ func ResolveRemotes(cmd *cobra.Command) ([]bouineapi.Remote, error) {
 		return nil, errors.New("--remote and --selector are mutually exclusive")
 	}
 
-	var out []bouineapi.Remote
+	var out []client.Remote
 	if serverSet {
 		server := FlagOrEnv(cmd, FlagServer, EnvServer, DefaultServer)
 		token := FlagOrEnv(cmd, FlagToken, EnvToken, "")
-		out = append(out, bouineapi.Remote{Name: "adhoc", Server: server, Token: token})
+		out = append(out, client.Remote{Name: "adhoc", Server: server, Token: token})
 	}
 
 	rf, err := LoadRemotesFile(RemotesFilePath(cmd))
@@ -231,16 +231,16 @@ func ResolveRemotes(cmd *cobra.Command) ([]bouineapi.Remote, error) {
 	}
 	if rf.CurrentRemote != "" {
 		remote, err := findRemote(rf.CurrentRemote, rf)
-		return []bouineapi.Remote{remote}, err
+		return []client.Remote{remote}, err
 	}
-	return []bouineapi.Remote{{Name: "default", Server: DefaultServer, Token: FlagOrEnv(cmd, FlagToken, EnvToken, "")}}, nil
+	return []client.Remote{{Name: "default", Server: DefaultServer, Token: FlagOrEnv(cmd, FlagToken, EnvToken, "")}}, nil
 }
 
-func selectByLabels(selector string, rf *RemotesFile) ([]bouineapi.Remote, error) {
+func selectByLabels(selector string, rf *RemotesFile) ([]client.Remote, error) {
 	pairs := strings.Split(selector, ",")
-	var matched []bouineapi.Remote
+	var matched []client.Remote
 	for _, e := range rf.Remotes {
-		candidate := bouineapi.Remote{Labels: e.Labels}
+		candidate := client.Remote{Labels: e.Labels}
 		if !candidate.MatchesSelector(pairs) {
 			continue
 		}
@@ -258,7 +258,7 @@ func selectByLabels(selector string, rf *RemotesFile) ([]bouineapi.Remote, error
 
 // findRemote returns the remote named name; a remote that cannot be used, for want of a
 // credential, is an error rather than a remote to try without one.
-func findRemote(name string, rf *RemotesFile) (bouineapi.Remote, error) {
+func findRemote(name string, rf *RemotesFile) (client.Remote, error) {
 	if entry := findRemoteEntry(name, rf); entry != nil {
 		return entry.ToRemote()
 	}
@@ -266,26 +266,26 @@ func findRemote(name string, rf *RemotesFile) (bouineapi.Remote, error) {
 	if name == rf.CurrentRemote {
 		kind = "current-remote"
 	}
-	return bouineapi.Remote{}, fmt.Errorf("%s %q not found in %s", kind, name, rf.path)
+	return client.Remote{}, fmt.Errorf("%s %q not found in %s", kind, name, rf.path)
 }
 
 // selectOneRemote returns the remote a command that talks to one server must use: the one named
 // with --remote, or the one a --selector matches. A selector that matches several remotes is an
 // error, because such a command would otherwise have to pick one of them silently.
-func selectOneRemote(remoteFlag, selector string, rf *RemotesFile) (bouineapi.Remote, error) {
+func selectOneRemote(remoteFlag, selector string, rf *RemotesFile) (client.Remote, error) {
 	if remoteFlag != "" {
 		return findRemote(remoteFlag, rf)
 	}
 	matched, err := selectByLabels(selector, rf)
 	if err != nil {
-		return bouineapi.Remote{}, err
+		return client.Remote{}, err
 	}
 	if len(matched) > 1 {
 		names := make([]string, 0, len(matched))
 		for _, remote := range matched {
 			names = append(names, remote.Name)
 		}
-		return bouineapi.Remote{}, fmt.Errorf(
+		return client.Remote{}, fmt.Errorf(
 			"selector %q matched %d remotes (%s): this command talks to one server, name it with --remote",
 			selector, len(matched), strings.Join(names, ", "))
 	}
@@ -331,7 +331,7 @@ func checkWriteTransport(server string, allowInsecure bool) error {
 }
 
 // warnDuplicateTokens warns when several remotes share a token: one leak would fan out fleet-wide.
-func warnDuplicateTokens(cmd *cobra.Command, remotes []bouineapi.Remote) {
+func warnDuplicateTokens(cmd *cobra.Command, remotes []client.Remote) {
 	byToken := map[string][]string{}
 	for _, r := range remotes {
 		if r.Token != "" {

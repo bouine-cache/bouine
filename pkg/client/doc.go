@@ -1,4 +1,4 @@
-// Package bouineapi is the official Go SDK for the bouine admin API.
+// Package client is the official Go SDK for the bouine admin API.
 // It provides typed methods for every admin endpoint so callers don't
 // need to construct HTTP requests manually.
 //
@@ -10,4 +10,4 @@
 // v2.0 removes the Client.Reload method and ReloadResult type. Config
 // changes are applied by rolling the pod (standard Kubernetes rolling
 // update); there is no live config-reload endpoint.
-package bouineapi
+package client

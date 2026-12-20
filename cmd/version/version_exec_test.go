@@ -1,16 +1,20 @@
 package version
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/bouine-cache/bouine/internal/buildinfo"
 	"github.com/bouine-cache/bouine/internal/testutil/clitest"
 	"github.com/bouine-cache/bouine/internal/testutil/testfile"
+	"github.com/bouine-cache/bouine/pkg/api"
 )
 
 // run executes args against a root carrying the command and the global flags.
@@ -65,4 +69,78 @@ func TestVersionCmd_PeerVersionsAndMismatchWarning(t *testing.T) {
 	assert.Contains(t, stdout, "peer bouine-0: 0.9.0-test")
 	assert.Contains(t, stdout, "peer bouine-1: 0.9.0-rc2  MISMATCH")
 	assert.Contains(t, stdout, "warning: peer daemon versions differ")
+}
+
+// versionJSON is the shape of `bouine version --format json`, written out here so the test
+// checks the keys the command promises and not the ones its own types happen to carry.
+type versionJSON struct {
+	CLI     api.VersionInfo `json:"cli"`
+	Daemons []struct {
+		Remote  string `json:"remote"`
+		Version string `json:"version"`
+		Commit  string `json:"commit"`
+		Date    string `json:"date"`
+		Node    string `json:"node"`
+		Peers   []struct {
+			Name     string `json:"name"`
+			Version  string `json:"version"`
+			Mismatch bool   `json:"mismatch"`
+		} `json:"peers"`
+		PeersError string `json:"peers_error"`
+	} `json:"daemons"`
+}
+
+func TestVersionCmd_JSONWithoutRemote(t *testing.T) {
+	t.Setenv("BOUINE_REMOTES_FILE", filepath.Join(t.TempDir(), "none.yaml"))
+
+	stdout, _, err := run(t, "version", "--format", "json")
+
+	require.NoError(t, err)
+	var report versionJSON
+	require.NoError(t, json.Unmarshal([]byte(stdout), &report), "stdout is one JSON document: %s", stdout)
+	assert.Equal(t, api.VersionInfo{
+		Version: buildinfo.Version, Commit: buildinfo.Commit, Date: buildinfo.Date,
+	}, report.CLI)
+	assert.Empty(t, report.Daemons)
+	assert.Contains(t, stdout, `"daemons": []`, "an empty list, not null")
+}
+
+func TestVersionCmd_JSONListsDaemonAndPeers(t *testing.T) {
+	server := versionStub(t, true)
+
+	stdout, _, err := run(t, "version", "--remotes-file", versionRemotes(t, server), "--remote", "t", "--format", "json")
+
+	require.NoError(t, err)
+	var report versionJSON
+	require.NoError(t, json.Unmarshal([]byte(stdout), &report), "stdout is one JSON document: %s", stdout)
+	require.Len(t, report.Daemons, 1)
+	daemon := report.Daemons[0]
+	assert.Equal(t, "t", daemon.Remote)
+	assert.Equal(t, "0.9.0-test", daemon.Version)
+	assert.Equal(t, "abc123", daemon.Commit)
+	assert.Equal(t, "2026-12-01", daemon.Date)
+	assert.Equal(t, "bouine-0", daemon.Node)
+	assert.Empty(t, daemon.PeersError)
+	assert.Equal(t, []struct {
+		Name     string `json:"name"`
+		Version  string `json:"version"`
+		Mismatch bool   `json:"mismatch"`
+	}{
+		{Name: "bouine-0", Version: "0.9.0-test"},
+		{Name: "bouine-1", Version: "0.9.0-rc2", Mismatch: true},
+	}, daemon.Peers)
+}
+
+func TestVersionCmd_JSONReportsMissingPeers(t *testing.T) {
+	server := versionStub(t, false)
+
+	stdout, _, err := run(t, "version", "--remotes-file", versionRemotes(t, server), "--remote", "t", "--format", "json")
+
+	require.NoError(t, err)
+	var report versionJSON
+	require.NoError(t, json.Unmarshal([]byte(stdout), &report))
+	require.Len(t, report.Daemons, 1)
+	assert.Equal(t, "0.9.0-test", report.Daemons[0].Version, "the daemon line is kept")
+	assert.NotEmpty(t, report.Daemons[0].PeersError)
+	assert.Empty(t, report.Daemons[0].Peers)
 }

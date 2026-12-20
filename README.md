@@ -183,7 +183,8 @@ See [`CONTRIBUTING.md`](CONTRIBUTING.md) for the full development setup.
 ### Administering a cache with the CLI
 
 Every admin-plane subcommand (`status`, `purge`, `ban`, `refresh`,
-`cluster peers`, `config get/set/diff`, `keys find/top/recent`)
+`cluster peers`, `config get/set/diff`, `keys find/top/recent`,
+`version`)
 accepts the global flags
 `--server`, `--token`, and
 `--format text|json`. Values resolve **flag > environment > default**, so

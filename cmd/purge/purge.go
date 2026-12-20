@@ -79,15 +79,15 @@ func NewRefresh() *cobra.Command {
 			"Exactly one of the positional URL or --surrogate-key must be given.",
 		Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			switch {
+			case surrogateKey != "" && len(args) > 0:
+				return fmt.Errorf("url and --surrogate-key are mutually exclusive")
+			case surrogateKey == "" && len(args) != 1:
+				return fmt.Errorf("provide a URL or --surrogate-key")
+			}
 			plan := "refresh " + surrogateKey
 			if surrogateKey == "" {
-				if len(args) != 1 {
-					return fmt.Errorf("provide a URL or --surrogate-key")
-				}
 				plan = "refresh " + args[0]
-				if len(args) > 0 && surrogateKey != "" {
-					return fmt.Errorf("url and --surrogate-key are mutually exclusive")
-				}
 			}
 			return cli.RunInvalidation(cmd, plan, func(c *bouineapi.Client) (cli.ClosureResult, error) {
 				if surrogateKey != "" {

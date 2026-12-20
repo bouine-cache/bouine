@@ -217,6 +217,21 @@ func TestRefreshFailedRequest(t *testing.T) {
 	}
 }
 
+func TestRefreshRejectsURLTogetherWithSurrogateKey(t *testing.T) {
+	_, stdout, err := run(t, "refresh", "http://example.com/img.png", "--surrogate-key", "img",
+		"--server", stubAdmin(t))
+
+	assert.EqualError(t, err, "url and --surrogate-key are mutually exclusive")
+	assert.Empty(t, stdout, "nothing is refreshed")
+}
+
+func TestRefreshNeedsURLOrSurrogateKey(t *testing.T) {
+	_, stdout, err := run(t, "refresh", "--server", stubAdmin(t))
+
+	assert.EqualError(t, err, "provide a URL or --surrogate-key")
+	assert.Empty(t, stdout)
+}
+
 func TestFanout_MiddleFailureExit1(t *testing.T) {
 	good := stubAdmin(t)
 	rf := testfile.Write(t, "remotes.yaml", "remotes:\n"+

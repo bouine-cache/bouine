@@ -9,15 +9,18 @@ marketing pages.
 ```bash
 docker compose up -d
 
-# HTML (5m TTL + SWR)
-curl -sI http://localhost:8080/ | grep -E "x-cache|age"
+# HTML (5m TTL + SWR): MISS, then HIT
+curl -s -D - -o /dev/null http://localhost:8080/ | grep -i x-cache
+curl -s -D - -o /dev/null http://localhost:8080/ | grep -i x-cache
 
-# CSS asset (24h TTL)
-curl -sI http://localhost:8080/assets/style.css | grep -E "x-cache|age"
-
-# Second request: HIT
-curl -sI http://localhost:8080/ | grep x-cache
+# CSS asset (24h TTL): MISS, then HIT
+curl -s -D - -o /dev/null http://localhost:8080/assets/style.css | grep -i x-cache
+curl -s -D - -o /dev/null http://localhost:8080/assets/style.css | grep -i x-cache
 ```
+
+The commands fetch the page and print only its headers: a `HEAD` request
+does not put the response in the cache, so two `HEAD` requests in a row
+both answer `MISS`.
 
 ## Cleanup
 
@@ -31,9 +34,11 @@ docker compose down -v
 - **`/` (fallback)**: 5m TTL + 60s SWR (HTML changes occasionally)
 - **Storage**: 1 GiB hot tier (RAM only)
 - **Health checks**: active `/healthz` every 10s
+- **Origin**: the `origin` container of this stack, an nginx that serves
+  the page and the stylesheet defined in `docker-compose.yaml`
 
 ## Trade-offs
 
-- No warm tier — all cache lives in RAM
-- No cluster — single node only
+- No warm tier: all cache lives in RAM
+- No cluster: single node only
 - Origin `Cache-Control` headers are respected and override `ttl_default`

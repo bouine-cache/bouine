@@ -12,18 +12,17 @@ listen:
   cluster: ":8443"
 
 storage:
-  hot_max_bytes: 2Go
-  warm_dir: /var/lib/bouine
-  warm_max_bytes: 20Go
+  hot_max_bytes: 2GiB
 
 cluster:
+  join: ["bouine-1:8443"]
   hop_limit: 2
   # handoff_queue_depth: 4096  # default; uncomment and tune if bouine_cluster_gossip_drops_total > 0
 
 upstream_pools:
   - name: storefront
     targets:
-      - storefront.default.svc:8080
+      - origin:80
     health:
       active:
         path: /healthz
@@ -35,7 +34,7 @@ upstream_pools:
 
   - name: cart-api
     targets:
-      - cart.default.svc:8080
+      - origin:80
     health:
       active:
         path: /healthz

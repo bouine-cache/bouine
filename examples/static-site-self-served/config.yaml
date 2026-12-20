@@ -16,10 +16,8 @@ routes:
   - name: assets
     match: { path_prefix: /assets/ }
     static:
-      root: /var/www/assets
+      root: /var/www
       max_file_size: 50MiB
-    request:
-      strip_prefix: /assets/
     response:
       header_set:
         X-Content-Type-Options: nosniff

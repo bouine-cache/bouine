@@ -12,7 +12,7 @@ storage:
 
 upstream_pools:
   - name: origin
-    targets: [origin.default.svc:8080]
+    targets: [origin:80]
     health:
       active:
         path: /healthz

@@ -12,7 +12,7 @@
   <a href="https://github.com/bouine-cache/bouine/actions/workflows/release.yml"><img src="https://github.com/bouine-cache/bouine/actions/workflows/release.yml/badge.svg" alt="Release"></a>
   <a href="https://github.com/bouine-cache/bouine/releases/latest"><img src="https://img.shields.io/github/v/release/bouine-cache/bouine" alt="Latest Release"></a>
   <a href="https://hub.docker.com/r/bouinecache/bouine"><img src="https://img.shields.io/docker/pulls/bouinecache/bouine" alt="Docker Pulls"></a>
-  <a href="https://hub.docker.com/r/bouinecache/bouine/tags"><img src="https://img.shields.io/badge/docker%20image-0.4.1-blue?logo=docker&logoColor=blue" alt="Docker"></a>
+  <a href="https://hub.docker.com/r/bouinecache/bouine/tags"><img src="https://img.shields.io/badge/docker%20image-0.7.6-blue?logo=docker&logoColor=blue" alt="Docker"></a>
   <a href="https://hub.docker.com/r/bouinecache/bouine/tags"><img src="https://img.shields.io/docker/image-size/bouinecache/bouine/latest?logo=docker&logoColor=blue&color=blue" alt="Docker Image Size"></a>
   <a href="https://artifacthub.io/packages/helm/bouine/bouine"><img src="https://img.shields.io/endpoint?url=https://artifacthub.io/badge/repository/bouine" alt="Artifact Hub"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache%202.0-blue" alt="License"></a>
@@ -46,7 +46,8 @@ It targets the same problem space as a classic HTTP cache but is designed from d
   heuristic caching, Vary, conditional requests, and `must-understand`.
 - **Performance**: zero-alloc hit path, benchmark-gated CI.
 - **Observability**: Prometheus, OpenTelemetry, slog, pprof.
-- **Migration**: NGINX and Varnish migration guides included.
+- **Migration**: NGINX and Varnish migration guides, on the
+  [documentation site](https://bouine.org/docs/guides/).
 
 ### Why bouine?
 
@@ -87,13 +88,17 @@ It targets the same problem space as a classic HTTP cache but is designed from d
 
 Run bouine with Docker and cache a request in under a minute.
 
-Create a minimal config:
+Create a minimal config. It needs a storage size: without one, bouine
+keeps nothing and every request goes to the origin.
 
 ```bash
 cat > bouine.yaml <<EOF
 listen:
   http: ":8080"
   admin: ":9000"
+
+storage:
+  hot_max_bytes: 256MiB
 
 upstream_pools:
   - name: origin
@@ -115,13 +120,13 @@ docker run -d --name bouine -p 8080:8080 -p 9000:9000 \
   bouinecache/bouine:latest serve --config /etc/bouine/config.yaml
 ```
 
-Test it — first request is a MISS, second is a HIT:
+Test it: the first request is a MISS, the second is a HIT.
 
 ```bash
-curl -s -I http://localhost:8080/get | grep x-cache
+curl -s -D - -o /dev/null http://localhost:8080/get | grep -i x-cache
 # X-Cache: MISS
 
-curl -s -I http://localhost:8080/get | grep x-cache
+curl -s -D - -o /dev/null http://localhost:8080/get | grep -i x-cache
 # X-Cache: HIT
 ```
 
@@ -129,24 +134,27 @@ Check the admin endpoint:
 
 ```bash
 curl -s http://localhost:9000/healthz
-# ok
+# {"status":"ok"}
 ```
 
 <details>
 <summary>Demo: first request is a MISS, second is a HIT</summary>
 
+The commands fetch the page and print only its headers. A `HEAD`
+request does not put the response in the cache.
+
 ```
-$ curl -sI http://localhost:8080/get
+$ curl -s -D - -o /dev/null http://localhost:8080/get
 HTTP/1.1 200 OK
 Content-Type: application/json
 X-Cache: MISS
 Age: 0
 
-$ curl -sI http://localhost:8080/get
+$ curl -s -D - -o /dev/null http://localhost:8080/get
 HTTP/1.1 200 OK
 Content-Type: application/json
 X-Cache: HIT
-Age: 1
+Age: 0
 ```
 
 </details>
@@ -157,8 +165,9 @@ Age: 1
 # Homebrew (macOS)
 brew install bouine-cache/bouine/bouine
 
-# Prebuilt binary (from releases)
-curl -L https://github.com/bouine-cache/bouine/releases/latest/download/bouine-v0.4.1-linux-amd64 -o bouine
+# Prebuilt binary (from releases). Pick the file for your platform on
+# https://github.com/bouine-cache/bouine/releases/latest, for example:
+curl -L https://github.com/bouine-cache/bouine/releases/latest/download/bouine-v0.7.6-linux-amd64 -o bouine
 chmod +x bouine
 
 # or via Go. The main package is named cmd, so the binary is
@@ -236,10 +245,11 @@ On a strong-mode cluster an applied set is broadcast to every live
 peer (the CLI reports the acknowledged count), so runtime overrides
 stay identical across the fleet.
 
-**Reloading a whole file (experimental).** With
-`experimental.config_reload: true`, `bouine config reload [--file]`
-applies a config file's hot-appliable changes at once and reports
-what needs a restart — parse failures change nothing:
+**Reloading the whole file (experimental).** With
+`experimental.config_reload: true`, `bouine config reload` reads the
+config file the daemon started with again, applies the changes that
+can take effect while it runs, and reports what needs a restart. Edit
+that file in place first; parse failures change nothing:
 
 ```bash
 bouine config reload
@@ -337,11 +347,12 @@ curl -L -O https://github.com/bouine-cache/bouine/releases/latest/download/SHA25
 curl -L -O https://github.com/bouine-cache/bouine/releases/latest/download/SHA256SUMS.sig
 curl -L -O https://github.com/bouine-cache/bouine/releases/latest/download/SHA256SUMS.pem
 
-# Verify the checksums signature
+# Verify the checksums signature. Replace v0.7.6 with the tag of the
+# release you are verifying.
 cosign verify-blob \
   --certificate SHA256SUMS.pem \
   --signature SHA256SUMS.sig \
-  --certificate-identity https://github.com/bouine-cache/bouine/.github/workflows/release.yml@refs/tags/v0.4.1 \
+  --certificate-identity https://github.com/bouine-cache/bouine/.github/workflows/release.yml@refs/tags/v0.7.6 \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com \
   SHA256SUMS
 
@@ -387,17 +398,18 @@ for all options.
 ## Documentation
 
 📖 **Full documentation: [bouine.org](https://bouine.org)**
-(getting started, configuration, operations, guides). The in-repo docs
-below are the canonical source the site is built from.
+(getting started, configuration, operations, guides). The guides live
+on the site; the documents below are the ones kept in this repository.
 
 | Topic                            | Where                                                 |
 |----------------------------------|--------------------------------------------------------|
 | Getting started & install        | [bouine.org/docs/getting-started](https://bouine.org/docs/getting-started/) |
+| Example configurations           | [`examples/`](examples/)                               |
 | Architecture reference           | [`docs/architecture.md`](docs/architecture.md)        |
 | Roadmap                          | [`ROADMAP.md`](ROADMAP.md)                            |
 | Configuration reference          | [bouine.org/docs/configuration](https://bouine.org/docs/configuration/) |
-| Migration from NGINX             | [`docs/migration/nginx.md`](docs/migration/nginx.md)   |
-| Migration from Varnish           | [`docs/migration/varnish.md`](docs/migration/varnish.md) |
+| Migration from NGINX             | [bouine.org/docs/guides/nginx-migration](https://bouine.org/docs/guides/nginx-migration/) |
+| Migration from Varnish           | [bouine.org/docs/guides/varnish-migration](https://bouine.org/docs/guides/varnish-migration/) |
 | Contributing                     | [`CONTRIBUTING.md`](CONTRIBUTING.md)                  |
 | Governance                       | [`GOVERNANCE.md`](GOVERNANCE.md)                      |
 | Changelog                        | [`CHANGELOG.md`](CHANGELOG.md)                        |

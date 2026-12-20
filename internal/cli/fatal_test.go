@@ -54,6 +54,7 @@ func TestFatalNonTerminalWritesOneJSONLine(t *testing.T) {
 }
 
 func TestFatalTerminalWritesStyledBlock(t *testing.T) {
+	t.Setenv("CLICOLOR_FORCE", "")
 	original := IsFatalTTY
 	IsFatalTTY = func(uintptr) bool { return true }
 	t.Cleanup(func() { IsFatalTTY = original })
@@ -81,6 +82,7 @@ func TestIsFatalTTY(t *testing.T) {
 }
 
 func TestWriteFatalTTY(t *testing.T) {
+	t.Setenv("CLICOLOR_FORCE", "")
 	cases := []struct {
 		name string
 		err  error

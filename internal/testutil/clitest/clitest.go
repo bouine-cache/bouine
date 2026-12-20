@@ -1,5 +1,5 @@
-// Package clitest runs a bouine command the way the bouine tree runs it, for tests
-// that live in a command package and cannot import package main.
+// Package clitest runs a command through a small root that carries the global flags, for
+// tests that live in a command package and cannot import the main package.
 package clitest
 
 import (

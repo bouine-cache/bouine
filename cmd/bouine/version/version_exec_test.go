@@ -17,9 +17,13 @@ import (
 	"github.com/bouine-cache/bouine/pkg/api"
 )
 
-// run executes args against a root carrying the command and the global flags.
+// run executes args against a root carrying the command and the global flags, with the
+// connection and format variables of the caller's environment cleared.
 func run(t *testing.T, args ...string) (string, string, error) {
 	t.Helper()
+	for _, name := range []string{"BOUINE_SERVER", "BOUINE_TOKEN", "BOUINE_FORMAT"} {
+		t.Setenv(name, "")
+	}
 	return clitest.Run(t, clitest.NewRoot(New()), args...)
 }
 

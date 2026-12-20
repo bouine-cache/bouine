@@ -95,10 +95,10 @@ for the full migration plan and performance analysis.
 ### 2.2 Module layout
 
 ```
-/cmd/bouine                  CLI binary (package main): entrypoint, command-tree
+/cmd                         CLI binary (package main): entrypoint, command-tree
                              assembly (Root) and the tests of the tree itself
-  /cmd/bouine/serve          the daemon: serve command + engine + builders
-  /cmd/bouine/status         per-command packages (status, explain, keys,
+  /cmd/serve                 the daemon: serve command + engine + builders
+  /cmd/status                per-command packages (status, explain, keys,
                              purge, cluster, config, initcmd, remote,
                              version), each exporting New()
 /internal/server             L1 — HTTP/1, /2, TLS, route matching

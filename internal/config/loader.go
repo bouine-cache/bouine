@@ -171,7 +171,7 @@ func (c *Config) Validate() error {
 	// reload diffing needs one identity per route and the derived name feeds
 	// the route Prometheus label, so a collision silently merges metrics.
 	// Identity = the (possibly auto-derived) name PLUS the full match
-	// predicate, mirroring routeIdentity in cmd/bouine/serve.
+	// predicate, mirroring routeIdentity in cmd/serve.
 	routeIdent := make(map[string]int, len(c.Routes))
 	for i := range c.Routes {
 		c.validateRoute(ec, i, seen)

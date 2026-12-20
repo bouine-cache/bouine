@@ -65,7 +65,7 @@ CF client.
 - `internal/cloudflare/client.go` (Client — multi-token support)
 - `internal/config/config.go` (multi-token config)
 - New: `internal/cloudflare/token_pool.go` (token rotation logic)
-- `cmd/bouine/serve/subsystems.go` (initCloudflare — pass multiple tokens)
+- `cmd/serve/subsystems.go` (initCloudflare — pass multiple tokens)
 - `deploy/helm/bouine/values.yaml` + `values.schema.json`
 
 ### C. Circuit Breaker

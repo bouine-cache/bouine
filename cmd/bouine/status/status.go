@@ -12,8 +12,7 @@ import (
 	"github.com/charmbracelet/lipgloss"
 	"github.com/spf13/cobra"
 
-	"github.com/bouine-cache/bouine/cmd/bouine/internal/cli"
-	"github.com/bouine-cache/bouine/cmd/bouine/internal/view"
+	"github.com/bouine-cache/bouine/internal/cli"
 	"github.com/bouine-cache/bouine/pkg/bouineapi"
 )
 
@@ -60,7 +59,7 @@ func runStatus(ctx context.Context, cmd *cobra.Command, node, watch bool, interv
 	}
 	// TTY routing (issue #813): one-shot prints the styled frame inline, --watch runs the
 	// fullscreen TUI; pipes and JSON keep line-based rendering so scripts see no escapes.
-	if format == cli.FormatText && view.IsTTY(os.Stdout.Fd()) {
+	if format == cli.FormatText && cli.IsTTY(os.Stdout.Fd()) {
 		if watch {
 			return runStatusTUI(ctx, client, node, interval)
 		}
@@ -189,12 +188,12 @@ func renderStatusText(b *strings.Builder, r *bouineapi.StatusReport) {
 }
 
 func renderTierLine(b *strings.Builder, name string, t bouineapi.StatusTier) {
-	line := fmt.Sprintf("    %s: %d entries, %s", name, t.Entries, view.HumanBytes(t.Bytes))
+	line := fmt.Sprintf("    %s: %d entries, %s", name, t.Entries, cli.HumanBytes(t.Bytes))
 	if t.MaxBytes > 0 {
-		line += fmt.Sprintf(" / %s (%.1f%%)", view.HumanBytes(t.MaxBytes), float64(t.Bytes)/float64(t.MaxBytes)*100)
+		line += fmt.Sprintf(" / %s (%.1f%%)", cli.HumanBytes(t.MaxBytes), float64(t.Bytes)/float64(t.MaxBytes)*100)
 	}
 	if t.DiskBytes > 0 {
-		line += fmt.Sprintf("  disk %s", view.HumanBytes(t.DiskBytes))
+		line += fmt.Sprintf("  disk %s", cli.HumanBytes(t.DiskBytes))
 	}
 	b.WriteString(line + "\n")
 }

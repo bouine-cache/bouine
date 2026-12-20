@@ -7,7 +7,7 @@ import (
 
 	"github.com/charmbracelet/lipgloss"
 
-	"github.com/bouine-cache/bouine/cmd/bouine/internal/view"
+	"github.com/bouine-cache/bouine/internal/cli"
 	"github.com/bouine-cache/bouine/pkg/bouineapi"
 )
 
@@ -45,7 +45,7 @@ func plainExplainStylist() explainStylist {
 
 // tuiExplainStylist wires the status palette and a truecolor gradient; NO_COLOR or
 // TERM=dumb degrade the same bytes to plain automatically.
-func tuiExplainStylist(r *lipgloss.Renderer, p view.Palette) explainStylist {
+func tuiExplainStylist(r *lipgloss.Renderer, p cli.Palette) explainStylist {
 	return explainStylist{
 		verdict: func(verdict string, s string) string {
 			switch verdict {

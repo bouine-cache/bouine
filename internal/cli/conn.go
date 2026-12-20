@@ -1,5 +1,3 @@
-// Package cli holds the shared client-side machinery of the bouine CLI: global flags,
-// admin client construction, remotes resolution, fan-out, and exit-code/fatal handling.
 package cli
 
 import (

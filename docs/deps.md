@@ -20,8 +20,8 @@ aren't `slog`-compatible, HTTP servers other than
 
 | Module                                          | License    | Used by                  | Reason |
 |-------------------------------------------------|------------|--------------------------|--------|
-| `github.com/spf13/cobra`                        | Apache-2.0 | `cmd/bouine`             | CLI framework chosen in `docs/architecture.md`. |
-| `k8s.io/client-go` (+ `k8s.io/api`, `k8s.io/apimachinery`) | Apache-2.0 | `cmd/bouine` CLI only | Kubeconfig loading + API-server services/proxy transport for `kube://` remotes (ADR-0077, issue #953). Never imported by `internal/*` or `pkg/*`. |
+| `github.com/spf13/cobra`                        | Apache-2.0 | `cmd/bouine`, `internal/cli` | CLI framework chosen in `docs/architecture.md`. |
+| `k8s.io/client-go` (+ `k8s.io/api`, `k8s.io/apimachinery`) | Apache-2.0 | `cmd/bouine`, `internal/cli` (CLI only) | Kubeconfig loading + API-server services/proxy transport for `kube://` remotes (ADR-0077, issue #953). Never imported by any other `internal/*` package or by `pkg/*` (ADR-0085). |
 | `github.com/charmbracelet/huh` (+ `bubbles`, `catppuccin/go`, …) | MIT | `cmd/bouine` CLI only, interactive `bouine init` | Form widgets (Select/MultiSelect/Input/Confirm/Note) for the init flow (ADR-0078, issue #967). Never imported by `internal/*` or `pkg/*`; non-interactive mode does not load it. |
 | `github.com/spf13/pflag`                        | BSD-3      | (transitive)             | Cobra dependency. |
 | `github.com/hashicorp/memberlist`               | MPL-2.0    | `internal/cluster`       | Gossip membership (ADR-0007). Pre-approved `AGENTS.md §5`. |
@@ -56,8 +56,8 @@ aren't `slog`-compatible, HTTP servers other than
 | `gopkg.in/yaml.v3`                              | MIT + Apache-2.0 | `internal/config`   | YAML config parsing. Standard for Go config files. |
 | `github.com/stretchr/testify`                 | MIT        | `*_test.go` across packages | Test assertions (`require` + `assert` only). Pre-approved in `AGENTS.md §5`. See ADR-0028. |
 | `github.com/charmbracelet/bubbletea`          | MIT        | `cmd/bouine/cmd`         | TUI event loop for `bouine status --watch` (ADR-0065). Pinned v1.3.x; pipes and `--format json` never take the TUI path. |
-| `github.com/charmbracelet/lipgloss`           | MIT        | `cmd/bouine/cmd`         | TUI styling and color-profile degradation (ADR-0065). Also transitive via bubbletea. |
-| `golang.org/x/term`                           | BSD-3      | `cmd/bouine/cmd`         | TTY detection and terminal sizing for the status TUI (ADR-0065). |
+| `github.com/charmbracelet/lipgloss`           | MIT        | `cmd/bouine`, `internal/cli` | TUI styling and color-profile degradation (ADR-0065). Also transitive via bubbletea. |
+| `golang.org/x/term`                           | BSD-3      | `cmd/bouine`, `internal/cli` | TTY detection and terminal sizing for the status TUI and fatal errors (ADR-0065). |
 
 > **Fiber removed in ADR-0006.** `gofiber/fiber/v3`, `gofiber/utils`,
 > `gofiber/schema`, `valyala/fasthttp`, `valyala/bytebufferpool`,

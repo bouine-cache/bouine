@@ -11,7 +11,7 @@ import (
 	"golang.org/x/sys/unix"
 	"gopkg.in/yaml.v3"
 
-	"github.com/bouine-cache/bouine/cmd/bouine/internal/cli"
+	"github.com/bouine-cache/bouine/internal/cli"
 )
 
 // upsertRemoteEntry inserts or replaces the same-named entry and sets current-remote,

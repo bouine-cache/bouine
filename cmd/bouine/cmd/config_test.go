@@ -14,7 +14,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/bouine-cache/bouine/cmd/bouine/config"
-	"github.com/bouine-cache/bouine/cmd/bouine/internal/configdiff"
+	"github.com/bouine-cache/bouine/internal/cli"
 	"github.com/bouine-cache/bouine/pkg/bouineapi"
 ) // hotStub serves the hot-config surface: a mutable knob document and
 // a POST endpoint that records requests and echoes a canned result.
@@ -217,7 +217,7 @@ func TestConfigDiffFilesJSON(t *testing.T) {
 	b := writeConfigFile(t, "url_ring_sample_rate: 100\n")
 	stdout, _, err := run(t, "config", "diff", a, b, "--format", "json")
 	require.NoError(t, err)
-	var rows []configdiff.Row
+	var rows []cli.Row
 	require.NoError(t, json.Unmarshal([]byte(stdout), &rows))
 	require.Len(t, rows, 1)
 	assert.Equal(t, "url_ring_sample_rate", rows[0].Path)

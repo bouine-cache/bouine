@@ -12,14 +12,14 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/bouine-cache/bouine/cmd/bouine/internal/view"
+	"github.com/bouine-cache/bouine/internal/cli"
 	"github.com/bouine-cache/bouine/internal/testutil/reportfixture"
 	"github.com/bouine-cache/bouine/pkg/bouineapi"
 ) // tuiPaletteFor builds a palette over a non-terminal writer, so the
 // color profile resolves to Ascii and frames are deterministic in
 // tests (no ANSI bytes).
-func tuiPaletteFor(w io.Writer) view.Palette {
-	return view.NewPalette(lipgloss.NewRenderer(w))
+func tuiPaletteFor(w io.Writer) cli.Palette {
+	return cli.NewPalette(lipgloss.NewRenderer(w))
 }
 
 func TestRenderStatusFrame_InlineHasSectionsAndBars(t *testing.T) {

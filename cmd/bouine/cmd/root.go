@@ -9,7 +9,6 @@ import (
 	"github.com/bouine-cache/bouine/cmd/bouine/config"
 	"github.com/bouine-cache/bouine/cmd/bouine/explain"
 	"github.com/bouine-cache/bouine/cmd/bouine/initcmd"
-	"github.com/bouine-cache/bouine/cmd/bouine/internal/cli"
 	"github.com/bouine-cache/bouine/cmd/bouine/keys"
 	"github.com/bouine-cache/bouine/cmd/bouine/purge"
 	"github.com/bouine-cache/bouine/cmd/bouine/remote"
@@ -17,6 +16,7 @@ import (
 	"github.com/bouine-cache/bouine/cmd/bouine/status"
 	"github.com/bouine-cache/bouine/cmd/bouine/version"
 	"github.com/bouine-cache/bouine/internal/buildinfo"
+	"github.com/bouine-cache/bouine/internal/cli"
 )
 
 // Root returns the root Cobra command; subcommands wire themselves into it.

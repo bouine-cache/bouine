@@ -6,15 +6,15 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/bouine-cache/bouine/cmd/bouine/internal/view"
+	"github.com/bouine-cache/bouine/internal/cli"
 ) // TestStatusRouting_TTYOneShotIsStyled pins the TTY routing: with the
 // terminal probe overridden, a one-shot prints the styled inline
 // frame (bars, sections) and not the plain line format or key footer.
 func TestStatusRouting_TTYOneShotIsStyled(t *testing.T) {
 	server := statusStub(t)
-	orig := view.IsTTY
-	view.IsTTY = func(uintptr) bool { return true }
-	t.Cleanup(func() { view.IsTTY = orig })
+	orig := cli.IsTTY
+	cli.IsTTY = func(uintptr) bool { return true }
+	t.Cleanup(func() { cli.IsTTY = orig })
 
 	stdout, _, err := run(t, "status", "--server", server)
 	require.NoError(t, err)

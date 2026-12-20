@@ -281,6 +281,31 @@ linters:
             - github.com/bouine-cache/bouine/pkg/api
             - github.com/bouine-cache/bouine/pkg/header
             - golang.org/x/sync
+        # internal/cli holds the client-side machinery of the CLI (ADR-0085).
+        # Its CLI-only dependencies are allowed here and under cmd/bouine only.
+        cli-support:
+          list-mode: strict
+          files: ["**/internal/cli/**"]
+          allow:
+            - $gostd
+            - github.com/bouine-cache/bouine/internal/cli
+            - github.com/bouine-cache/bouine/internal/config
+            - github.com/bouine-cache/bouine/pkg/bouineapi
+            - github.com/spf13/cobra
+            - github.com/spf13/pflag
+            - github.com/charmbracelet/lipgloss
+            - golang.org/x/term
+            - gopkg.in/yaml.v3
+            - k8s.io/apimachinery
+            - k8s.io/client-go
+        # No package under internal/ imports the CLI support package, so its
+        # CLI-only dependencies never reach the daemon layers (ADR-0085).
+        no-cli-in-internal:
+          list-mode: lax
+          files: ["**/internal/**"]
+          deny:
+            - pkg: "github.com/bouine-cache/bouine/internal/cli"
+              desc: "CLI support package; only cmd/bouine may import it (ADR-0085)."
 
   exclusions:
     rules:

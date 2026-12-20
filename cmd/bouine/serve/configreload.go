@@ -12,9 +12,9 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	"gopkg.in/yaml.v3"
 
-	"github.com/bouine-cache/bouine/cmd/bouine/internal/configdiff"
 	"github.com/bouine-cache/bouine/internal/admin"
 	"github.com/bouine-cache/bouine/internal/cache"
+	"github.com/bouine-cache/bouine/internal/cli"
 	"github.com/bouine-cache/bouine/internal/cluster"
 	"github.com/bouine-cache/bouine/internal/config"
 	"github.com/bouine-cache/bouine/internal/origin"
@@ -142,7 +142,7 @@ func (e *engine) applyReload(rs *runState, newCfg *config.Config) admin.ConfigRe
 
 	// Cold diff against boot e.cfg (cold fields never change); coverage is name-keyed both sides.
 	covered := reloadCoveredPaths(newCfg, rs, oldSnapshotCfg(e, rs))
-	for _, row := range configdiff.Configs(e.cfg, newCfg) {
+	for _, row := range cli.Configs(e.cfg, newCfg) {
 		if coveredPath(row.Path, covered) {
 			continue
 		}

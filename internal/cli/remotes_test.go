@@ -136,6 +136,7 @@ func TestVersionAtLeast(t *testing.T) {
 }
 
 func TestConfigFilePath_PrefersConfigYaml(t *testing.T) {
+	isolateClientEnv(t)
 	dir := t.TempDir()
 	bouineDir := filepath.Join(dir, "bouine")
 	require.NoError(t, os.MkdirAll(bouineDir, 0o755))
@@ -149,6 +150,7 @@ func TestConfigFilePath_PrefersConfigYaml(t *testing.T) {
 }
 
 func TestConfigFilePath_FallsBackToLegacyRemotesYaml(t *testing.T) {
+	isolateClientEnv(t)
 	dir := t.TempDir()
 	bouineDir := filepath.Join(dir, "bouine")
 	require.NoError(t, os.MkdirAll(bouineDir, 0o755))
@@ -161,6 +163,7 @@ func TestConfigFilePath_FallsBackToLegacyRemotesYaml(t *testing.T) {
 }
 
 func TestConfigFilePath_NoFilesReturnsConfigYaml(t *testing.T) {
+	isolateClientEnv(t)
 	dir := t.TempDir()
 	t.Setenv("XDG_CONFIG_HOME", dir)
 
@@ -170,6 +173,7 @@ func TestConfigFilePath_NoFilesReturnsConfigYaml(t *testing.T) {
 }
 
 func TestAdminClient_UsesCurrentRemoteWhenNoServerFlag(t *testing.T) {
+	isolateClientEnv(t)
 	dir := t.TempDir()
 	kc := writeTestKubeconfig(t, dir)
 	cfgDir := t.TempDir()
@@ -214,6 +218,7 @@ func TestAdminClient_FallsBackToDefaultWithoutConfig(t *testing.T) {
 }
 
 func TestAdminClient_UnusableCurrentRemoteIsAnError(t *testing.T) {
+	isolateClientEnv(t)
 	buildCmd := func(cfg string) *cobra.Command {
 		t.Helper()
 		cfgDir := t.TempDir()
@@ -320,6 +325,7 @@ func TestConfigFilePathSources(t *testing.T) {
 }
 
 func TestConfigFilePathHomeFallback(t *testing.T) {
+	isolateClientEnv(t)
 	home := t.TempDir()
 	t.Setenv("XDG_CONFIG_HOME", "")
 	t.Setenv("HOME", home)

@@ -13,6 +13,7 @@ import (
 
 func TestVersionCmdRuns(t *testing.T) {
 	t.Setenv("BOUINE_REMOTES_FILE", t.TempDir()+"/nonexistent.yaml")
+	t.Setenv("BOUINE_FORMAT", "")
 	root := Root()
 	var stdout bytes.Buffer
 	root.SetOut(&stdout)

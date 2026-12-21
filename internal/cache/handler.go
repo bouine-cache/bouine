@@ -1918,10 +1918,7 @@ func (h *Handler) TriggerBgRevalidateFromFastPath(req *api.RawRequest, key api.K
 	if !h.isOwnerOrUnmanaged(key) {
 		return
 	}
-	// Materialize before the request buffer is reused by the next
-	// keep-alive request on the same connection.
-	ri := requestInfoFromRaw(req)
-	h.triggerBgRevalidate(ri, key, stale)
+	h.triggerBgRevalidateFromRaw(req, key, stale)
 }
 
 // TriggerBgRevalidateFromPeerStale is the fast-path hook for a STALE object served from the
@@ -1929,8 +1926,18 @@ func (h *Handler) TriggerBgRevalidateFromFastPath(req *api.RawRequest, key api.K
 // served its stale copy, so the serving node refreshes and forwards the fresh object to the
 // owner instead of storing (#509).
 func (h *Handler) TriggerBgRevalidateFromPeerStale(req *api.RawRequest, key api.Key, stale *api.Object) {
-	// Materialize before the request buffer is reused.
-	h.triggerBgRevalidate(requestInfoFromRaw(req), key, stale)
+	h.triggerBgRevalidateFromRaw(req, key, stale)
+}
+
+// triggerBgRevalidateFromRaw is triggerBgRevalidate for the fast-path hooks. The slot is taken before
+// the RawRequest is materialized, so a full semaphore costs a stale hit no copy; the copy still
+// happens before the hook returns, because the request buffer is reused by the next keep-alive
+// request.
+func (h *Handler) triggerBgRevalidateFromRaw(req *api.RawRequest, key api.Key, stale *api.Object) {
+	if !h.tryAcquireRevalSlot() {
+		return
+	}
+	h.launchBgRevalidate(requestInfoFromRaw(req), key, stale)
 }
 
 // remapHeadToGet converts HEAD to GET for background fetches refreshing a stored object: the
@@ -2812,18 +2819,31 @@ func headFreshenAllowed(stale *api.Object, res fetchResult) bool {
 // triggerBgRevalidate fires the background goroutine fetching a fresh copy after a SWR serve.
 // revalSem prevents goroutine explosion; revalWg tracks it so Close drains before store.Close.
 func (h *Handler) triggerBgRevalidate(ri RequestInfo, key api.Key, stale *api.Object) {
-	// Bail out early if the handler is already shutting down.
+	if !h.tryAcquireRevalSlot() {
+		return
+	}
+	h.launchBgRevalidate(ri, key, stale)
+}
+
+// tryAcquireRevalSlot takes a background-revalidation slot without blocking; false while the
+// handler is shutting down or when revalSem is full (the next stale hit retries).
+func (h *Handler) tryAcquireRevalSlot() bool {
 	select {
 	case <-h.done:
-		return
+		return false
 	default:
 	}
-
 	select {
 	case h.revalSem <- struct{}{}:
+		return true
 	default:
-		return // semaphore full — next client will retry
+		return false
 	}
+}
+
+// launchBgRevalidate fires the background goroutine on a revalidation slot the caller took; the
+// goroutine returns the slot when it ends.
+func (h *Handler) launchBgRevalidate(ri RequestInfo, key api.Key, stale *api.Object) {
 	// Materialize the request fields now: ri's []byte fields alias the RequestCtx's internal
 	// buffers, reused by the next keep-alive request once this handler returns — the background
 	// goroutine must not read them after. ri.Header is an owned Map. HEAD is remapped to GET:

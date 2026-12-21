@@ -1,13 +1,16 @@
 package cache
 
 import (
+	"context"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/valyala/fasthttp"
 
 	"github.com/bouine-cache/bouine/internal/storage"
+	"github.com/bouine-cache/bouine/pkg/api"
 	"github.com/bouine-cache/bouine/pkg/header"
 )
 
@@ -181,3 +184,42 @@ func BenchmarkGate_Evaluate_Hit(b *testing.B) {
 }
 
 var _ storage.Store = (*storage.HotStore)(nil)
+
+// BenchmarkFastPath_StaleHitRevalSaturated measures a stale hit while every background
+// revalidation slot is taken, as when the origin hangs: the hit still serves, and must not copy
+// the request for a revalidation that cannot start.
+func BenchmarkFastPath_StaleHitRevalSaturated(b *testing.B) {
+	origin := func(ctx *fasthttp.RequestCtx) {
+		ctx.SetStatusCode(fasthttp.StatusNotModified)
+	}
+	h := NewHandler(HandlerConfig{
+		Upstream:   origin,
+		FastClient: &benchFastClient{handler: origin},
+		Store:      storage.NewHotStore(storage.HotConfig{MaxBytes: 1 << 20}),
+	})
+	b.Cleanup(func() { _ = h.Close(context.Background()) })
+	fp := NewFastPathHandler(h).WithOnStale(h.TriggerBgRevalidateFromFastPath)
+	req := &api.RawRequest{Method: "GET", Path: "/swr", Host: "example.com", Scheme: "http"}
+	key := buildKeyFromRaw(req, nil)
+	stale := freshObj(60 * time.Second)
+	stale.Key = key
+	stale.StoredAt = time.Now().Add(-70 * time.Second)
+	stale.StaleWhileRevalidate = 60 * time.Second
+	if err := h.store.Put(context.Background(), key, stale); err != nil {
+		b.Fatalf("Put failed: %v", err)
+	}
+	for len(h.revalSem) < cap(h.revalSem) {
+		h.revalSem <- struct{}{}
+	}
+
+	now := time.Now()
+	b.ResetTimer()
+	b.ReportAllocs()
+	for b.Loop() {
+		resp, ok := fp.TryHit(req, now)
+		if !ok {
+			b.Fatal("TryHit returned false")
+		}
+		fp.Release(resp)
+	}
+}

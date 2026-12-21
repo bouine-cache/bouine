@@ -2,9 +2,11 @@ package cache
 
 import (
 	"context"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
+	"unsafe"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -172,5 +174,117 @@ func TestTriggerBgRevalidate_MaterializesStrings(t *testing.T) {
 		}
 		require.Equal(t, "http://alias.example.com/aliased", gotURI,
 			"revalidation must use the URI captured at trigger time, not the recycled buffer")
+	})
+}
+
+// storeStaleForFastPath stores an object that is stale but still inside its
+// stale-while-revalidate window.
+func storeStaleForFastPath(t *testing.T, h *Handler, req *api.RawRequest) api.Key {
+	t.Helper()
+	key := buildKeyFromRaw(req, h.policy)
+	stale := freshObj(60 * time.Second)
+	stale.Key = key
+	stale.StoredAt = time.Now().Add(-70 * time.Second)
+	stale.StaleWhileRevalidate = 60 * time.Second
+	require.NoError(t, h.store.Put(context.Background(), key, stale))
+	return key
+}
+
+// A stale hit must not copy the request for a revalidation that cannot start: while the origin
+// hangs, every revalidation slot stays taken and each further stale hit would otherwise pay that
+// copy. Not parallel: AllocsPerRun cannot run during parallel tests.
+func TestFastPathStaleHit_FullRevalSemaphoreCopiesNothing(t *testing.T) {
+	var originCalls atomic.Int32
+	origin := func(ctx *fasthttp.RequestCtx) {
+		originCalls.Add(1)
+		ctx.SetStatusCode(fasthttp.StatusNotModified)
+	}
+	h := testHandler(t, origin)
+	t.Cleanup(func() { require.NoError(t, h.Close(context.Background())) })
+	fp := NewFastPathHandler(h).WithOnStale(h.TriggerBgRevalidateFromFastPath)
+	req := &api.RawRequest{Method: "GET", Path: "/swr", Host: "swr.example.com", Query: "a=1", Scheme: "http"}
+	storeStaleForFastPath(t, h, req)
+
+	for len(h.revalSem) < cap(h.revalSem) {
+		h.revalSem <- struct{}{}
+	}
+
+	now := time.Now()
+	resp, ok := fp.TryHit(req, now)
+	require.True(t, ok)
+	require.Equal(t, "STALE", resp.CacheResult)
+	fp.Release(resp)
+
+	allocs := testing.AllocsPerRun(100, func() {
+		resp, ok := fp.TryHit(req, now)
+		if !ok {
+			t.Fatal("the stale object was not served")
+		}
+		fp.Release(resp)
+	})
+	assert.Equal(t, float64(0), allocs, "a stale hit with no free revalidation slot must not copy the request")
+	assert.Equal(t, int32(0), originCalls.Load(), "no revalidation may start without a slot")
+}
+
+// The fast-path hook must hand the background revalidation the request as it was served: a
+// RawRequest aliases the connection's read buffer, which the next keep-alive request overwrites
+// while the revalidation still runs.
+func TestTriggerBgRevalidateFromFastPath_RevalidatesTheServedRequest(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var gotMethod, gotURI, gotHost string
+		revalStarted := make(chan struct{})
+		origin := func(ctx *fasthttp.RequestCtx) {
+			if string(ctx.Request.Header.Peek(header.IfNoneMatch)) == "" {
+				ctx.Response.Header.Set(header.CacheControl, "max-age=60")
+				ctx.SetStatusCode(200)
+				return
+			}
+			gotMethod = string(ctx.Method())
+			gotURI = string(ctx.RequestURI())
+			gotHost = string(ctx.Host())
+			close(revalStarted)
+			ctx.Response.Header.Set(header.CacheControl, "max-age=120")
+			ctx.SetStatusCode(fasthttp.StatusNotModified)
+		}
+		h := testHandler(t, origin)
+		defer func() {
+			_ = h.Close(context.Background())
+			_ = h.store.Close(context.Background())
+		}()
+		fp := NewFastPathHandler(h).WithOnStale(h.TriggerBgRevalidateFromFastPath)
+
+		// Every field of the request is a view into one buffer, as in the h1parser.
+		buf := []byte("GET|example.com|/original|a=1|http")
+		view := func(from, to int) string { return unsafe.String(&buf[from], to-from) }
+		req := &api.RawRequest{
+			Method: view(0, 3), Host: view(4, 15), Path: view(16, 25),
+			Query: view(26, 29), Scheme: view(30, 34), HTTPVersion: "HTTP/1.1",
+		}
+		key := storeStaleForFastPath(t, h, req)
+
+		resp, ok := fp.TryHit(req, time.Now())
+		require.True(t, ok)
+		require.Equal(t, "STALE", resp.CacheResult)
+		fp.Release(resp)
+
+		// The next request on the connection overwrites the read buffer.
+		for i := range buf {
+			buf[i] = 'x'
+		}
+		// Under synctest this is deterministic: sleep lets the goroutine run to completion.
+		synctest.Sleep(200 * time.Millisecond)
+
+		select {
+		case <-revalStarted:
+		default:
+			t.Fatal("background revalidation never sent its conditional fetch")
+		}
+		require.Equal(t, "GET", gotMethod)
+		require.Equal(t, "/original?a=1", gotURI)
+		require.Equal(t, "example.com", gotHost)
+
+		updated, _, _ := h.store.Get(context.Background(), key)
+		require.NotNil(t, updated)
+		assert.Equal(t, 120*time.Second, updated.TTL)
 	})
 }

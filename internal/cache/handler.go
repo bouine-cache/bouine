@@ -1412,10 +1412,12 @@ func (h *Handler) ServeRequest(ctx *fasthttp.RequestCtx) {
 	}
 
 	now := time.Now()
-	// body is obj's body served apart from it, which the store does when the stored body is slab
-	// memory that eviction recycles (lookup): obj.Body must not be read then, and anything that
-	// keeps or reads the object beyond the plain serve gets ownedObject.
+	// body is a copy of obj's body that the store hands apart when the stored one is slab memory
+	// eviction recycles (lookup): obj.Body must not be read then, and anything that keeps or reads
+	// the object beyond this request gets ownedObject. The copy goes back to its pool when this
+	// request ends, so a plain serve copies it into the response first.
 	primaryKey, key, obj, resolver, body, src := h.lookup(ctx)
+	defer storage.ReleaseBody(body)
 	// A stored partial that this request did not ask for is treated as
 	// absent, so no later path can serve it or fall back to it.
 	if isStoredPartial(obj) && !repeatsRange(&ctx.Request.Header, obj) {
@@ -1478,7 +1480,7 @@ func (h *Handler) ServeRequest(ctx *fasthttp.RequestCtx) {
 		}
 		if !h.isOwnerOrUnmanaged(key) {
 			ri := requestInfoFromCtx(ctx)
-			h.handleCacheMiss(ctx, primaryKey, key, obj, nil, now, src, ri)
+			h.handleCacheMiss(ctx, primaryKey, key, ownedObject(obj, body), nil, now, src, ri)
 			return
 		}
 		ri := requestInfoFromCtx(ctx)
@@ -1856,8 +1858,9 @@ func (h *Handler) serveResolver304(ctx *fasthttp.RequestCtx, resolver *api.Objec
 // resolver — usable for a validator-reuse attempt (RFC 9111 §4.3.1) even though the response
 // itself can never be selected for this request.
 // lookup resolves the cache key and stored object, accounting for Vary secondary keys; body is the
-// served object's body handed apart by the store (getWithBody), nil when it owns its body.
-func (h *Handler) lookup(ctx *fasthttp.RequestCtx) (primaryKey api.Key, lookupKey api.Key, obj, resolver *api.Object, body []byte, src api.Source) {
+// served object's body handed apart by the store (getWithBody), nil when it owns its body. A
+// caller hands body back with storage.ReleaseBody once it is done with it.
+func (h *Handler) lookup(ctx *fasthttp.RequestCtx) (primaryKey api.Key, lookupKey api.Key, obj, resolver *api.Object, body *[]byte, src api.Source) {
 	primaryKey = h.buildKey(ctx)
 	obj, body, src, err := h.getWithBody(ctx, primaryKey)
 	if err != nil {
@@ -1874,15 +1877,19 @@ func (h *Handler) lookup(ctx *fasthttp.RequestCtx) (primaryKey api.Key, lookupKe
 	}
 	vobj, vbody, vsrc, verr := h.getWithBody(ctx, vk)
 	if verr == nil && vobj != nil {
+		// The primary object's copy is not the one served.
+		storage.ReleaseBody(body)
 		return primaryKey, vk, vobj, nil, vbody, vsrc
 	}
 	// The resolver outlives this lookup on the miss path: it must own its body.
-	return primaryKey, vk, nil, ownedObject(obj, body), nil, src
+	resolver = ownedObject(obj, body)
+	storage.ReleaseBody(body)
+	return primaryKey, vk, nil, resolver, nil, src
 }
 
 // getWithBody fetches key from the store. On a bodyStore the body comes apart from the object,
 // and obj.Body must then not be read (HotStore.GetWithBody); body is nil otherwise.
-func (h *Handler) getWithBody(ctx context.Context, key api.Key) (obj *api.Object, body []byte, src api.Source, err error) {
+func (h *Handler) getWithBody(ctx context.Context, key api.Key) (obj *api.Object, body *[]byte, src api.Source, err error) {
 	if bs, ok := h.store.(bodyStore); ok {
 		return bs.GetWithBody(ctx, key)
 	}
@@ -2078,12 +2085,13 @@ const (
 // and dynamic fields); later hits CopyTo it (one bulk copyArgs instead of N SetCanonical).
 // Only Age/X-Cache/Warning are set per request; SetBodyRaw is zero-copy.
 func (h *Handler) serveObject(ctx *fasthttp.RequestCtx, obj *api.Object, now time.Time, result cacheResult, src api.Source) {
-	h.serveObjectBody(ctx, obj, obj.Body, now, result, src)
+	h.serveObjectBody(ctx, obj, nil, now, result, src)
 }
 
-// serveObjectBody is serveObject with the body served apart from the object: body is nil when the
-// object owns its body (see lookup).
-func (h *Handler) serveObjectBody(ctx *fasthttp.RequestCtx, obj *api.Object, body []byte, now time.Time, result cacheResult, src api.Source) {
+// serveObjectBody is serveObject with the body served apart from the object (see lookup): body is
+// nil when the object owns its body. fasthttp writes the response after the handler returns, by
+// which time a handed-apart copy is back in its pool, so that one is copied into the response.
+func (h *Handler) serveObjectBody(ctx *fasthttp.RequestCtx, obj *api.Object, body *[]byte, now time.Time, result cacheResult, src api.Source) {
 	dst := &ctx.Response.Header
 
 	// Pre-built header for CopyTo: one bulk copy replaces per-header SetCanonical calls.
@@ -2119,7 +2127,11 @@ func (h *Handler) serveObjectBody(ctx *fasthttp.RequestCtx, obj *api.Object, bod
 
 	ctx.SetStatusCode(obj.StatusCode)
 	if !bytes.Equal(ctx.Method(), []byte("HEAD")) {
-		ctx.Response.SetBodyRaw(servedBody(obj, body)) // #nosec G705 -- obj.Body is an immutable cached origin response
+		if body != nil {
+			ctx.Response.SetBody(*body)
+		} else {
+			ctx.Response.SetBodyRaw(obj.Body) // #nosec G705 -- obj.Body is an immutable cached origin response
+		}
 	}
 	h.applyResponseRewrites(dst)
 }

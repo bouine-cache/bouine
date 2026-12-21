@@ -120,7 +120,7 @@ func NewFastPathHandlerFromStore(store storage.Store) *FastPathHandler {
 // the memory those bodies are stored in (a hot store with a slab). Such a store serves the copy
 // apart from the object, which stays the same one on every hit.
 type bodyStore interface {
-	GetWithBody(ctx context.Context, key api.Key) (*api.Object, []byte, api.Source, error)
+	GetWithBody(ctx context.Context, key api.Key) (*api.Object, *[]byte, api.Source, error)
 }
 
 // bodyStoreOf returns store as a bodyStore, or nil when it serves every object as it is.
@@ -131,9 +131,10 @@ func bodyStoreOf(store storage.Store) bodyStore {
 	return nil
 }
 
-// get fetches key from the store. body is the body to serve when the store hands it apart from
-// obj, whose own Body must then not be read (HotStore.GetWithBody); body is nil otherwise.
-func (f *FastPathHandler) get(ctx context.Context, key api.Key) (obj *api.Object, body []byte, src api.Source) {
+// get fetches key from the store. body is the copy to serve when the store hands it apart from
+// obj, whose own Body must then not be read (HotStore.GetWithBody): hand it back with
+// storage.ReleaseBody once it is written or dropped. body is nil otherwise.
+func (f *FastPathHandler) get(ctx context.Context, key api.Key) (obj *api.Object, body *[]byte, src api.Source) {
 	if f.bodyStore != nil {
 		obj, body, src, _ := f.bodyStore.GetWithBody(ctx, key)
 		return obj, body, src
@@ -142,21 +143,24 @@ func (f *FastPathHandler) get(ctx context.Context, key api.Key) (obj *api.Object
 	return obj, nil, src
 }
 
-// servedBody returns the body to write for obj: the body the store handed apart, or obj.Body.
-func servedBody(obj *api.Object, body []byte) []byte {
+// servedBody returns the body to write for obj: the copy handed apart, or obj.Body.
+func servedBody(obj *api.Object, body *[]byte) []byte {
 	if body != nil {
-		return body
+		return *body
 	}
 	return obj.Body
 }
 
-// ownedObject returns obj with a body its holder may keep past the hit: a clone over the
-// handed-apart body when there is one, obj itself otherwise.
-func ownedObject(obj *api.Object, body []byte) *api.Object {
-	if body != nil {
-		return obj.CloneForReturn(body)
+// ownedObject returns obj with a body its holder may keep past the hit: a clone over a heap copy
+// of the handed-apart body when there is one, obj itself otherwise. The copy the store handed out
+// goes back to its pool and is overwritten, so it is never handed to the clone as it is.
+func ownedObject(obj *api.Object, body *[]byte) *api.Object {
+	if body == nil {
+		return obj
 	}
-	return obj
+	owned := make([]byte, len(*body))
+	copy(owned, *body)
+	return obj.CloneForReturn(owned)
 }
 
 // WithPeerFetch wires ownerFn/peerFetch onto a store-constructed handler (mirrors HandlerConfig).
@@ -208,6 +212,7 @@ func (f *FastPathHandler) tryHit(req *api.RawRequest, now time.Time) (*api.FastP
 		vk := VariantKeyFromRaw(key, vary, req, f.policy)
 		if vk != key {
 			vobj, vbody, vsrc := f.get(ctx, vk)
+			storage.ReleaseBody(body)
 			if vobj == nil {
 				return nil, false
 			}
@@ -217,6 +222,7 @@ func (f *FastPathHandler) tryHit(req *api.RawRequest, now time.Time) (*api.FastP
 	}
 	// Range requests never reach the fast path, so a stored partial can never answer here.
 	if isStoredPartial(obj) {
+		storage.ReleaseBody(body)
 		return nil, false
 	}
 
@@ -225,12 +231,14 @@ func (f *FastPathHandler) tryHit(req *api.RawRequest, now time.Time) (*api.FastP
 	case Hit:
 		resp := f.serializeResponse(req, obj, body, src, now, "HIT")
 		if resp == nil {
+			storage.ReleaseBody(body)
 			return nil, false
 		}
 		return resp, true
 	case StaleHit:
 		resp := f.serializeResponse(req, obj, body, src, now, "STALE")
 		if resp == nil {
+			storage.ReleaseBody(body)
 			return nil, false
 		}
 		// SWR: without this callback the fast path would serve stale objects that never refresh
@@ -241,6 +249,7 @@ func (f *FastPathHandler) tryHit(req *api.RawRequest, now time.Time) (*api.FastP
 		}
 		return resp, true
 	default:
+		storage.ReleaseBody(body)
 		return nil, false
 	}
 }
@@ -412,19 +421,22 @@ func (f *FastPathHandler) getCachedDate(now time.Time) string {
 // serializeResponse builds a FastPathResponse: the composed head (status + static + dynamic
 // for this second/result/close-conn) is cached on the object — every input is constant within a
 // second, so hits reuse the exact bytes. Connection: close (RFC 9112 §9.6) ends the head and
-// sets CloseConn. body is the body to serve when the store handed it apart from obj (see get);
-// nil serves obj.Body.
-func (f *FastPathHandler) serializeResponse(req *api.RawRequest, obj *api.Object, body []byte, src api.Source, now time.Time, cacheResult string) *api.FastPathResponse {
+// sets CloseConn. body is the copy to serve when the store handed it apart from obj (see get);
+// nil serves obj.Body. A non-nil response owns the copy from then on and Release hands it back; a
+// nil response leaves it with the caller.
+func (f *FastPathHandler) serializeResponse(req *api.RawRequest, obj *api.Object, body *[]byte, src api.Source, now time.Time, cacheResult string) *api.FastPathResponse {
 	closeConn := req.ConnectionClose
 	if head, statusEnd := obj.ComposedHeadFor(now, cacheResult, closeConn); head != nil {
-		toServe := servedBody(obj, body)
-		return responseFromComposedHead(toServe, obj.StatusCode, head, statusEnd, req, cacheResult, src, f.poolName, closeConn)
+		resp := responseFromComposedHead(servedBody(obj, body), obj.StatusCode, head, statusEnd, req, cacheResult, src, f.poolName, closeConn)
+		resp.BodyPtr = body
+		return resp
 	}
 
-	resp := f.composeResponse(req, obj, body, src, now, cacheResult, closeConn)
+	resp := f.composeResponse(req, obj, servedBody(obj, body), src, now, cacheResult, closeConn)
 	if resp == nil {
 		return nil
 	}
+	resp.BodyPtr = body
 
 	// Copy out of the pooled buffer: the composed head must outlive the pool round-trip (it stays
 	// aliased by the object while the buffer is reused for the next compose).
@@ -435,7 +447,8 @@ func (f *FastPathHandler) serializeResponse(req *api.RawRequest, obj *api.Object
 }
 
 // composeResponse serializes the full head into a pooled buffer: status line + static
-// (serializedHead or on-the-fly fallback) + dynamic. nil when the head exceeds the cap.
+// (serialized or on-the-fly fallback) + dynamic. nil when the head exceeds the cap. body is the
+// body to write, nil serving none.
 func (f *FastPathHandler) composeResponse(req *api.RawRequest, obj *api.Object, body []byte, src api.Source, now time.Time, cacheResult string, closeConn bool) *api.FastPathResponse {
 	bufPtr := fastPathHeaderPool.Get().(*[]byte)
 	hbuf := (*bufPtr)[:0]
@@ -459,7 +472,7 @@ func (f *FastPathHandler) composeResponse(req *api.RawRequest, obj *api.Object, 
 		return nil
 	}
 
-	return buildFastPathResponse(hbuf, bufPtr, servedBody(obj, body), obj.StatusCode, req, cacheResult, src, f.poolName, closeConn)
+	return buildFastPathResponse(hbuf, bufPtr, body, obj.StatusCode, req, cacheResult, src, f.poolName, closeConn)
 }
 
 // getOrComputeSerializedHead returns the object's lazily-computed static head (first call computes
@@ -613,8 +626,9 @@ func responseFromComposedHead(body []byte, statusCode int, head []byte, statusEn
 	return resp
 }
 
-// Release returns a response and its header buffer to their pools (api.FastPathHandler). MUST be
-// called after serveHit finishes writing; the response is invalid afterwards.
+// Release returns a response, its header buffer and any copied-out body to their pools
+// (api.FastPathHandler). MUST be called after serveHit finishes writing; the response is invalid
+// afterwards.
 func (f *FastPathHandler) Release(resp *api.FastPathResponse) {
 	if resp == nil {
 		return
@@ -628,6 +642,8 @@ func (f *FastPathHandler) Release(resp *api.FastPathResponse) {
 		// Oversized buffers are discarded (not returned to pool).
 		resp.BufPtr = nil
 	}
+	storage.ReleaseBody(resp.BodyPtr)
+	resp.BodyPtr = nil
 	resp.HeaderBuf = nil
 	resp.BuffersArr = [3][]byte{}
 	resp.Buffers = nil

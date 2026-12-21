@@ -277,9 +277,9 @@ type Storage struct {
 	WarmMaxBytes   ByteSize `yaml:"warm_max_bytes,omitempty" json:"warm_max_bytes,omitempty"`
 	// HotMmapSlab enables the mmap'd slab allocator for hot store body bytes
 	// on Linux (bodies from mmap'd regions instead of the Go heap); default
-	// false (Go heap). A hit on a slab-allocated body copies the body to the
-	// Go heap, because eviction recycles the slab memory. It has no effect on
-	// other platforms.
+	// false (Go heap). A hit on a slab-allocated body serves the body from a
+	// pooled buffer, because eviction recycles the slab memory. It has no
+	// effect on other platforms.
 	HotMmapSlab bool `yaml:"hot_mmap_slab,omitempty" json:"hot_mmap_slab,omitempty"`
 }
 

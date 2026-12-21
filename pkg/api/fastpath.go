@@ -267,8 +267,11 @@ type FastPathHandler interface {
 // Buffers layout: [0] = status line, [1] = header block, [2] = body.
 // Buffers[0] and [1] are slices of HeaderBuf — a pooled buffer. After
 // WriteTo returns, the caller calls FastPathHandler.Release to return
-// both HeaderBuf (via BufPtr) and this response to their pools.
-// Buffers[2] is obj.Body — owned by the cache, not pooled, not returned.
+// HeaderBuf (via BufPtr), a copied-out body (via BodyPtr) and this
+// response to their pools.
+// Buffers[2] is obj.Body, owned by the cache, or the copy the store made
+// of it in a pooled buffer when the stored body is slab memory that
+// eviction recycles; the copy is valid only until Release.
 //
 // BuffersArr is the fixed-size backing array for Buffers. net.Buffers.WriteTo
 // consumes the Buffers slice (advancing past the backing array via *v = (*v)[1:]),
@@ -283,7 +286,10 @@ type FastPathHandler interface {
 //
 // Unstable.
 type FastPathResponse struct {
-	BufPtr      *[]byte // original pool pointer for HeaderBuf, used by Release
+	BufPtr *[]byte // original pool pointer for HeaderBuf, used by Release
+	// BodyPtr is the pool handle of a body the store copied out, which Release hands
+	// back; nil when Buffers[2] is a stored body.
+	BodyPtr     *[]byte
 	CacheResult string
 	Source      string
 	// Pool is the upstream pool serving the hit, consumed by the

@@ -415,12 +415,13 @@ func (h *HotStore) Get(_ context.Context, key api.Key) (*api.Object, api.Source,
 // GetWithBody is Get for a caller that serves the body apart from the object. Such a caller gets
 // the stored object itself on every hit, never a clone, so the head it composes from the object
 // can be cached on the object instead of being rebuilt per hit. body is the body to serve when
-// the stored one is slab memory, which eviction recycles: obj.Body must not be read then. body is
-// nil when obj.Body can be served as it is.
+// the stored one is slab memory, which eviction recycles: obj.Body must not be read then. It is a
+// copy in a pooled buffer, which the caller hands back with ReleaseBody once the bytes have been
+// written or copied elsewhere. body is nil when obj.Body can be served as it is.
 //
 // The visited-entry branch repeats the one in Get so that Get keeps its shape;
 // TestHotStore_GetWithBody_Parity holds the two to the same result.
-func (h *HotStore) GetWithBody(ctx context.Context, key api.Key) (obj *api.Object, body []byte, src api.Source, _ error) {
+func (h *HotStore) GetWithBody(ctx context.Context, key api.Key) (obj *api.Object, body *[]byte, src api.Source, _ error) {
 	s := h.shard(key)
 
 	s.mu.RLock()
@@ -433,7 +434,7 @@ func (h *HotStore) GetWithBody(ctx context.Context, key api.Key) (obj *api.Objec
 	}
 	e.windowHits.Add(1)
 	stored := e.obj
-	body = h.detachedBody(e)
+	body = h.copiedBody(e)
 	s.mu.RUnlock()
 	if h.matchesActiveBan(stored) {
 		h.evictBanned(s, key, stored)
@@ -463,6 +464,15 @@ func (h *HotStore) detachedBody(e *hotEntry) []byte {
 	heapBody := make([]byte, len(e.obj.Body))
 	copy(heapBody, e.obj.Body)
 	return heapBody
+}
+
+// copiedBody is detachedBody for a body that will be served and dropped, never kept: the copy
+// comes from a pool (ReleaseBody), so a hit on it allocates nothing. MUST hold a read lock.
+func (h *HotStore) copiedBody(e *hotEntry) *[]byte {
+	if !e.bodySlab || len(e.obj.Body) == 0 {
+		return nil
+	}
+	return copyBody(e.obj.Body)
 }
 
 // notifyEvict fires the OnEvict callback for a backed entry being evicted, under the shard write

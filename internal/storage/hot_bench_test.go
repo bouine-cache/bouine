@@ -636,14 +636,31 @@ func BenchmarkGate_HotStore_Put_SurrogateIndexed(b *testing.B) {
 	}
 }
 
-// BenchmarkHotStore_Get_Hit_Slab measures a hit with the slab tier on. Off Linux the allocator is
-// a no-op and the hit is the plain one; on Linux the body lives in slab memory, which eviction may
-// free, so every hit heap-copies it.
-func BenchmarkHotStore_Get_Hit_Slab(b *testing.B) {
+// BenchmarkGate_HotStore_Get_SlabHit measures a hit whose body the slab placed. Eviction recycles
+// slab memory under readers, so Get hands out a heap copy in a clone: those two allocations are
+// the budget. The store is built through NewHotStoreSimulatedSlab so the path runs on every
+// platform.
+func BenchmarkGate_HotStore_Get_SlabHit(b *testing.B) {
+	s := NewHotStoreSimulatedSlab(HotConfig{MaxBytes: 256 << 20, NumShards: 16})
+	defer func() { _ = s.Close(context.Background()) }()
+	k := testkey.Hash([]byte("bench-slab-hit"))
+	_ = s.Put(context.Background(), k, obj(k, 1024))
+
+	b.ResetTimer()
+	b.ReportAllocs()
+	for b.Loop() {
+		_, _, _ = s.Get(context.Background(), k)
+	}
+}
+
+// BenchmarkGate_HotStore_Get_SlabFallbackHit measures a hit on a body the slab could not place
+// (above its largest size class). That body stays on the Go heap, which eviction never
+// invalidates, so it is served as it is: no copy, as without the slab.
+func BenchmarkGate_HotStore_Get_SlabFallbackHit(b *testing.B) {
 	s := NewHotStore(HotConfig{MaxBytes: 256 << 20, NumShards: 16, Slab: true})
 	defer func() { _ = s.Close(context.Background()) }()
-	k := testkey.Hash([]byte("bench-hit-slab"))
-	_ = s.Put(context.Background(), k, obj(k, 1024))
+	k := testkey.Hash([]byte("bench-slab-fallback-hit"))
+	_ = s.Put(context.Background(), k, obj(k, 1<<20+9))
 
 	b.ResetTimer()
 	b.ReportAllocs()

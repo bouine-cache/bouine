@@ -108,16 +108,18 @@ func (s *SlabAllocator) Close() error {
 	return nil
 }
 
-// Alloc returns a size-byte slice from the slab, or a Go-heap buffer when no slot is available;
-// success gives len == size with the slot's remaining space as cap, fallback gives cap == size.
-func (s *SlabAllocator) Alloc(size int) []byte {
+// Alloc returns a size-byte buffer and reports whether it is slab memory, which eviction
+// recycles and a reader must copy out. False means a Go-heap fallback: size is above the
+// largest class or no slot is available. Success gives len == size with the slot's remaining
+// space as cap, fallback gives cap == size.
+func (s *SlabAllocator) Alloc(size int) ([]byte, bool) {
 	if size <= 0 {
-		return nil
+		return nil, false
 	}
 	class := slabClass(size)
 	if class < 0 {
 		s.fallback.Add(1)
-		return make([]byte, size)
+		return make([]byte, size), false
 	}
 	cs := &s.classes[class]
 	hdrSize := int64(slabHeaderSize)
@@ -135,13 +137,13 @@ func (s *SlabAllocator) Alloc(size int) []byte {
 			start := offset + hdrSize
 			cs.mu.Unlock()
 			s.allocs.Add(1)
-			return r.data[start : start+int64(size) : offset+r.slotSize]
+			return r.data[start : start+int64(size) : offset+r.slotSize], true
 		}
 		if len(r.freeList) > 0 {
 			buf := s.allocFromRegion(cs, r, h, size)
 			cs.mu.Unlock()
 			s.allocs.Add(1)
-			return buf
+			return buf, true
 		}
 	}
 	// Slow path: scan other regions for a free slot.
@@ -152,7 +154,7 @@ func (s *SlabAllocator) Alloc(size int) []byte {
 			buf := s.allocFromRegion(cs, r, idx, size)
 			cs.mu.Unlock()
 			s.allocs.Add(1)
-			return buf
+			return buf, true
 		}
 	}
 	// All existing regions are full — try to grow.
@@ -165,12 +167,12 @@ func (s *SlabAllocator) Alloc(size int) []byte {
 			buf := s.allocFromRegion(cs, r, idx, size)
 			cs.mu.Unlock()
 			s.allocs.Add(1)
-			return buf
+			return buf, true
 		}
 	}
 	cs.mu.Unlock()
 	s.fallback.Add(1)
-	return make([]byte, size)
+	return make([]byte, size), false
 }
 
 // allocFromRegion pops a free slot from r and writes the header; MUST hold cs.mu — bump

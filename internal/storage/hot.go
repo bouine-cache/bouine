@@ -64,9 +64,12 @@ type HotStore struct {
 
 	// lastBanScan is when the last eager ban scan completed (UnixNano, atomic so Ban stays
 	// lock-free); Ban coalesces scans within banScanCoalesceWindow so a storm costs one scan.
-	lastBanScan    atomic.Int64
-	maxBytes       int64
-	mask           uint64
+	lastBanScan atomic.Int64
+	maxBytes    int64
+	mask        uint64
+	// slabAll marks every stored body as slab memory (hotEntry.bodySlab). Only
+	// NewHotStoreSimulatedSlab sets it, off Linux, where the allocator hands out nothing.
+	slabAll        bool
 	reaperInterval time.Duration
 	banTTL         time.Duration
 }
@@ -149,6 +152,9 @@ type hotEntry struct {
 	entry *evictor.Entry[api.Key]
 	// hasBackup: the object also exists in a slower tier; eviction prefers these (recoverable).
 	hasBackup bool
+	// bodySlab: obj.Body is slab memory, which eviction recycles under readers, so Get copies it
+	// out. A body the slab could not place stays on the Go heap and is served as it is.
+	bodySlab bool
 	// windowHits is a per-TTL-window access count on every Get (unlike Object.Hits, which only
 	// counts the SIEVE slow path); reset on Put; feeds the refresh popularity gate.
 	windowHits atomic.Int64
@@ -251,6 +257,19 @@ type HotConfig struct {
 
 // NewHotStore creates the sharded in-memory store and starts the sweeper.
 func NewHotStore(cfg HotConfig) *HotStore {
+	return newHotStore(cfg, false)
+}
+
+// NewHotStoreSimulatedSlab is NewHotStore with Slab set, for tests and gate benchmarks of the hit
+// path a slab store takes. Off Linux, where the slab allocator hands out nothing, it installs that
+// no-op allocator and marks every stored body as slab memory, so Get copies bodies out into clones
+// exactly as it does for slab-allocated bodies on Linux. On Linux it is NewHotStore with Slab set.
+func NewHotStoreSimulatedSlab(cfg HotConfig) *HotStore {
+	cfg.Slab = true
+	return newHotStore(cfg, true)
+}
+
+func newHotStore(cfg HotConfig, simulateSlab bool) *HotStore {
 	cfg.Logger = observability.ResolveLogger(cfg.Logger)
 	n := cfg.NumShards
 	if n <= 0 {
@@ -305,12 +324,16 @@ func NewHotStore(cfg HotConfig) *HotStore {
 	h.bans.ttl = banTTL
 	if cfg.Slab {
 		slab, err := NewSlabAllocator()
-		if err != nil {
+		switch {
+		case err != nil:
 			cfg.Logger.Warn("slab allocator init failed, falling back to Go heap", "error", err)
-		} else if slab.enabled() {
-			// Get copies a body only when a slab is installed, because eviction frees slab
-			// memory; a no-op allocator leaves bodies on the heap, which hits serve as they are.
+		case slab.enabled():
+			// Get copies out the bodies this allocator places, because eviction recycles slab
+			// memory (hotEntry.bodySlab). A no-op allocator places nothing and stays uninstalled.
 			h.slab = slab
+		case simulateSlab:
+			h.slab = slab
+			h.slabAll = true
 		}
 	}
 	h.wg.Add(2)
@@ -339,7 +362,7 @@ func (h *HotStore) Get(_ context.Context, key api.Key) (*api.Object, api.Source,
 	if e != nil && e.entry.Visited() {
 		e.windowHits.Add(1)
 		stored := e.obj
-		ret := h.detachBody(stored)
+		ret := h.detachBody(e)
 		s.mu.RUnlock()
 		if h.matchesActiveBan(ret) {
 			h.evictBanned(s, key, stored)
@@ -372,7 +395,7 @@ func (h *HotStore) Get(_ context.Context, key api.Key) (*api.Object, api.Source,
 	}
 	var ret *api.Object
 	if stored != nil {
-		ret = h.detachBody(stored)
+		ret = h.detachBody(e)
 	}
 	s.mu.Unlock()
 
@@ -389,15 +412,57 @@ func (h *HotStore) Get(_ context.Context, key api.Key) (*api.Object, api.Source,
 	return ret, api.SourceHot, nil
 }
 
-// detachBody returns a body safe to alias after unlock — as-is without slab (an immutable
-// cache-owned clone), heap-copied with slab (eviction can free it). MUST hold a read lock.
-func (h *HotStore) detachBody(obj *api.Object) *api.Object {
-	if h.slab == nil || len(obj.Body) == 0 {
-		return obj
+// GetWithBody is Get for a caller that serves the body apart from the object. Such a caller gets
+// the stored object itself on every hit, never a clone, so the head it composes from the object
+// can be cached on the object instead of being rebuilt per hit. body is the body to serve when
+// the stored one is slab memory, which eviction recycles: obj.Body must not be read then. body is
+// nil when obj.Body can be served as it is.
+//
+// The visited-entry branch repeats the one in Get so that Get keeps its shape;
+// TestHotStore_GetWithBody_Parity holds the two to the same result.
+func (h *HotStore) GetWithBody(ctx context.Context, key api.Key) (obj *api.Object, body []byte, src api.Source, _ error) {
+	s := h.shard(key)
+
+	s.mu.RLock()
+	e := s.entries[key]
+	if e == nil || !e.entry.Visited() {
+		// An entry not visited yet takes Get's write-locked path, which returns a body clone.
+		s.mu.RUnlock()
+		obj, src, err := h.Get(ctx, key)
+		return obj, nil, src, err
 	}
-	heapBody := make([]byte, len(obj.Body))
-	copy(heapBody, obj.Body)
-	return obj.CloneForReturn(heapBody)
+	e.windowHits.Add(1)
+	stored := e.obj
+	body = h.detachedBody(e)
+	s.mu.RUnlock()
+	if h.matchesActiveBan(stored) {
+		h.evictBanned(s, key, stored)
+		h.stats.misses.Add(1)
+		return nil, nil, "", nil
+	}
+	h.stats.hits.Add(1)
+	return stored, body, api.SourceHot, nil
+}
+
+// detachBody returns an object whose body outlives the entry: the stored object itself, which
+// eviction never invalidates, unless the body is slab memory that eviction recycles; then a clone
+// over a heap copy. MUST hold a read lock.
+func (h *HotStore) detachBody(e *hotEntry) *api.Object {
+	if body := h.detachedBody(e); body != nil {
+		return e.obj.CloneForReturn(body)
+	}
+	return e.obj
+}
+
+// detachedBody returns a heap copy of the entry's body when it is slab memory that eviction
+// recycles, and nil when the stored body can be served as it is. MUST hold a read lock.
+func (h *HotStore) detachedBody(e *hotEntry) []byte {
+	if !e.bodySlab || len(e.obj.Body) == 0 {
+		return nil
+	}
+	heapBody := make([]byte, len(e.obj.Body))
+	copy(heapBody, e.obj.Body)
+	return heapBody
 }
 
 // notifyEvict fires the OnEvict callback for a backed entry being evicted, under the shard write
@@ -460,32 +525,37 @@ func (h *HotStore) Put(_ context.Context, key api.Key, obj *api.Object) error {
 	// Slab alloc before the shard lock (its per-region mutex must not extend lock hold time); a
 	// failed Alloc falls back to a heap body. Always store a cache-owned clone: callers reuse
 	// response buffers and hit writevs alias the stored body zero-copy.
-	var ownedBody []byte // nil → CloneForStorage heap-copies obj.Body
-	if h.slab != nil && len(obj.Body) > 0 {
-		if slabBuf := h.slab.Alloc(len(obj.Body)); slabBuf != nil {
-			copy(slabBuf, obj.Body)
-			ownedBody = slabBuf
-		}
+	ownedBody, bodySlab := h.allocSlabBody(obj.Body)
+	return h.putStored(key, obj.CloneForStorage(ownedBody), bodySlab)
+}
+
+// allocSlabBody copies body into slab memory and reports it as slab-backed (hotEntry.bodySlab);
+// nil, false when the store has no live slab, the body is empty, or the slab could not place it.
+func (h *HotStore) allocSlabBody(body []byte) ([]byte, bool) {
+	if h.slab == nil || len(body) == 0 {
+		return nil, false
 	}
-	return h.putStored(key, obj.CloneForStorage(ownedBody))
+	buf, slab := h.slab.Alloc(len(body))
+	if !slab {
+		return nil, false
+	}
+	copy(buf, body)
+	return buf, true
 }
 
 // PutOwned is Put for callers handing over obj.Body — cache-owned, exact-size, immutable after
 // the call; aliasing it avoids a second clone (84.7% of inuse heap on the rc1 5krps profile).
 // Headers are still deep-cloned; slab still copies; an Alloc failure keeps the transferred body.
 func (h *HotStore) PutOwned(_ context.Context, key api.Key, obj *api.Object) error {
-	ownedBody := obj.Body
-	if h.slab != nil && len(obj.Body) > 0 {
-		if slabBuf := h.slab.Alloc(len(obj.Body)); slabBuf != nil {
-			copy(slabBuf, obj.Body)
-			ownedBody = slabBuf
-		}
+	ownedBody, bodySlab := h.allocSlabBody(obj.Body)
+	if ownedBody == nil {
+		ownedBody = obj.Body
 	}
-	return h.putStored(key, obj.CloneForStorage(ownedBody))
+	return h.putStored(key, obj.CloneForStorage(ownedBody), bodySlab)
 }
 
 //nolint:funlen // 52 statements: eviction loop is inherently linear; extracting would harm readability
-func (h *HotStore) putStored(key api.Key, stored *api.Object) error {
+func (h *HotStore) putStored(key api.Key, stored *api.Object, bodySlab bool) error {
 	size := objSize(stored)
 	s := h.shard(key)
 	shardIdx := int(key.Hash64() & h.mask) //nolint:gosec // mask < len(shards) ≤ 64, never overflows int
@@ -545,6 +615,7 @@ func (h *HotStore) putStored(key api.Key, stored *api.Object) error {
 	e := hotEntryPool.Get().(*hotEntry)
 	e.obj = stored
 	e.entry = se
+	e.bodySlab = bodySlab || h.slabAll
 	s.entries[key] = e
 	s.bytes += size
 	if h.surrIdx != nil {

@@ -6,10 +6,12 @@ import (
 	"context"
 	"io"
 	"net"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/assert"
@@ -307,6 +309,275 @@ func TestFastPathHandler_HitDoesNotTriggerSWR(t *testing.T) {
 	assert.Zero(t, calls, "a fresh HIT must not fire onStale")
 }
 
+// TestFastPath_SlabHitAllocatesOnlyTheBody pins what a hit costs on a store that copies bodies
+// out on Get (the slab): the heap body copy. The store hands the fast path the stored object
+// itself, so the response head is composed once per object and second and cached on it, as
+// without the slab. Not parallel: AllocsPerRun cannot run during parallel tests.
+func TestFastPath_SlabHitAllocatesOnlyTheBody(t *testing.T) {
+	store := storage.NewHotStoreSimulatedSlab(storage.HotConfig{MaxBytes: 1 << 20})
+	t.Cleanup(func() { _ = store.Close(context.Background()) })
+	fp := NewFastPathHandlerFromStore(store)
+
+	obj := &api.Object{
+		Key:        testkey.Key(1),
+		StatusCode: 200,
+		Header:     headerMap("Content-Type", "text/html", "Content-Length", "13"),
+		Body:       []byte("Hello, World!"),
+		BodySize:   13,
+		StoredAt:   time.Now(),
+		TTL:        600 * time.Second,
+	}
+	key := buildKeyFromRaw(&api.RawRequest{
+		Method: "GET",
+		Path:   "/",
+		Host:   "example.com",
+		Scheme: "http",
+	}, nil)
+	obj.Key = key
+	require.NoError(t, store.Put(context.Background(), key, obj))
+	req := &api.RawRequest{Method: "GET", Path: "/", Host: "example.com", Scheme: "http"}
+	now := time.Now()
+	hit := func(check bool) {
+		resp, ok := fp.TryHit(req, now)
+		if !ok {
+			t.Fatal("the stored object must hit")
+		}
+		if check && !bytes.Equal([]byte("Hello, World!"), resp.Buffers[2]) {
+			t.Fatalf("served body %q", resp.Buffers[2])
+		}
+		fp.Release(resp)
+	}
+	hit(true)
+
+	// No assertion runs inside the measured call: its arguments would be counted too.
+	allocs := testing.AllocsPerRun(100, func() { hit(false) })
+	assert.Equal(t, float64(1), allocs, "a slab hit allocates only its body copy")
+}
+
+// TestFastPath_SlabStaleHookGetsOwningObject: the stale hook may keep its object past the hit,
+// so on a store that hands the body apart it gets one that owns the body, with the bytes intact.
+func TestFastPath_SlabStaleHookGetsOwningObject(t *testing.T) {
+	store := storage.NewHotStoreSimulatedSlab(storage.HotConfig{MaxBytes: 1 << 20})
+	t.Cleanup(func() { _ = store.Close(context.Background()) })
+	var hooked *api.Object
+	var hookKey api.Key
+	fp := NewFastPathHandlerFromStore(store).WithOnStale(func(_ *api.RawRequest, key api.Key, stale *api.Object) {
+		hooked, hookKey = stale, key
+	})
+
+	req := &api.RawRequest{Method: "GET", Path: "/stale-slab", Host: "example.com", Scheme: "http"}
+	key := buildKeyFromRaw(req, nil)
+	stale := freshObj(time.Minute)
+	stale.Key = key
+	stale.StoredAt = time.Now().Add(-70 * time.Second)
+	stale.StaleWhileRevalidate = time.Minute
+	stale.Body = []byte("stale slab body")
+	require.NoError(t, store.Put(context.Background(), key, stale))
+
+	resp, ok := fp.TryHit(req, time.Now())
+	require.True(t, ok)
+	require.Equal(t, "STALE", resp.CacheResult)
+	fp.Release(resp)
+
+	require.NotNil(t, hooked, "a stale hit fires the hook")
+	assert.Equal(t, key, hookKey)
+	assert.Equal(t, stale.Body, hooked.Body)
+}
+
+// TestHandler_SlabHitAllocatesOnlyTheBody pins what a plain hit costs through the full handler on
+// a store that copies bodies out on Get (the slab): the heap body copy. The handler serves the
+// stored object with the body apart, so its response header is built once and cached on the
+// object, as without the slab. Not parallel: AllocsPerRun cannot run during parallel tests.
+func TestHandler_SlabHitAllocatesOnlyTheBody(t *testing.T) {
+	origin := func(ctx *fasthttp.RequestCtx) { ctx.SetStatusCode(200) }
+	h := NewHandler(HandlerConfig{
+		Upstream:   origin,
+		FastClient: &testFastClient{handler: origin},
+		Store:      storage.NewHotStoreSimulatedSlab(storage.HotConfig{MaxBytes: 1 << 20}),
+	})
+	t.Cleanup(func() { require.NoError(t, h.Close(context.Background())) })
+
+	ctx := testCtx("GET", "http://example.com/slab-hit")
+	key := h.buildKey(ctx)
+	obj := freshObj(time.Minute)
+	obj.Key = key
+	require.NoError(t, h.store.Put(context.Background(), key, obj))
+
+	serve := func() {
+		ctx.Response.Reset()
+		h.ServeRequest(ctx)
+	}
+	serve()
+	require.Equal(t, 200, ctx.Response.StatusCode())
+	require.Equal(t, "HIT", string(ctx.Response.Header.Peek("X-Cache")))
+	require.Equal(t, obj.Body, ctx.Response.Body())
+
+	allocs := testing.AllocsPerRun(100, serve)
+	assert.Equal(t, float64(1), allocs, "a slab hit through the handler allocates only its body copy")
+	serve()
+	assert.Equal(t, obj.Body, ctx.Response.Body())
+}
+
+// TestFastPath_SlabStoreServesVariantBody: the body a store hands apart is the one of the object
+// selected for the request, the variant on a Vary hit.
+func TestFastPath_SlabStoreServesVariantBody(t *testing.T) {
+	store := storage.NewHotStoreSimulatedSlab(storage.HotConfig{MaxBytes: 1 << 20})
+	t.Cleanup(func() { _ = store.Close(context.Background()) })
+	fp := NewFastPathHandlerFromStore(store)
+
+	reqBase := &api.RawRequest{Method: "GET", Path: "/vary-slab", Host: "example.com", Scheme: "http"}
+	primary := buildKeyFromRaw(reqBase, nil)
+	require.NoError(t, store.Put(context.Background(), primary, &api.Object{
+		Key:        primary,
+		StatusCode: 200,
+		Header:     headerMap(header.Vary, "Accept-Encoding"),
+		VaryValue:  "Accept-Encoding",
+		StoredAt:   time.Now(),
+		TTL:        time.Minute,
+	}))
+	reqGzip := &api.RawRequest{
+		Method: "GET", Path: "/vary-slab", Host: "example.com", Scheme: "http", NHeaders: 1,
+	}
+	reqGzip.Headers[0] = api.RawHeader{Key: "Accept-Encoding", Value: "gzip"}
+	variant := VariantKeyFromRaw(primary, "Accept-Encoding", reqGzip, nil)
+	require.NoError(t, store.Put(context.Background(), variant, &api.Object{
+		Key:        variant,
+		StatusCode: 200,
+		Header:     headerMap(header.Vary, "Accept-Encoding", header.ContentLength, "6"),
+		VaryValue:  "Accept-Encoding",
+		Body:       []byte("vbody"),
+		BodySize:   6,
+		StoredAt:   time.Now(),
+		TTL:        time.Minute,
+	}))
+
+	resp, ok := fp.TryHit(reqGzip, time.Now())
+	require.True(t, ok)
+	require.Equal(t, []byte("vbody"), resp.Buffers[2])
+	fp.Release(resp)
+}
+
+// TestFastPath_SlabBodySurvivesSlotReuse guards the bodyStore contract on a real slab: the fast
+// path serves the body the store handed apart, never the stored one, which eviction recycles. The
+// entry is evicted and its slab slot refilled with other bytes before the response body is read.
+// Linux only: elsewhere the slab is never installed.
+func TestFastPath_SlabBodySurvivesSlotReuse(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("slab allocator is Linux-only")
+	}
+	ctx := context.Background()
+	store := storage.NewHotStore(storage.HotConfig{MaxBytes: 1 << 20, Slab: true})
+	t.Cleanup(func() { _ = store.Close(ctx) })
+	fp := NewFastPathHandlerFromStore(store)
+
+	body := bytes.Repeat([]byte("A"), 200)
+	fill := func(k api.Key, c byte) *api.Object {
+		return &api.Object{
+			Key:        k,
+			StatusCode: 200,
+			Header:     headerMap("Content-Length", "200"),
+			Body:       bytes.Repeat([]byte{c}, 200),
+			BodySize:   200,
+			StoredAt:   time.Now(),
+			TTL:        time.Minute,
+		}
+	}
+	req := &api.RawRequest{Method: "GET", Path: "/", Host: "example.com", Scheme: "http"}
+	key := buildKeyFromRaw(req, nil)
+	others := make([]api.Key, 32)
+	for i := range others {
+		others[i] = testkey.Key(uint64(100000 + i))
+	}
+	now := time.Now()
+
+	for round := range 50 {
+		require.NoError(t, store.Put(ctx, key, fill(key, 'A')))
+		resp, hit := fp.TryHit(req, now)
+		require.True(t, hit, "round %d: the stored object must hit", round)
+		require.NoError(t, store.Delete(ctx, key))
+		for _, other := range others {
+			require.NoError(t, store.Put(ctx, other, fill(other, 'B')))
+		}
+		require.Equal(t, body, resp.Buffers[2],
+			"round %d: the response body outlives its slab slot", round)
+		fp.Release(resp)
+		for _, other := range others {
+			require.NoError(t, store.Delete(ctx, other))
+		}
+	}
+}
+
+// TestHandler_SlabStaleRefreshKeepsBody guards the slow path's stale refresh on a real slab: the
+// background revalidation keeps its object past the hit, so it must own its body while eviction
+// recycles the slab slot under it. Linux only: elsewhere the slab is never installed.
+func TestHandler_SlabStaleRefreshKeepsBody(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("slab allocator is Linux-only")
+	}
+	synctest.Test(t, func(t *testing.T) {
+		release := make(chan struct{})
+		started := make(chan struct{})
+		origin := func(ctx *fasthttp.RequestCtx) {
+			if string(ctx.Request.Header.Peek(header.IfNoneMatch)) == "" {
+				ctx.SetStatusCode(200)
+				return
+			}
+			close(started)
+			<-release
+			ctx.SetStatusCode(fasthttp.StatusNotModified)
+		}
+		store := storage.NewHotStore(storage.HotConfig{MaxBytes: 1 << 20, Slab: true})
+		h := NewHandler(HandlerConfig{
+			Upstream:   origin,
+			FastClient: &testFastClient{handler: origin},
+			Store:      store,
+		})
+		defer func() {
+			_ = h.Close(context.Background())
+			_ = store.Close(context.Background())
+		}()
+
+		ctx := testCtx("GET", "http://example.com/slab-stale")
+		key := h.buildKey(ctx)
+		body := bytes.Repeat([]byte("A"), 200)
+		stale := freshObj(time.Minute)
+		stale.Key = key
+		stale.Body = body
+		stale.StoredAt = time.Now().Add(-70 * time.Second)
+		stale.StaleWhileRevalidate = time.Minute
+		require.NoError(t, h.store.Put(context.Background(), key, stale))
+
+		h.ServeRequest(ctx)
+		require.Equal(t, "STALE", string(ctx.Response.Header.Peek("X-Cache")))
+		require.Equal(t, body, ctx.Response.Body())
+		<-started
+		synctest.Wait()
+
+		// The conditional fetch is in flight: recycle the stale body's slab slot under it. The
+		// slab fills each region by bump and only then reuses freed slots, so this fills one region.
+		require.NoError(t, store.Delete(context.Background(), key))
+		for i := range 1100 {
+			other := testkey.Key(uint64(200000 + i))
+			require.NoError(t, store.Put(context.Background(), other, &api.Object{
+				Key:        other,
+				StatusCode: 200,
+				Header:     headerMap("Content-Length", "200"),
+				Body:       bytes.Repeat([]byte("B"), 200),
+				BodySize:   200,
+				StoredAt:   time.Now(),
+				TTL:        time.Minute,
+			}))
+		}
+		close(release)
+		synctest.Wait()
+
+		refreshed, _, err := h.store.Get(context.Background(), key)
+		require.NoError(t, err)
+		require.NotNil(t, refreshed, "the 304 refresh stores the refreshed object")
+		require.Equal(t, body, refreshed.Body, "the refresh keeps the stale body it was handed")
+	})
+}
+
 func BenchmarkGate_FastPath_Hit(b *testing.B) {
 	store := storage.NewHotStore(storage.HotConfig{MaxBytes: 1 << 20})
 	fp := NewFastPathHandlerFromStore(store)
@@ -343,6 +614,55 @@ func BenchmarkGate_FastPath_Hit(b *testing.B) {
 	b.ResetTimer()
 	b.ReportAllocs()
 	for range b.N {
+		resp, ok := fp.TryHit(req, now)
+		if !ok {
+			b.Fatal("TryHit returned false")
+		}
+		fp.Release(resp)
+	}
+}
+
+// BenchmarkGate_FastPath_SlabHit measures a fast-path hit on a store that copies bodies out on
+// Get (the slab): the heap body copy, nothing else. The store hands the fast path the stored
+// object itself, so the response head is composed once per object and second and cached on it, as
+// it is without the slab. The store is built through NewHotStoreSimulatedSlab so the path runs on
+// every platform.
+func BenchmarkGate_FastPath_SlabHit(b *testing.B) {
+	store := storage.NewHotStoreSimulatedSlab(storage.HotConfig{MaxBytes: 1 << 20})
+	fp := NewFastPathHandlerFromStore(store)
+
+	obj := &api.Object{
+		Key:        testkey.Key(1),
+		StatusCode: 200,
+		Header:     headerMap("Content-Type", "text/html", "Content-Length", "13"),
+		Body:       []byte("Hello, World!"),
+		BodySize:   13,
+		StoredAt:   time.Now(),
+		TTL:        600 * time.Second,
+	}
+	key := buildKeyFromRaw(&api.RawRequest{
+		Method: "GET",
+		Path:   "/",
+		Host:   "example.com",
+		Scheme: "http",
+	}, nil)
+	obj.Key = key
+	if err := store.Put(context.Background(), key, obj); err != nil {
+		b.Fatalf("Put failed: %v", err)
+	}
+
+	req := &api.RawRequest{
+		Method:      "GET",
+		Path:        "/",
+		Host:        "example.com",
+		Scheme:      "http",
+		HTTPVersion: "HTTP/1.1",
+	}
+	now := time.Now()
+
+	b.ResetTimer()
+	b.ReportAllocs()
+	for b.Loop() {
 		resp, ok := fp.TryHit(req, now)
 		if !ok {
 			b.Fatal("TryHit returned false")

@@ -13,6 +13,7 @@ import (
 
 	"github.com/bouine-cache/bouine/internal/testutil/testkey"
 	"github.com/bouine-cache/bouine/pkg/api"
+	"github.com/bouine-cache/bouine/pkg/header"
 )
 
 func TestSlabAllocator_AllocFree(t *testing.T) {
@@ -28,7 +29,7 @@ func TestSlabAllocator_AllocFree(t *testing.T) {
 
 	sizes := []int{1, 100, 255, 256, 257, 1024, 4095, 4096, 10000, 65536, 100000, 262144, 500000, 1048576}
 	for _, size := range sizes {
-		buf := slab.Alloc(size)
+		buf, _ := slab.Alloc(size)
 		require.NotNil(t, buf)
 		require.Len(t, buf, size)
 		// Write to the entire buffer to verify it's writable.
@@ -83,7 +84,7 @@ func TestSlabAllocator_ReuseSlots(t *testing.T) {
 	// stay zero.
 	size := 100
 	for range 100 {
-		buf := slab.Alloc(size)
+		buf, _ := slab.Alloc(size)
 		require.NotNil(t, buf)
 		slab.Free(buf)
 	}
@@ -108,22 +109,19 @@ func TestSlabAllocator_Growable(t *testing.T) {
 	// the next alloc still succeeds by growing a new region.
 	size := 100 // fits in class 0 (256B - 16B header = 240B usable)
 	bufs := make([][]byte, 0, 2048)
-	// Alloc returns heap fallback (non-nil, cap==size) when the region
-	// cap is reached. Stop when we detect a heap fallback buffer.
-	for i := 0; i < 100000; i++ {
-		buf := slab.Alloc(size)
-		if buf == nil {
-			break
-		}
-		// Slab buffers have cap == slotSize - slabHeaderSize (248 for
-		// class 0). Heap fallback has cap == size (100).
-		if cap(buf) == size && len(bufs) > 0 {
+	// Alloc falls back to the Go heap once the class is full; stop at the first fallback.
+	for range 100000 {
+		buf, slabMem := slab.Alloc(size)
+		if buf == nil || !slabMem {
 			break
 		}
 		bufs = append(bufs, buf)
 	}
-	if len(bufs) <= 1024 {
-		t.Fatalf("expected more than 1024 allocs from growable slab, got %d", len(bufs))
+	// slabMaxRegionsPerClass * slabSlotsPerRegion; spelled out because both live in slab_linux.go.
+	const fullClass = 64 * 1024
+	if len(bufs) != fullClass {
+		t.Fatalf("expected a full class (%d allocs) before the heap fallback, got %d",
+			fullClass, len(bufs))
 	}
 	// Free all and verify they return cleanly.
 	for _, b := range bufs {
@@ -149,9 +147,10 @@ func TestSlabAllocator_OversizedFallback(t *testing.T) {
 	t.Cleanup(func() { _ = slab.Close() })
 
 	// Size larger than the biggest class (1MB) should fall back to heap.
-	buf := slab.Alloc(2 * 1024 * 1024)
+	buf, slabMem := slab.Alloc(2 * 1024 * 1024)
 	require.NotNil(t, buf)
 	require.Len(t, buf, 2*1024*1024)
+	require.False(t, slabMem, "a body above the largest class is heap memory")
 	// Freeing a heap buffer must be safe.
 	slab.Free(buf)
 
@@ -170,9 +169,10 @@ func TestSlabAllocator_NilAndZero(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = slab.Close() })
 
-	buf := slab.Alloc(0)
+	buf, slabMem := slab.Alloc(0)
 	require.Nil(t, buf)
-	buf = slab.Alloc(-1)
+	require.False(t, slabMem)
+	buf, _ = slab.Alloc(-1)
 	require.Nil(t, buf)
 	// Free of nil must not panic.
 	slab.Free(nil)
@@ -195,13 +195,13 @@ func TestSlabAllocator_DataIntegrity(t *testing.T) {
 	// test verifies that Alloc/Free recycle slots correctly and that
 	// the header is re-written on each Alloc.
 	size := 512
-	buf1 := slab.Alloc(size)
+	buf1, _ := slab.Alloc(size)
 	for i := range buf1 {
 		buf1[i] = 0xFF
 	}
 	slab.Free(buf1)
 
-	buf2 := slab.Alloc(size)
+	buf2, _ := slab.Alloc(size)
 	require.Len(t, buf2, size)
 	// Write new data to verify the buffer is writable after reuse.
 	for i := range buf2 {
@@ -225,7 +225,7 @@ func TestSlabAllocator_DoubleFree(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = slab.Close() })
 
-	buf := slab.Alloc(100)
+	buf, _ := slab.Alloc(100)
 	slab.Free(buf)
 	// Double-free must be a no-op: the magic was cleared on first Free,
 	// so the region scan in Free won't find a matching header and returns.
@@ -390,7 +390,9 @@ func TestSlabAllocator_NoOp(t *testing.T) {
 		s, err := NewSlabAllocator()
 		require.NoError(t, err)
 		require.NotNil(t, s)
-		assert.Nil(t, s.Alloc(1024))
+		buf, slabMem := s.Alloc(1024)
+		assert.Nil(t, buf)
+		assert.False(t, slabMem)
 		s.Free(nil)
 		s.FreeBatch(nil)
 		allocs, frees, fallback := s.Stats()
@@ -428,4 +430,130 @@ func TestHotStore_SlabNoopKeepsHitsZeroCopy(t *testing.T) {
 		_, _, _ = s.Get(context.Background(), k)
 	})
 	assert.Equal(t, float64(0), allocs, "a hit must not allocate when bodies live on the heap")
+}
+
+// TestHotStore_GetWithBody_Parity holds GetWithBody to Get on every kind of lookup, on every
+// platform: the two answer alike and count alike, and GetWithBody keeps handing out the stored
+// object itself with a slab body apart. Not parallel: AllocsPerRun cannot run during parallel
+// tests.
+func TestHotStore_GetWithBody_Parity(t *testing.T) {
+	ctx := context.Background()
+	body := []byte("body the slab placed")
+	fill := func() *HotStore {
+		s := NewHotStoreSimulatedSlab(HotConfig{MaxBytes: 1 << 20, NumShards: 4})
+		t.Cleanup(func() { _ = s.Close(ctx) })
+		slab := obj(testkey.Hash([]byte("with-body-slab")), 0)
+		slab.Body, slab.BodySize = body, int64(len(body))
+		require.NoError(t, s.PutOwned(ctx, slab.Key, slab))
+		emptyKey := testkey.Hash([]byte("with-body-empty"))
+		require.NoError(t, s.Put(ctx, emptyKey, obj(emptyKey, 0)))
+		banned := obj(testkey.Hash([]byte("with-body-banned")), 20)
+		banned.Header.Set(header.XBouineHost, "example.com")
+		banned.StoredAt = time.Now().Add(-time.Hour)
+		require.NoError(t, s.Put(ctx, banned.Key, banned))
+		return s
+	}
+	slabKey := testkey.Hash([]byte("with-body-slab"))
+	emptyKey := testkey.Hash([]byte("with-body-empty"))
+	bannedKey := testkey.Hash([]byte("with-body-banned"))
+	missingKey := testkey.Hash([]byte("with-body-missing"))
+
+	byGet, byGetWithBody := fill(), fill()
+	lookups := []func(s *HotStore) *api.Object{
+		func(s *HotStore) *api.Object { got, _, _ := s.Get(ctx, slabKey); return got },
+		func(s *HotStore) *api.Object { got, _, _ := s.Get(ctx, emptyKey); return got },
+		func(s *HotStore) *api.Object { got, _, _ := s.Get(ctx, missingKey); return got },
+		func(s *HotStore) *api.Object { got, _, _ := s.Get(ctx, bannedKey); return got },
+	}
+	for _, lookup := range lookups {
+		for range 2 {
+			require.Equal(t, lookup(byGet) != nil, lookup(byGetWithBody) != nil)
+		}
+	}
+	_, err := byGet.Ban(ctx, api.BanExpr{HostRegex: `example\.com`, CreatedAt: time.Now()})
+	require.NoError(t, err)
+	_, err = byGetWithBody.Ban(ctx, api.BanExpr{HostRegex: `example\.com`, CreatedAt: time.Now()})
+	require.NoError(t, err)
+	require.Nil(t, lookups[3](byGet), "the ban evicts on Get")
+	require.Nil(t, lookups[3](byGetWithBody), "the ban evicts on GetWithBody")
+
+	require.Equal(t, byGet.Stats(), byGetWithBody.Stats(),
+		"both count hits, misses and evictions alike")
+
+	s := fill()
+
+	// An entry a sweep has passed is no longer visited: GetWithBody defers to Get, which marks it
+	// again and returns a body clone.
+	s.shard(slabKey).entries[slabKey].entry.ClearVisited()
+	cold, coldBody, src, err := s.GetWithBody(ctx, slabKey)
+	require.NoError(t, err)
+	require.Equal(t, api.SourceHot, src)
+	require.NotNil(t, cold)
+	require.Nil(t, coldBody)
+	require.Equal(t, body, cold.Body)
+
+	var served *api.Object
+	for range 3 {
+		got, servedBody, src, err := s.GetWithBody(ctx, slabKey)
+		require.NoError(t, err)
+		require.Equal(t, api.SourceHot, src)
+		require.Equal(t, body, servedBody, "the body comes apart, intact")
+		if served != nil {
+			require.Same(t, served, got, "every hit gets the stored object itself")
+		}
+		served = got
+	}
+	require.NotSame(t, cold, served)
+
+	allocs := testing.AllocsPerRun(100, func() {
+		_, _, _, _ = s.GetWithBody(ctx, slabKey)
+	})
+	assert.Equal(t, float64(1), allocs, "a hit on a slab body allocates only the body copy")
+
+	empty, emptyBody, src, err := s.GetWithBody(ctx, emptyKey)
+	require.NoError(t, err)
+	require.Equal(t, api.SourceHot, src)
+	require.NotNil(t, empty)
+	assert.Nil(t, emptyBody, "an object without a slab body is served as it is")
+
+	missing, missingBody, src, err := s.GetWithBody(ctx, missingKey)
+	require.NoError(t, err)
+	assert.Nil(t, missing)
+	assert.Nil(t, missingBody)
+	assert.Equal(t, api.Source(""), src)
+}
+
+// TestHotStore_SlabFallbackBodyServedAsIs pins the other side of the rule: a body the slab could
+// not place (above its largest size class) is Go heap memory, which eviction never invalidates, so
+// Get and GetWithBody serve the stored object itself, with no body apart. Linux only: elsewhere
+// the slab is never installed.
+func TestHotStore_SlabFallbackBodyServedAsIs(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("slab allocator is Linux-only")
+	}
+	s := NewHotStore(HotConfig{MaxBytes: 16 << 20, NumShards: 4, Slab: true})
+	t.Cleanup(func() { _ = s.Close(context.Background()) })
+
+	k := testkey.Hash([]byte("slab-fallback-hit"))
+	bodySize := 1<<20 + 9
+	require.NoError(t, s.Put(context.Background(), k, obj(k, bodySize)))
+
+	first, src, err := s.Get(context.Background(), k)
+	require.NoError(t, err)
+	require.Equal(t, api.SourceHot, src)
+	require.Len(t, first.Body, bodySize)
+	second, _, err := s.Get(context.Background(), k)
+	require.NoError(t, err)
+	require.Same(t, first, second, "a heap body is served as it is, not cloned")
+
+	apart, apartBody, apartSrc, err := s.GetWithBody(context.Background(), k)
+	require.NoError(t, err)
+	require.Equal(t, api.SourceHot, apartSrc)
+	require.Same(t, first, apart)
+	assert.Nil(t, apartBody, "a heap body is served through the object, not apart")
+
+	allocs := testing.AllocsPerRun(100, func() {
+		_, _, _ = s.Get(context.Background(), k)
+	})
+	assert.Equal(t, float64(0), allocs, "a hit on a heap body must not allocate")
 }

@@ -1412,11 +1412,14 @@ func (h *Handler) ServeRequest(ctx *fasthttp.RequestCtx) {
 	}
 
 	now := time.Now()
-	primaryKey, key, obj, resolver, src := h.lookup(ctx)
+	// body is obj's body served apart from it, which the store does when the stored body is slab
+	// memory that eviction recycles (lookup): obj.Body must not be read then, and anything that
+	// keeps or reads the object beyond the plain serve gets ownedObject.
+	primaryKey, key, obj, resolver, body, src := h.lookup(ctx)
 	// A stored partial that this request did not ask for is treated as
 	// absent, so no later path can serve it or fall back to it.
 	if isStoredPartial(obj) && !repeatsRange(&ctx.Request.Header, obj) {
-		obj = nil
+		obj, body = nil, nil
 	}
 
 	// Fast path: evaluate via direct Peek, avoiding the headerFromCtx allocation. A full
@@ -1446,29 +1449,29 @@ func (h *Handler) ServeRequest(ctx *fasthttp.RequestCtx) {
 			// existed in passthrough — fixed there too). Same triple gate as the 200 path.
 			if disp.Decision == StaleHit && disp.Object.StaleWhileRevalidate > 0 && h.isOwnerOrUnmanaged(key) {
 				ri := requestInfoFromCtx(ctx)
-				h.triggerBgRevalidate(ri, key, disp.Object)
+				h.triggerBgRevalidate(ri, key, ownedObject(obj, body))
 			}
 			return
 		}
 		// Range requests need the full RequestInfo for ServeRange.
 		if hasRangeHeader(ctx) {
 			ri := requestInfoFromCtx(ctx)
-			if h.serveRange(&ctxResponseWriter{ctx}, ri, disp.Object, disp.Decision == StaleHit, now) {
+			if h.serveRange(&ctxResponseWriter{ctx}, ri, ownedObject(obj, body), disp.Decision == StaleHit, now) {
 				setSourceUserValue(ctx, src)
 				return
 			}
 		}
-		h.serveObject(ctx, disp.Object, now, cacheRes, src)
+		h.serveObjectBody(ctx, obj, body, now, cacheRes, src)
 		if disp.Decision == StaleHit && disp.Object.StaleWhileRevalidate > 0 && h.isOwnerOrUnmanaged(key) {
 			ri := requestInfoFromCtx(ctx)
-			h.triggerBgRevalidate(ri, key, disp.Object)
+			h.triggerBgRevalidate(ri, key, ownedObject(obj, body))
 		}
 	case Miss:
 		if h.logCacheKeys {
 			ctx.SetUserValue("cacheKey", key)
 		}
 		ri := requestInfoFromCtx(ctx)
-		h.handleCacheMiss(ctx, primaryKey, key, obj, resolver, now, src, ri)
+		h.handleCacheMiss(ctx, primaryKey, key, ownedObject(obj, body), resolver, now, src, ri)
 	case Revalidate:
 		if h.logCacheKeys {
 			ctx.SetUserValue("cacheKey", key)
@@ -1479,7 +1482,7 @@ func (h *Handler) ServeRequest(ctx *fasthttp.RequestCtx) {
 			return
 		}
 		ri := requestInfoFromCtx(ctx)
-		h.revalidate(ctx, primaryKey, key, disp.Object, now, src, ri)
+		h.revalidate(ctx, primaryKey, key, ownedObject(obj, body), now, src, ri)
 	case Bypass:
 		if h.logCacheKeys {
 			ctx.SetUserValue("cacheKey", key)
@@ -1852,26 +1855,39 @@ func (h *Handler) serveResolver304(ctx *fasthttp.RequestCtx, resolver *api.Objec
 // the serving tier's source. On a variant miss obj is nil and resolver carries the primary-key
 // resolver — usable for a validator-reuse attempt (RFC 9111 §4.3.1) even though the response
 // itself can never be selected for this request.
-func (h *Handler) lookup(ctx *fasthttp.RequestCtx) (primaryKey api.Key, lookupKey api.Key, obj, resolver *api.Object, src api.Source) {
+// lookup resolves the cache key and stored object, accounting for Vary secondary keys; body is the
+// served object's body handed apart by the store (getWithBody), nil when it owns its body.
+func (h *Handler) lookup(ctx *fasthttp.RequestCtx) (primaryKey api.Key, lookupKey api.Key, obj, resolver *api.Object, body []byte, src api.Source) {
 	primaryKey = h.buildKey(ctx)
-	obj, src, err := h.store.Get(ctx, primaryKey)
+	obj, body, src, err := h.getWithBody(ctx, primaryKey)
 	if err != nil {
 		h.logger.Warn("cache lookup error",
 			"upstream_pool", h.logUpstreamPool(), "route", h.routeName,
 			"key", primaryKey, "error", err)
 	}
 	if obj == nil || obj.VaryValue == "" {
-		return primaryKey, primaryKey, obj, nil, src
+		return primaryKey, primaryKey, obj, nil, body, src
 	}
 	vk := VariantKeyFast(primaryKey, obj.VaryValue, &ctx.Request.Header, h.policy)
 	if vk == primaryKey {
-		return primaryKey, primaryKey, obj, nil, src
+		return primaryKey, primaryKey, obj, nil, body, src
 	}
-	vobj, vsrc, verr := h.store.Get(ctx, vk)
+	vobj, vbody, vsrc, verr := h.getWithBody(ctx, vk)
 	if verr == nil && vobj != nil {
-		return primaryKey, vk, vobj, nil, vsrc
+		return primaryKey, vk, vobj, nil, vbody, vsrc
 	}
-	return primaryKey, vk, nil, obj, src
+	// The resolver outlives this lookup on the miss path: it must own its body.
+	return primaryKey, vk, nil, ownedObject(obj, body), nil, src
+}
+
+// getWithBody fetches key from the store. On a bodyStore the body comes apart from the object,
+// and obj.Body must then not be read (HotStore.GetWithBody); body is nil otherwise.
+func (h *Handler) getWithBody(ctx context.Context, key api.Key) (obj *api.Object, body []byte, src api.Source, err error) {
+	if bs, ok := h.store.(bodyStore); ok {
+		return bs.GetWithBody(ctx, key)
+	}
+	obj, src, err = h.store.Get(ctx, key)
+	return obj, nil, src, err
 }
 
 // isOwnerOrUnmanaged reports whether this node owns key, or the handler is single-node/
@@ -2062,6 +2078,12 @@ const (
 // and dynamic fields); later hits CopyTo it (one bulk copyArgs instead of N SetCanonical).
 // Only Age/X-Cache/Warning are set per request; SetBodyRaw is zero-copy.
 func (h *Handler) serveObject(ctx *fasthttp.RequestCtx, obj *api.Object, now time.Time, result cacheResult, src api.Source) {
+	h.serveObjectBody(ctx, obj, obj.Body, now, result, src)
+}
+
+// serveObjectBody is serveObject with the body served apart from the object: body is nil when the
+// object owns its body (see lookup).
+func (h *Handler) serveObjectBody(ctx *fasthttp.RequestCtx, obj *api.Object, body []byte, now time.Time, result cacheResult, src api.Source) {
 	dst := &ctx.Response.Header
 
 	// Pre-built header for CopyTo: one bulk copy replaces per-header SetCanonical calls.
@@ -2097,7 +2119,7 @@ func (h *Handler) serveObject(ctx *fasthttp.RequestCtx, obj *api.Object, now tim
 
 	ctx.SetStatusCode(obj.StatusCode)
 	if !bytes.Equal(ctx.Method(), []byte("HEAD")) {
-		ctx.Response.SetBodyRaw(obj.Body) // #nosec G705 -- obj.Body is an immutable cached origin response
+		ctx.Response.SetBodyRaw(servedBody(obj, body)) // #nosec G705 -- obj.Body is an immutable cached origin response
 	}
 	h.applyResponseRewrites(dst)
 }

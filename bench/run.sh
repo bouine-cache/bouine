@@ -43,6 +43,10 @@
 # Gate budgets (allocs/op, keyed by the suffix after BenchmarkGate_):
 #   Evaluate_Hit:                     0
 #   HotStore_Get_Hit:                 0
+#   HotStore_Get_SlabHit:             2  (slab body: eviction recycles slab memory under
+#                                      readers, so Get hands out a heap copy in a clone)
+#   HotStore_Get_SlabFallbackHit:     0  (body the slab could not place is Go heap memory,
+#                                      served as it is)
 #   Handler_CacheHit_ReusableWriter:  0  (zero-alloc hit path achieved)
 #   Handler_CacheMiss_Cacheable:      18  (batch2: raw-header precheck, no
 #                                      unique-key interning, sharded singleflight;
@@ -68,6 +72,10 @@
 #   Cachaner_EvictBounded:             0
 #   FastPath_Hit:                     0
 #   FastPath_HitWithWrite:            0  (includes WriteTo consumption)
+#   FastPath_SlabHit:                 1  (the heap body copy alone: the store hands the fast
+#                                      path the stored object with the body apart, so the
+#                                      response head is composed once per object and second
+#                                      and cached on it, as without the slab)
 #   RoutedFastPath_Hit:               0  (issue #696 routed wrapper: route
 #                                      resolution before every fast-path hit;
 #                                      index-loop walk, no maps, no state)
@@ -147,6 +155,20 @@ GATE_BENCH='^BenchmarkGate_'
 declare -A BUDGETS=(
     [Evaluate_Hit]=0
     [HotStore_Get_Hit]=0
+    # Slab hit path (storage.hot_mmap_slab). Eviction recycles slab memory
+    # under readers, so a hit on a slab body has to serve a heap copy.
+    # Get hands the copy out in a clone: two allocations by design, and
+    # TestHotStore_SlabConcurrentGetEviction pins why the copy exists.
+    # The fast path asks for the copy apart from the stored object
+    # (HotStore.GetWithBody) and pays one. Before it did, every hit got a
+    # clone of its own and re-serialized the response head on it: six
+    # allocations. A body the slab could not place is heap memory and is
+    # served as it is. Both storage benches run on every platform:
+    # HotStore_Get_SlabHit is built through NewHotStoreSimulatedSlab, and
+    # the fallback bench is the plain store where the slab is not
+    # installed. Measured on linux/arm64 and darwin/arm64 with Go 1.27.5.
+    [HotStore_Get_SlabHit]=2
+    [HotStore_Get_SlabFallbackHit]=0
     [HotStore_KeysBySurrogate_Indexed]=1
     [HotStore_KeysBySurrogate_Scan]=40
     [HotStore_Put_SurrogateIndexed]=11
@@ -159,6 +181,7 @@ declare -A BUDGETS=(
     [Cachaner_AccessSlowPath]=0
     [Cachaner_EvictBounded]=0
     [FastPath_Hit]=0
+    [FastPath_SlabHit]=1
     [FastPath_Hit_SyncCDC]=0
     [FastPath_HitWithWrite]=0
     [RoutedFastPath_Hit]=0

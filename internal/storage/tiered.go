@@ -424,7 +424,7 @@ func (t *TieredStore) Get(ctx context.Context, key api.Key) (*api.Object, api.So
 
 // GetWithBody is the hot tier's GetWithBody (HotStore.GetWithBody). An object served from the warm
 // tier owns its heap body, so body is nil for it.
-func (t *TieredStore) GetWithBody(ctx context.Context, key api.Key) (*api.Object, []byte, api.Source, error) {
+func (t *TieredStore) GetWithBody(ctx context.Context, key api.Key) (*api.Object, *[]byte, api.Source, error) {
 	obj, body, src, err := t.hot.GetWithBody(ctx, key)
 	if err != nil || obj != nil {
 		return obj, body, src, err

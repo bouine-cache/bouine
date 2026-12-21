@@ -38,6 +38,44 @@ func BenchmarkGate_Handler_CacheHit_ReusableWriter(b *testing.B) {
 	}
 }
 
+// BenchmarkGate_Handler_SlabHit measures a hit through the full handler on a store that copies
+// bodies out on Get (the slab): the copy comes from a pool and is taken into the response before it
+// goes back, so the hit allocates nothing, as without the slab. The store is built through
+// NewHotStoreSimulatedSlab so the path runs on every platform.
+func BenchmarkGate_Handler_SlabHit(b *testing.B) {
+	upstream := func(ctx *fasthttp.RequestCtx) {
+		ctx.Response.Header.Set(header.CacheControl, "max-age=3600")
+		ctx.Response.Header.Set(header.ETag, `"bench"`)
+		ctx.SetStatusCode(200)
+		_, _ = ctx.Write(make([]byte, 1024))
+	}
+	store := storage.NewHotStoreSimulatedSlab(storage.HotConfig{
+		MaxBytes:  256 << 20,
+		NumShards: 16,
+	})
+	h := NewHandler(HandlerConfig{Upstream: upstream, FastClient: &testFastClient{handler: upstream}, Store: store})
+
+	ctx := testCtx("GET", "http://bench.local/hit")
+	serveRequest(h, ctx)
+	if respHeader(ctx, header.XCache) != "MISS" {
+		b.Fatal("warmup should be MISS")
+	}
+	// The first hit finds the stored object not visited yet and gets a clone of it; the ones after
+	// it get the stored object with the body apart, as a hit in production does.
+	ctx.Response.Reset()
+	h.ServeRequest(ctx)
+	if respHeader(ctx, header.XCache) != "HIT" {
+		b.Fatal("second request should be HIT")
+	}
+
+	b.ResetTimer()
+	b.ReportAllocs()
+	for b.Loop() {
+		ctx.Response.Reset()
+		h.ServeRequest(ctx)
+	}
+}
+
 func BenchmarkHandler_CacheMiss(b *testing.B) {
 	upstream := func(ctx *fasthttp.RequestCtx) {
 		ctx.Response.Header.Set(header.CacheControl, "no-store")

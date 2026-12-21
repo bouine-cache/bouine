@@ -309,11 +309,22 @@ func TestFastPathHandler_HitDoesNotTriggerSWR(t *testing.T) {
 	assert.Zero(t, calls, "a fresh HIT must not fire onStale")
 }
 
-// TestFastPath_SlabHitAllocatesOnlyTheBody pins what a hit costs on a store that copies bodies
-// out on Get (the slab): the heap body copy. The store hands the fast path the stored object
-// itself, so the response head is composed once per object and second and cached on it, as
-// without the slab. Not parallel: AllocsPerRun cannot run during parallel tests.
-func TestFastPath_SlabHitAllocatesOnlyTheBody(t *testing.T) {
+// pooledAllocLimit is how many allocations a test may see per call on a path that hands pooled
+// buffers back, for each buffer: none. The race detector discards one buffer in four at random on
+// its way back to a pool, so under it the next call may have to make new ones.
+func pooledAllocLimit(pooledBuffers int) float64 {
+	if !raceBuild {
+		return 0
+	}
+	return float64(2 * pooledBuffers)
+}
+
+// TestFastPath_SlabHitDoesNotAllocate pins what a hit costs on a store that copies bodies out on
+// Get (the slab): nothing. The copy comes from a pool and goes back with Release, and the store
+// hands the fast path the stored object itself, so the response head is composed once per object
+// and second and cached on it, as without the slab. Not parallel: AllocsPerRun cannot run during
+// parallel tests.
+func TestFastPath_SlabHitDoesNotAllocate(t *testing.T) {
 	store := storage.NewHotStoreSimulatedSlab(storage.HotConfig{MaxBytes: 1 << 20})
 	t.Cleanup(func() { _ = store.Close(context.Background()) })
 	fp := NewFastPathHandlerFromStore(store)
@@ -337,25 +348,77 @@ func TestFastPath_SlabHitAllocatesOnlyTheBody(t *testing.T) {
 	require.NoError(t, store.Put(context.Background(), key, obj))
 	req := &api.RawRequest{Method: "GET", Path: "/", Host: "example.com", Scheme: "http"}
 	now := time.Now()
-	hit := func(check bool) {
+	// The first hit finds the entry not visited yet and takes Get's clone, which owns its body.
+	resp, ok := fp.TryHit(req, now)
+	require.True(t, ok)
+	fp.Release(resp)
+
+	resp, ok = fp.TryHit(req, now)
+	require.True(t, ok)
+	require.Equal(t, obj.Body, resp.Buffers[2])
+	require.NotNil(t, resp.BodyPtr, "the body served is the store's copy, which Release hands back")
+	fp.Release(resp)
+	assert.Nil(t, resp.BodyPtr, "Release hands the copy back")
+
+	// A head the fast path composes on the fly, for a second the object has no composed head for
+	// yet, comes with the copy as well.
+	resp, ok = fp.TryHit(req, now.Add(time.Minute))
+	require.True(t, ok)
+	require.NotNil(t, resp.BodyPtr, "a response composed on the fly owns the copy")
+	fp.Release(resp)
+	assert.Nil(t, resp.BodyPtr)
+
+	// No assertion runs inside the measured call: its arguments would be counted too.
+	hit := func() {
 		resp, ok := fp.TryHit(req, now)
 		if !ok {
 			t.Fatal("the stored object must hit")
 		}
-		if check && !bytes.Equal([]byte("Hello, World!"), resp.Buffers[2]) {
-			t.Fatalf("served body %q", resp.Buffers[2])
+		fp.Release(resp)
+	}
+	assert.LessOrEqual(t, testing.AllocsPerRun(100, hit), pooledAllocLimit(2),
+		"a slab hit allocates nothing of its own")
+}
+
+// TestFastPath_SlabHeadRequestReturnsCopy: a HEAD hit sends no body, and still hands the copy the
+// store made back on Release, so a HEAD hit costs nothing to repeat.
+func TestFastPath_SlabHeadRequestReturnsCopy(t *testing.T) {
+	store := storage.NewHotStoreSimulatedSlab(storage.HotConfig{MaxBytes: 1 << 20})
+	t.Cleanup(func() { _ = store.Close(context.Background()) })
+	fp := NewFastPathHandlerFromStore(store)
+
+	head := &api.RawRequest{Method: "HEAD", Path: "/head", Host: "example.com", Scheme: "http"}
+	obj := freshObj(time.Minute)
+	obj.Key = buildKeyFromRaw(head, nil)
+	require.NoError(t, store.Put(context.Background(), obj.Key, obj))
+
+	// The first hit finds the entry not visited yet and takes Get's clone.
+	resp, ok := fp.TryHit(head, time.Now())
+	require.True(t, ok)
+	fp.Release(resp)
+
+	resp, ok = fp.TryHit(head, time.Now())
+	require.True(t, ok)
+	require.Empty(t, resp.Buffers[2], "a HEAD response carries no body")
+	require.Zero(t, resp.BytesOut)
+	require.NotNil(t, resp.BodyPtr)
+	fp.Release(resp)
+	assert.Nil(t, resp.BodyPtr)
+
+	hit := func() {
+		resp, ok := fp.TryHit(head, time.Now())
+		if !ok {
+			t.Fatal("the stored object must hit")
 		}
 		fp.Release(resp)
 	}
-	hit(true)
-
-	// No assertion runs inside the measured call: its arguments would be counted too.
-	allocs := testing.AllocsPerRun(100, func() { hit(false) })
-	assert.Equal(t, float64(1), allocs, "a slab hit allocates only its body copy")
+	assert.LessOrEqual(t, testing.AllocsPerRun(100, hit), pooledAllocLimit(2),
+		"a slab HEAD hit allocates nothing of its own")
 }
 
-// TestFastPath_SlabStaleHookGetsOwningObject: the stale hook may keep its object past the hit,
-// so on a store that hands the body apart it gets one that owns the body, with the bytes intact.
+// TestFastPath_SlabStaleHookGetsOwningObject: the stale hook may keep its object past the hit, so
+// on a store that hands the body apart it gets one that owns the body. The hit's copy goes back to
+// its pool at Release and later hits overwrite it; the hooked body stays intact.
 func TestFastPath_SlabStaleHookGetsOwningObject(t *testing.T) {
 	store := storage.NewHotStoreSimulatedSlab(storage.HotConfig{MaxBytes: 1 << 20})
 	t.Cleanup(func() { _ = store.Close(context.Background()) })
@@ -381,14 +444,27 @@ func TestFastPath_SlabStaleHookGetsOwningObject(t *testing.T) {
 
 	require.NotNil(t, hooked, "a stale hit fires the hook")
 	assert.Equal(t, key, hookKey)
-	assert.Equal(t, stale.Body, hooked.Body)
+	require.Equal(t, stale.Body, hooked.Body)
+
+	other := &api.RawRequest{Method: "GET", Path: "/stale-slab-other", Host: "example.com", Scheme: "http"}
+	fresh := freshObj(time.Minute)
+	fresh.Key = buildKeyFromRaw(other, nil)
+	fresh.Body = bytes.Repeat([]byte("X"), len(stale.Body))
+	require.NoError(t, store.Put(context.Background(), fresh.Key, fresh))
+	for range 20 {
+		resp, hit := fp.TryHit(other, time.Now())
+		require.True(t, hit)
+		fp.Release(resp)
+	}
+	assert.Equal(t, stale.Body, hooked.Body, "the hook keeps a body of its own, not the hit's copy")
 }
 
-// TestHandler_SlabHitAllocatesOnlyTheBody pins what a plain hit costs through the full handler on
-// a store that copies bodies out on Get (the slab): the heap body copy. The handler serves the
-// stored object with the body apart, so its response header is built once and cached on the
-// object, as without the slab. Not parallel: AllocsPerRun cannot run during parallel tests.
-func TestHandler_SlabHitAllocatesOnlyTheBody(t *testing.T) {
+// TestHandler_SlabHitDoesNotAllocate pins what a plain hit costs through the full handler on a
+// store that copies bodies out on Get (the slab): nothing. The handler serves the stored object
+// with the body apart, so its response header is built once and cached on the object, as without
+// the slab, and it takes the copy into the response: the copy goes back to its pool when the
+// request ends. Not parallel: AllocsPerRun cannot run during parallel tests.
+func TestHandler_SlabHitDoesNotAllocate(t *testing.T) {
 	origin := func(ctx *fasthttp.RequestCtx) { ctx.SetStatusCode(200) }
 	h := NewHandler(HandlerConfig{
 		Upstream:   origin,
@@ -412,14 +488,31 @@ func TestHandler_SlabHitAllocatesOnlyTheBody(t *testing.T) {
 	require.Equal(t, "HIT", string(ctx.Response.Header.Peek("X-Cache")))
 	require.Equal(t, obj.Body, ctx.Response.Body())
 
-	allocs := testing.AllocsPerRun(100, serve)
-	assert.Equal(t, float64(1), allocs, "a slab hit through the handler allocates only its body copy")
+	assert.LessOrEqual(t, testing.AllocsPerRun(100, serve), pooledAllocLimit(2),
+		"a slab hit through the handler allocates nothing of its own")
 	serve()
-	assert.Equal(t, obj.Body, ctx.Response.Body())
+	require.Equal(t, obj.Body, ctx.Response.Body())
+
+	// The response must not depend on the copy: later hits of the same size class take its buffer
+	// back and fill it with their own body.
+	served := append([]byte(nil), ctx.Response.Body()...)
+	other := testCtx("GET", "http://example.com/slab-hit-other")
+	otherKey := h.buildKey(other)
+	otherObj := freshObj(time.Minute)
+	otherObj.Key = otherKey
+	otherObj.Body = bytes.Repeat([]byte("X"), len(obj.Body))
+	require.NoError(t, h.store.Put(context.Background(), otherKey, otherObj))
+	for range 20 {
+		other.Response.Reset()
+		h.ServeRequest(other)
+		require.Equal(t, otherObj.Body, other.Response.Body())
+	}
+	assert.Equal(t, served, ctx.Response.Body(), "a response outlives the reuse of its copy's buffer")
 }
 
 // TestFastPath_SlabStoreServesVariantBody: the body a store hands apart is the one of the object
-// selected for the request, the variant on a Vary hit.
+// selected for the request, the variant on a Vary hit. The primary object's copy goes back at
+// once, so repeating the hit allocates nothing.
 func TestFastPath_SlabStoreServesVariantBody(t *testing.T) {
 	store := storage.NewHotStoreSimulatedSlab(storage.HotConfig{MaxBytes: 1 << 20})
 	t.Cleanup(func() { _ = store.Close(context.Background()) })
@@ -432,6 +525,8 @@ func TestFastPath_SlabStoreServesVariantBody(t *testing.T) {
 		StatusCode: 200,
 		Header:     headerMap(header.Vary, "Accept-Encoding"),
 		VaryValue:  "Accept-Encoding",
+		Body:       []byte("primary"),
+		BodySize:   7,
 		StoredAt:   time.Now(),
 		TTL:        time.Minute,
 	}))
@@ -451,10 +546,82 @@ func TestFastPath_SlabStoreServesVariantBody(t *testing.T) {
 		TTL:        time.Minute,
 	}))
 
+	hit := func() {
+		resp, ok := fp.TryHit(reqGzip, time.Now())
+		if !ok {
+			t.Fatal("the variant must hit")
+		}
+		fp.Release(resp)
+	}
+	for range 3 {
+		hit()
+	}
 	resp, ok := fp.TryHit(reqGzip, time.Now())
 	require.True(t, ok)
 	require.Equal(t, []byte("vbody"), resp.Buffers[2])
 	fp.Release(resp)
+	// One allocation is the variant hit's own, on a plain store as well.
+	assert.LessOrEqual(t, testing.AllocsPerRun(100, hit), float64(1)+pooledAllocLimit(3),
+		"a variant hit on a copying store leaves no copy behind")
+}
+
+// TestFastPath_SlabDeclinedHitsReturnTheCopy: when the fast path declines a request after the
+// store copied a body out, the copy goes straight back, so repeating the request allocates nothing.
+func TestFastPath_SlabDeclinedHitsReturnTheCopy(t *testing.T) {
+	cases := []struct {
+		name string
+		obj  func() *api.Object
+		path string
+	}{
+		{
+			name: "stored partial",
+			obj: func() *api.Object {
+				obj := freshObj(time.Minute)
+				obj.StatusCode = fasthttp.StatusPartialContent
+				return obj
+			},
+			path: "/slab-partial",
+		},
+		{
+			name: "stale beyond its lifetime",
+			obj: func() *api.Object {
+				obj := freshObj(time.Minute)
+				obj.ETag = ""
+				obj.StoredAt = time.Now().Add(-time.Hour)
+				return obj
+			},
+			path: "/slab-expired",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			store := storage.NewHotStoreSimulatedSlab(storage.HotConfig{MaxBytes: 1 << 20})
+			t.Cleanup(func() { _ = store.Close(context.Background()) })
+			fp := NewFastPathHandlerFromStore(store)
+
+			req := &api.RawRequest{Method: "GET", Path: tc.path, Host: "example.com", Scheme: "http"}
+			obj := tc.obj()
+			obj.Key = buildKeyFromRaw(req, nil)
+			obj.Body = []byte("declined body")
+			obj.BodySize = int64(len(obj.Body))
+			require.NoError(t, store.Put(context.Background(), obj.Key, obj))
+
+			// The first request finds the entry not visited yet and takes Get's clone.
+			_, ok := fp.TryHit(req, time.Now())
+			require.False(t, ok, "the fast path must decline")
+
+			declined := func() {
+				resp, ok := fp.TryHit(req, time.Now())
+				if ok {
+					fp.Release(resp)
+					t.Fatal("the fast path must decline")
+				}
+			}
+			declined()
+			assert.LessOrEqual(t, testing.AllocsPerRun(100, declined), pooledAllocLimit(1),
+				"a declined request hands its copy back instead of leaving it behind")
+		})
+	}
 }
 
 // TestFastPath_SlabBodySurvivesSlotReuse guards the bodyStore contract on a real slab: the fast
@@ -623,10 +790,10 @@ func BenchmarkGate_FastPath_Hit(b *testing.B) {
 }
 
 // BenchmarkGate_FastPath_SlabHit measures a fast-path hit on a store that copies bodies out on
-// Get (the slab): the heap body copy, nothing else. The store hands the fast path the stored
-// object itself, so the response head is composed once per object and second and cached on it, as
-// it is without the slab. The store is built through NewHotStoreSimulatedSlab so the path runs on
-// every platform.
+// Get (the slab). The store hands the fast path the stored object itself, with the body in a copy
+// from a pool that goes back with the response, so the response head is composed once per object
+// and second and cached on it and the hit allocates nothing, as without the slab. The store is
+// built through NewHotStoreSimulatedSlab so the path runs on every platform.
 func BenchmarkGate_FastPath_SlabHit(b *testing.B) {
 	store := storage.NewHotStoreSimulatedSlab(storage.HotConfig{MaxBytes: 1 << 20})
 	fp := NewFastPathHandlerFromStore(store)

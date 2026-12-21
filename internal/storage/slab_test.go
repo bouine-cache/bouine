@@ -434,8 +434,8 @@ func TestHotStore_SlabNoopKeepsHitsZeroCopy(t *testing.T) {
 
 // TestHotStore_GetWithBody_Parity holds GetWithBody to Get on every kind of lookup, on every
 // platform: the two answer alike and count alike, and GetWithBody keeps handing out the stored
-// object itself with a slab body apart. Not parallel: AllocsPerRun cannot run during parallel
-// tests.
+// object itself with a pooled copy of the slab body apart. Not parallel: AllocsPerRun cannot run
+// during parallel tests.
 func TestHotStore_GetWithBody_Parity(t *testing.T) {
 	ctx := context.Background()
 	body := []byte("body the slab placed")
@@ -494,21 +494,24 @@ func TestHotStore_GetWithBody_Parity(t *testing.T) {
 
 	var served *api.Object
 	for range 3 {
-		got, servedBody, src, err := s.GetWithBody(ctx, slabKey)
+		got, copied, src, err := s.GetWithBody(ctx, slabKey)
 		require.NoError(t, err)
 		require.Equal(t, api.SourceHot, src)
-		require.Equal(t, body, servedBody, "the body comes apart, intact")
+		require.Equal(t, body, *copied, "the body comes apart, intact")
 		if served != nil {
 			require.Same(t, served, got, "every hit gets the stored object itself")
 		}
 		served = got
+		ReleaseBody(copied)
 	}
 	require.NotSame(t, cold, served)
 
 	allocs := testing.AllocsPerRun(100, func() {
-		_, _, _, _ = s.GetWithBody(ctx, slabKey)
+		_, copied, _, _ := s.GetWithBody(ctx, slabKey)
+		ReleaseBody(copied)
 	})
-	assert.Equal(t, float64(1), allocs, "a hit on a slab body allocates only the body copy")
+	assert.Less(t, allocs, float64(1),
+		"a hit on a slab body allocates nothing: its copy comes from a pool and goes back")
 
 	empty, emptyBody, src, err := s.GetWithBody(ctx, emptyKey)
 	require.NoError(t, err)

@@ -643,19 +643,22 @@ func (h *Handler) config(ctx *fasthttp.RequestCtx) {
 	_, timeRange := parseTimeRange(string(ctx.QueryArgs().Peek("range")))
 	var rawJSON string
 	var rawYAML string
+	var sections []templates.ConfigSection
 	if h.cfg.Config != nil {
-		if b, err := json.MarshalIndent(h.cfg.Config, "", "  "); err == nil {
+		view := h.cfg.Config.Redacted()
+		if b, err := json.MarshalIndent(&view, "", "  "); err == nil {
 			rawJSON = string(b)
 		}
-		if b, err := yaml.Marshal(h.cfg.Config); err == nil {
+		if b, err := yaml.Marshal(&view); err == nil {
 			rawYAML = string(b)
 		}
+		sections = templates.BuildConfigSections(&view)
 	}
 	hotBytes, hotEntries, hotMax, warmBytes, warmEntries, warmMax, _ := h.storeStats()
 	h.render(ctx, templates.Config(templates.ConfigData{
 		LayoutProps:  h.layoutProps("config", "Config", timeRange),
 		ConfigPath:   h.cfg.ConfigPath,
-		Sections:     templates.BuildConfigSections(h.cfg.Config),
+		Sections:     sections,
 		RawJSON:      rawJSON,
 		RawYAML:      rawYAML,
 		HotBytes:     hotBytes,

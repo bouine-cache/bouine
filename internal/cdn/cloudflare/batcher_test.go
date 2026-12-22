@@ -10,7 +10,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	cf "github.com/bouine-cache/bouine/internal/cloudflare"
+	cf "github.com/bouine-cache/bouine/internal/cdn/cloudflare"
 )
 
 // recordingFlush records all items it receives, grouped by call.

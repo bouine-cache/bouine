@@ -75,9 +75,10 @@ func TestBuildNearCache_LogsSettingsInEffect(t *testing.T) {
 	e.cfg.Experimental.NearCache.MaxTTL = 0
 	near := e.buildNearCache(true)
 	require.NotNil(t, near)
-	assert.Contains(t, logs.String(),
-		fmt.Sprintf("max_bytes=%d max_ttl=%s", near.MaxBytes(), near.MaxTTL()))
+	assert.Contains(t, logs.String(), fmt.Sprintf("max_bytes=%d max_object_size=%d max_ttl=%s",
+		near.MaxBytes(), near.MaxObjectBytes(), near.MaxTTL()))
 	assert.EqualValues(t, 32<<20, near.MaxBytes())
+	assert.EqualValues(t, 2<<20, near.MaxObjectBytes())
 	assert.NotContains(t, logs.String(), "max_bytes=0 ", "the raw zero must not be reported")
 }
 

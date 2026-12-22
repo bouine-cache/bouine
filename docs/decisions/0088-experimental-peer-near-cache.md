@@ -92,7 +92,13 @@ Safety model (fail-closed at every doubt):
    to (and exempt from every ban it is exempt from), and the served
    `Age` stays the owner's truth.
 6. **Bounded blast radius**: `max_bytes` per node (default 32 MiB,
-   capped at 256 MiB), fresh-only serving, `max_ttl` as the staleness
+   capped at 256 MiB); `max_object_size` (default 2 MiB; the body of
+   a copy is never larger than half of `max_bytes`), with the near
+   store spread over few enough shards that each shard's budget holds
+   the largest copy twice, counting 8 KiB for the store's overhead on
+   each copy; a copy the store would charge more than the largest size
+   plus that allowance for is refused, so a copy never pushes every
+   other entry out of its shard; fresh-only serving, `max_ttl` as the staleness
    bound that holds even without invalidation propagation, all
    validation-capped; the near store's lazy-ban TTL is capped at
    `max_ttl` + the admission window (not the main store's 24 h — a ban

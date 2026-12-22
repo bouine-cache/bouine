@@ -35,6 +35,7 @@ experimental:
     routes: ["/api", "/ssr"]        # allowlist; empty = nowhere (fail-closed)
     max_bytes: 64MiB   # per node, default 32MiB, validation cap 256MiB
     max_ttl: 10s       # staleness bound, default 10s, validation cap 5m
+    max_object_size: 2MiB  # largest body that is copied, default 2MiB
 ```
 
 `routes` is the allowlist of route names the feature may act on
@@ -65,6 +66,18 @@ set of 21 MiB of body bytes:
 | 16 MiB | 418 us | 522 |
 | 32 MiB (the default) | 341 us | 43 |
 | 64 MiB | 328 us | 26 |
+
+`max_object_size` bounds the body of a near copy (default 2 MiB). A
+larger body is fetched from the owner on every request, so it never
+displaces many small copies. The body of a copy is never larger than
+half of `max_bytes`. The store spreads its budget over a number of
+shards. That number is kept low enough for each shard's budget to
+hold the largest copy twice, counting an allowance of 8 KiB for what
+the store adds to each entry. The allowance covers an ordinary
+response. A response whose headers are so large that the store would
+charge more than the largest size plus the allowance for the copy is
+not copied at all, because such a copy would push every other entry
+out of its shard.
 
 The feature only acts in strong cluster mode: an enabled-but-inert
 config (no cluster) logs a warning at startup.

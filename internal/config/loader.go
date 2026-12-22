@@ -317,6 +317,13 @@ func (c *Config) validateNearCache(ec *errCollector) {
 	if nc.MaxTTL > maxNearCacheTTL {
 		ec.addf("experimental.near_cache.max_ttl", "must be <= %v (staleness bound), got %v", maxNearCacheTTL, nc.MaxTTL)
 	}
+	if nc.MaxObjectSize < 0 {
+		ec.addf("experimental.near_cache.max_object_size", "must be >= 0, got %v", int64(nc.MaxObjectSize))
+	}
+	if nc.MaxObjectSize > maxNearCacheBytes {
+		ec.addf("experimental.near_cache.max_object_size", "must be <= %v, the largest store a node may have, got %v", maxNearCacheBytes,
+			int64(nc.MaxObjectSize))
+	}
 	// Route allowlist (ADR-0088 am #2): an empty list is VALID — it is
 	// the fail-closed rollout shape (the near path runs nowhere; the
 	// engine logs the inert warning) — but a listed name that matches

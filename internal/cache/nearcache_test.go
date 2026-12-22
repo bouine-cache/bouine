@@ -3,6 +3,7 @@ package cache
 import (
 	"context"
 	"errors"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -223,6 +224,108 @@ func TestNearCache_InvalidationSurfaces(t *testing.T) {
 		var disabled *NearCache
 		assert.NotPanics(t, func() { disabled.RefreshSurrogate(t.Context(), "prod-hot", 1024) })
 	})
+}
+
+// TestNearCache_SizeLimit pins the largest body a near copy may hold:
+// the configured value, the 2 MiB default, and never more than half of
+// the byte budget. A body that cannot be copied leaves no trace in the
+// popularity list.
+func TestNearCache_SizeLimit(t *testing.T) {
+	t.Parallel()
+	key := BuildKey(mustRequestInfo(t, "http://example.com/sized"), nil)
+	now := time.Now()
+
+	// copied builds a near cache with the size limit, offers it one
+	// body of the given size, and reports whether the copy exists.
+	copied := func(limit int64, body int) bool {
+		n := NewNearCache(NearCacheConfig{MaxTTL: time.Minute, MaxObjectBytes: limit})
+		obj := nearTestObject(key, time.Minute)
+		obj.Body = make([]byte, body)
+		obj.BodySize = int64(body)
+		armAdmitMemo(n, key)
+		n.Admit(t.Context(), key, obj, now)
+		_, ok := n.Lookup(t.Context(), key, now)
+		return ok
+	}
+
+	assert.True(t, copied(0, 2<<20), "a body of exactly the default is copied")
+	assert.False(t, copied(0, 2<<20+1), "a body one byte over the default is not copied")
+	assert.True(t, copied(16<<10, 16<<10))
+	assert.False(t, copied(16<<10, 16<<10+1), "the configured limit is honored")
+
+	t.Run("the body of a copy stays under half of the budget", func(t *testing.T) {
+		n := NewNearCache(NearCacheConfig{MaxBytes: 1 << 20, MaxObjectBytes: 4 << 20})
+		assert.EqualValues(t, 512<<10-8<<10, n.MaxObjectBytes())
+		// Two copies of the largest size leave room for the store's
+		// own bookkeeping in between.
+		assert.LessOrEqual(t, 2*(n.MaxObjectBytes()+nearEntryOverhead), int64(1<<20))
+		armAdmitMemo(n, key)
+		obj := nearTestObject(key, time.Minute)
+		obj.Body = make([]byte, 600<<10)
+		n.Admit(t.Context(), key, obj, now)
+		_, ok := n.Lookup(t.Context(), key, now)
+		assert.False(t, ok)
+		obj = nearTestObject(key, time.Minute)
+		obj.Body = make([]byte, n.MaxObjectBytes())
+		n.Admit(t.Context(), key, obj, now)
+		_, ok = n.Lookup(t.Context(), key, now)
+		assert.True(t, ok, "a body at the limit is copied")
+	})
+
+	t.Run("headers count towards what the store charges", func(t *testing.T) {
+		n := NewNearCache(NearCacheConfig{MaxBytes: 256 << 10, MaxObjectBytes: 1 << 10})
+		armAdmitMemo(n, key)
+		obj := nearTestObject(key, time.Minute)
+		obj.Body = make([]byte, 1<<10)
+		obj.Header.Set("X-Large", strings.Repeat("x", 40<<10))
+		n.Admit(t.Context(), key, obj, now)
+		_, ok := n.Lookup(t.Context(), key, now)
+		assert.False(t, ok, "a copy the store charges above the limit plus the allowance is refused")
+	})
+
+	t.Run("an oversize answer does not arm the popularity gate", func(t *testing.T) {
+		n := NewNearCache(NearCacheConfig{MaxTTL: time.Minute})
+		oversize := nearTestObject(key, time.Minute)
+		oversize.Body = make([]byte, 2<<20+1)
+		n.Admit(t.Context(), key, oversize, now)
+		n.Admit(t.Context(), key, nearTestObject(key, time.Minute), now)
+		_, ok := n.Lookup(t.Context(), key, now)
+		assert.False(t, ok, "the first copyable answer still only arms the gate")
+		n.Admit(t.Context(), key, nearTestObject(key, time.Minute), now)
+		_, ok = n.Lookup(t.Context(), key, now)
+		assert.True(t, ok)
+	})
+}
+
+// TestNearStoreShards pins the near store's shard count: each shard keeps
+// at least twice the largest copy and the store's overhead for it, within
+// the CPU-count bound, so a copy never evicts everything else from its
+// shard. The hot store cannot keep an object larger than a shard's share
+// of its budget.
+func TestNearStoreShards(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		budget, maxObject int64
+		cpus              int
+		want              int
+	}{
+		{32 << 20, 2 << 20, 64, 4},
+		{32 << 20, 2 << 20, 16, 4},
+		{32 << 20, 2 << 20, 4, 4},
+		{32 << 20, 2 << 20, 12, 4},
+		{64 << 20, 2 << 20, 64, 8},
+		{32 << 20, 1 << 10, 64, 64},
+		{8 << 20, 2 << 20, 64, 1},
+		{4 << 20, 2 << 20, 64, 1},
+		{1 << 20, 512 << 10, 64, 1},
+	} {
+		limit := nearSizeLimit(tc.maxObject, tc.budget)
+		got := nearStoreShards(tc.budget, limit, tc.cpus)
+		assert.Equal(t, tc.want, got, "budget %d, largest copy %d, %d CPUs", tc.budget, tc.maxObject, tc.cpus)
+		assert.GreaterOrEqual(t, tc.budget/int64(got), 2*(limit+nearEntryOverhead),
+			"each shard keeps twice the largest copy and its overhead: budget %d, %d shards", tc.budget, got)
+		assert.LessOrEqual(t, got, tc.cpus, "never more shards than the store's own CPU bound allows")
+	}
 }
 
 // TestNearCache_AdmitKeepsOwnerSideStoredAt pins the ban-exemption
@@ -737,6 +840,7 @@ func TestNearCache_ZeroConfigAppliesDefaults(t *testing.T) {
 	// 32 MiB holds the hot set of a three-node cluster at 12,000
 	// requests per second; 16 MiB did not.
 	assert.EqualValues(t, 32<<20, n.MaxBytes(), "max_bytes zero applies the built-in default")
+	assert.EqualValues(t, 2<<20, n.MaxObjectBytes(), "max_object_size zero applies the built-in default")
 	assert.Equal(t, nearMaxTTLDefault, n.MaxTTL(), "max_ttl zero applies the built-in default")
 
 	hot, ok := n.store.(*storage.HotStore)

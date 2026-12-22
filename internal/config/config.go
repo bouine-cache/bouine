@@ -144,6 +144,11 @@ type NearCacheConfig struct {
 	// propagation, a near copy cannot outlive it. Zero applies the
 	// built-in default (10s); validation caps it.
 	MaxTTL time.Duration `yaml:"max_ttl,omitempty" json:"max_ttl,omitempty"`
+	// MaxObjectSize bounds the body size of a near copy: a peer answer
+	// with a larger body is never copied and keeps being fetched from
+	// the owner. Zero applies the built-in default (2 MiB). A copy is
+	// never larger than half of max_bytes, whatever this says.
+	MaxObjectSize ByteSize `yaml:"max_object_size,omitempty" json:"max_object_size,omitempty"`
 }
 
 // Listen enumerates the listener addresses. Empty strings disable.

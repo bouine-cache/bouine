@@ -1321,6 +1321,13 @@ const (
 	headerValueHeader  int64 = 16 // string header in values slice (ptr + len)
 )
 
+// ObjectCharge returns the bytes the hot store charges for obj: its
+// body, its headers and the bookkeeping of one entry. The store enforces
+// its byte budget and its shard budgets with this measure.
+func ObjectCharge(obj *api.Object) int64 {
+	return objSize(obj)
+}
+
 func objSize(obj *api.Object) int64 {
 	size := int64(len(obj.Body)) +
 		objectStructSize + hotEntrySize + sieveEntrySize + mapPerEntryOverhead

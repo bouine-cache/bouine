@@ -11,6 +11,7 @@ import (
 	"github.com/cloudflare/cloudflare-go/v4/cache"
 	"github.com/cloudflare/cloudflare-go/v4/option"
 
+	"github.com/bouine-cache/bouine/internal/cdn"
 	"github.com/bouine-cache/bouine/pkg/header"
 )
 
@@ -82,21 +83,22 @@ func (p *TokenPool) Next() (token string, index int) {
 // MarkRateLimited marks the token at the given index as rate-limited for
 // the cooldown duration. The pool will skip this token until the cooldown
 // expires. If retryAfter is non-zero, it overrides the default cooldown.
+// The rotation callback runs without the pool lock held, so it may read the pool.
 func (p *TokenPool) MarkRateLimited(index int, retryAfter time.Duration) {
 	if index < 0 || index >= len(p.tokens) {
 		return
 	}
 	p.mu.Lock()
-	defer p.mu.Unlock()
-
 	dur := p.cooldownDur
 	if retryAfter > 0 && retryAfter < 5*time.Minute {
 		dur = retryAfter
 	}
 	p.cooldowns[index] = time.Now().Add(dur)
+	onRotate := p.onRotate
+	p.mu.Unlock()
 
-	if p.onRotate != nil {
-		p.onRotate(index)
+	if onRotate != nil {
+		onRotate(index)
 	}
 }
 
@@ -168,7 +170,7 @@ func (m *multiTokenPurger) Purge(
 	if errors.As(err, &apiErr) && apiErr.StatusCode == 429 {
 		var retryAfter time.Duration
 		if apiErr.Response != nil {
-			retryAfter = parseRetryAfterValue(apiErr.Response.Header.Get(header.RetryAfter))
+			retryAfter = cdn.RetryAfter(apiErr.Response.Header.Get(header.RetryAfter), time.Now())
 		}
 		m.pool.MarkRateLimited(tokenIdx, retryAfter)
 	}

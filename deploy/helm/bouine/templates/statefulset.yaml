@@ -113,6 +113,13 @@ spec:
                   name: {{ .Values.cloudflare.apiTokenSecretName }}
                   key: {{ .Values.cloudflare.apiTokenSecretKey | default "CF_API_TOKEN" }}
             {{- end }}
+            {{- if and .Values.fastly .Values.fastly.apiTokenSecretName }}
+            - name: FASTLY_API_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.fastly.apiTokenSecretName }}
+                  key: {{ .Values.fastly.apiTokenSecretKey | default "FASTLY_API_TOKEN" }}
+            {{- end }}
           ports:
             {{- /* containerPorts derive from config.listen so a listen override keeps routing, probes, and policy coherent (issue #586). An empty address disables the plane (and its derived wiring). */}}
             {{- $httpPort := include "bouine.listenPort" (dict "key" "http" "value" .Values.config.listen.http) }}

@@ -236,12 +236,12 @@ func TestRuleUpstreamHigh5xx(t *testing.T) {
 
 func TestRuleCDNNotConfigured(t *testing.T) {
 	t.Parallel()
-	data := InsightData{Config: baseConfig(), CFStatus: CFStatus{Enabled: false}}
+	data := InsightData{Config: baseConfig(), CDNStatus: CDNStatus{Enabled: false}}
 	ins := ruleCDNNotConfigured(data)
 	require.NotNil(t, ins)
 	assert.Equal(t, SeverityLow, ins.Severity)
 
-	data.CFStatus.Enabled = true
+	data.CDNStatus.Enabled = true
 	ins = ruleCDNNotConfigured(data)
 	require.Nil(t, ins)
 }
@@ -303,7 +303,7 @@ func TestEvaluateSortsBySeverity(t *testing.T) {
 		RouteStats: []observability.RouteStat{
 			routeStats("api", 200, 50, 0, 25),
 		},
-		CFStatus: CFStatus{Enabled: false},
+		CDNStatus: CDNStatus{Enabled: false},
 	}
 	results := e.Evaluate(t.Context(), data)
 	if len(results) < 2 {
@@ -717,29 +717,29 @@ func TestRuleClusterBroadcastFailures(t *testing.T) {
 func TestRuleCDNLastError(t *testing.T) {
 	t.Parallel()
 	data := InsightData{
-		Config:   baseConfig(),
-		CFStatus: CFStatus{Enabled: true, LastError: "rate limited"},
+		Config:    baseConfig(),
+		CDNStatus: CDNStatus{Enabled: true, LastError: "rate limited"},
 	}
 	ins := ruleCDNLastError(data)
 	require.NotNil(t, ins)
 
-	data.CFStatus.LastError = ""
+	data.CDNStatus.LastError = ""
 	ins = ruleCDNLastError(data)
 	require.Nil(t, ins)
 
-	data.CFStatus.LastError = "rate limited"
-	data.CFStatus.Enabled = false
+	data.CDNStatus.LastError = "rate limited"
+	data.CDNStatus.Enabled = false
 	ins = ruleCDNLastError(data)
 	require.Nil(t, ins)
 }
 
 func TestRuleCDNPurgeSkipped(t *testing.T) {
 	t.Parallel()
-	data := InsightData{Config: baseConfig(), CFPurgeSkipped: 3}
+	data := InsightData{Config: baseConfig(), CDNPurgeSkipped: 3}
 	ins := ruleCDNPurgeSkipped(data)
 	require.NotNil(t, ins)
 
-	data.CFPurgeSkipped = 0
+	data.CDNPurgeSkipped = 0
 	ins = ruleCDNPurgeSkipped(data)
 	require.Nil(t, ins)
 }

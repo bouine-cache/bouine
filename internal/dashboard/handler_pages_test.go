@@ -221,9 +221,9 @@ func TestHandler_Insights_WithAllClosures(t *testing.T) {
 			},
 			VaryCapHitsFn:       func() int64 { return 5 },
 			BroadcastFailuresFn: func() int64 { return 2 },
-			CFPurgeSkippedFn:    func() int64 { return 1 },
-			CFStatusFn: func() templates.CFStatusCard {
-				return templates.CFStatusCard{Enabled: true, ZoneID: "zone1"}
+			CDNPurgeSkippedFn:   func() int64 { return 1 },
+			CDNStatusFn: func() []templates.CDNStatusCard {
+				return []templates.CDNStatusCard{{Provider: "Cloudflare", Enabled: true, ScopeLabel: "zone", ScopeID: "zone1"}}
 			},
 			Config: &config.Config{Routes: []config.Route{{Name: "api", Pool: "origin1"}}},
 		},
@@ -237,13 +237,11 @@ func TestHandler_Insights_WithAllClosures(t *testing.T) {
 	require.Equal(t, fasthttp.StatusOK, ctx.Response.StatusCode())
 }
 
-// TestHandler_CFStatusWired asserts the Cloudflare card the engine
-// supplies actually reaches both surfaces that consume it: the
-// invalidation page card (last error / last success / circuit / DLQ)
-// and the insight engine input that drives ruleCDNLastError. Before
-// this wiring the engine dropped every status field except
-// enabled/zone/async/lag, so the CDN error insight could never fire.
-func TestHandler_CFStatusWired(t *testing.T) {
+// TestHandler_CDNStatusWired asserts the provider card the engine supplies
+// reaches both surfaces that consume it: the invalidation page card
+// (last error / last success / circuit / queue depth) and the insight
+// engine input that drives ruleCDNLastError.
+func TestHandler_CDNStatusWired(t *testing.T) {
 	t.Parallel()
 	rings := observability.NewRings("self")
 	h := &Handler{
@@ -251,17 +249,19 @@ func TestHandler_CFStatusWired(t *testing.T) {
 			Token:  "test",
 			Rings:  rings,
 			Logger: observability.NoopLogger{},
-			CFStatusFn: func() templates.CFStatusCard {
-				return templates.CFStatusCard{
-					Enabled:       true,
-					ZoneID:        "zone1",
-					Async:         true,
-					LastError:     "429 too many requests",
-					LastSuccessAt: "2026-09-09T12:00:00Z",
-					LastLagMs:     42,
-					CircuitState:  "open",
-					DLQDepth:      3,
-				}
+			CDNStatusFn: func() []templates.CDNStatusCard {
+				return []templates.CDNStatusCard{{
+					Provider:     "Cloudflare",
+					Enabled:      true,
+					ScopeLabel:   "zone",
+					ScopeID:      "zone1",
+					Async:        true,
+					LastError:    "429 too many requests",
+					LastSuccess:  "2026-09-09T12:00:00Z",
+					LastLagMs:    42,
+					CircuitState: "open",
+					DLQDepth:     3,
+				}}
 			},
 		},
 		auth: newSessionAuth("test"),
@@ -281,8 +281,11 @@ func TestHandler_CFStatusWired(t *testing.T) {
 
 	merged, peers := h.agg.Collect(context.Background())
 	data := h.collectInsightData(merged, peers)
-	assert.Equal(t, "429 too many requests", data.CFStatus.LastError,
+	assert.Equal(t, "429 too many requests", data.CDNStatus.LastError,
 		"ruleCDNLastError input must see the last error")
+	assert.Equal(t, "Cloudflare", data.CDNStatus.Provider)
+	assert.Contains(t, body, "Cloudflare CDN propagation")
+	assert.Contains(t, body, "zone1")
 }
 
 // TestHandler_Insights_Polling asserts the insights page self-polls like
@@ -612,18 +615,67 @@ func TestHandler_Render_Error(t *testing.T) {
 	_ = string(ctx.Response.Body())
 }
 
-func TestHandler_CFStatusCard_WithFn(t *testing.T) {
+func TestHandler_CDNStatusCard_WithFn(t *testing.T) {
 	t.Parallel()
 	h := &Handler{
 		cfg: Config{
-			CFStatusFn: func() templates.CFStatusCard {
-				return templates.CFStatusCard{Enabled: true, ZoneID: "z1", Async: true}
+			CDNStatusFn: func() []templates.CDNStatusCard {
+				return []templates.CDNStatusCard{{Provider: "Fastly", Enabled: true, ScopeLabel: "service", ScopeID: "s1", Async: true}}
 			},
 		},
 	}
-	card := h.cfStatusCard()
-	require.NotNil(t, card)
-	assert.Equal(t, "z1", card.ZoneID)
+	cards := h.cdnStatusCards()
+	require.Len(t, cards, 1)
+	assert.Equal(t, "s1", cards[0].ScopeID)
+}
+
+// TestHandler_CDNStatusCards lists every provider on the invalidation page, each under its
+// own name.
+func TestHandler_CDNStatusCards(t *testing.T) {
+	t.Parallel()
+	rings := observability.NewRings("self")
+	h := &Handler{
+		cfg: Config{
+			Token: "test",
+			Rings: rings,
+			CDNStatusFn: func() []templates.CDNStatusCard {
+				return []templates.CDNStatusCard{
+					{Provider: "Cloudflare", Enabled: true, ScopeLabel: "zone", ScopeID: "zone-1"},
+					{Provider: "Fastly", Enabled: true, ScopeLabel: "service", ScopeID: "svc-1", DLQDepth: 2},
+				}
+			},
+		},
+		auth: newSessionAuth("test"),
+		agg:  NewAggregator(rings, nil, "self:9999", observability.NoopLogger{}, nil),
+	}
+	ctx := &fasthttp.RequestCtx{}
+	ctx.Request.Header.SetMethod("GET")
+	ctx.Request.SetRequestURI("http://test/dashboard/invalidation")
+	h.invalidation(ctx)
+
+	body := string(ctx.Response.Body())
+	require.Equal(t, fasthttp.StatusOK, ctx.Response.StatusCode())
+	assert.Contains(t, body, "Cloudflare CDN propagation")
+	assert.Contains(t, body, "Fastly CDN propagation")
+	assert.Contains(t, body, "zone-1")
+	assert.Contains(t, body, "svc-1")
+}
+
+func TestHandler_CDNInsightStatus(t *testing.T) {
+	t.Parallel()
+	status := cdnInsightStatus([]templates.CDNStatusCard{
+		{Provider: "Cloudflare", Enabled: true, Async: true, LastLagMs: 20},
+		{Provider: "Fastly", Enabled: true, Async: true, LastLagMs: 90, LastError: "401"},
+		{Provider: "Off", Enabled: false, LastError: "ignored"},
+	})
+
+	assert.Equal(t, insights.CDNStatus{
+		Provider:  "Fastly",
+		LastError: "401",
+		LastLagMs: 90,
+		Enabled:   true,
+		Async:     true,
+	}, status)
 }
 
 func TestHandler_BuildArchNodes(t *testing.T) {
@@ -644,7 +696,7 @@ func TestHandler_BuildArchNodes(t *testing.T) {
 	peers := []PeerResult{{NodeName: "self"}}
 	nodes := h.buildArchNodes(
 		map[string][]origin.TargetStatus{"origin1": {{Healthy: true}, {Healthy: false}}},
-		&templates.CFStatusCard{Enabled: true, ZoneID: "z1"},
+		[]templates.CDNStatusCard{{Provider: "Cloudflare", Enabled: true, ScopeLabel: "zone", ScopeID: "z1"}},
 		api.Stats{HotBytes: 100, WarmBytes: 200},
 		peers,
 	)

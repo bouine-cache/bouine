@@ -1,0 +1,6 @@
+Shutdown cancelled the CDN propagation before flushing it, so every
+pod stop discarded the invalidations that were still waiting: the
+current batch, the calls in flight and the queue of failed purges.
+The propagation now stops accepting invalidations first and then sends
+what it holds within its five-second budget. Whatever is still not
+delivered is counted in `bouine_<cdn>_dlq_dropped_total`.

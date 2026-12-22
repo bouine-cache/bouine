@@ -98,6 +98,7 @@ func TestRedacted_FindsTheKnownSecrets(t *testing.T) {
 		"Admin.Token",
 		"Cloudflare.APIToken",
 		"Cloudflare.APITokens",
+		"Fastly.APIToken",
 		"TLS.Certs.CertFile",
 		"TLS.Certs.KeyFile",
 		"Cluster.TLS.CertFile",
@@ -139,6 +140,7 @@ func TestRedacted_PreservesNonSecrets(t *testing.T) {
 		Cloudflare: CloudflareConfig{ZoneID: "zone123", APIToken: "cf-secret", APITokens: []string{"cf-extra"}},
 		TLS:        TLS{Certs: []TLSCert{{CertFile: "/cert.pem", KeyFile: "/key.pem"}}},
 		Cluster:    Cluster{TLS: ClusterTLS{CertFile: "/cluster.pem", KeyFile: "/cluster.key"}},
+		Fastly:     FastlyConfig{ServiceID: "svc-1", APIToken: "fastly-secret"},
 	}
 
 	out := cfg.Redacted()
@@ -150,5 +152,7 @@ func TestRedacted_PreservesNonSecrets(t *testing.T) {
 	assert.Empty(t, out.Cloudflare.APITokens)
 	assert.Empty(t, out.TLS.Certs)
 	assert.Equal(t, "", out.Cluster.TLS.CertFile)
+	assert.Equal(t, "svc-1", out.Fastly.ServiceID)
+	assert.Equal(t, "", out.Fastly.APIToken)
 	require.Len(t, cfg.Cloudflare.APITokens, 1, "the original list must keep its token")
 }

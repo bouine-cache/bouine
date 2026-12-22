@@ -179,3 +179,17 @@ func TestNew_AllTokensEmpty(t *testing.T) {
 	})
 	require.Error(t, err)
 }
+
+// TestTokenPool_RotateCallbackMayReadThePool is the regression test for a deadlock: the
+// callback used to run with the pool lock held, so a callback that read the pool never
+// returned and took every later purge down with it.
+func TestTokenPool_RotateCallbackMayReadThePool(t *testing.T) {
+	t.Parallel()
+	pool := cf.NewTokenPool([]string{"one", "two"}, 0)
+	var available int
+	pool.OnRotate(func(index int) { available = pool.AvailableCount() })
+
+	pool.MarkRateLimited(0, time.Minute)
+
+	require.Equal(t, 1, available)
+}

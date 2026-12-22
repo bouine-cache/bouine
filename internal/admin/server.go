@@ -111,14 +111,16 @@ type Config struct {
 	// 503 with this message instead of a bare 404 (issue #815 follow-up).
 	ClusterDisabledReason string
 	ReadyFn               func() bool
+	CDNStatusFn           func() []api.CDNStatus
 	CFStatusFn            func() CloudflareStatus
 	DashboardHandler      fasthttp.RequestHandler
 	OnRefreshed           func(ctx context.Context, url string)
-	// OnRefreshSurrogate is the Cloudflare-propagation hook for a surrogate-key
-	// refresh (PurgeByTags); nil disables it.
+	// OnRefreshSurrogate is the CDN-propagation hook for a surrogate-key
+	// refresh; nil disables it.
 	OnRefreshSurrogate func(ctx context.Context, surrogateKey string)
 	OnBanned           func(ctx context.Context, expr api.BanExpr)
 	PeerFetchHandler   fasthttp.RequestHandler
+	CDNPropagateFn     func(ctx context.Context, req api.CDNPropagateRequest) error
 	CFPropagateFn      func(ctx context.Context, req CFPropagateRequest) error
 	PeerMetricsHandler fasthttp.RequestHandler
 	OnPurged           func(ctx context.Context, url string)
@@ -487,6 +489,8 @@ func (s *Server) handleWriteRoutes(ctx *fasthttp.RequestCtx, p, m string) bool {
 			ctx.Error("method not allowed", fasthttp.StatusMethodNotAllowed)
 			return true
 		}
+	case "/v1/cdn/propagate":
+		return requirePost(s.cdnPropagate, s.cfg.CDNPropagateFn != nil)
 	case "/v1/cloudflare/propagate":
 		return requirePost(s.cloudflarePropagate, s.cfg.CFPropagateFn != nil)
 	case "/v1/config/reload":
@@ -563,6 +567,11 @@ func (s *Server) handlePeerBatchRoute(ctx *fasthttp.RequestCtx, p string) bool {
 
 func (s *Server) handleDataRoutes(ctx *fasthttp.RequestCtx, p, m string) bool {
 	switch p {
+	case "/v1/cdn/status":
+		if s.cfg.CDNStatusFn != nil {
+			s.cdnStatus(ctx)
+			return true
+		}
 	case "/v1/cloudflare/status":
 		if s.cfg.CFStatusFn != nil {
 			s.cloudflareStatus(ctx)
@@ -1173,7 +1182,9 @@ type CacheCheckResult struct {
 	Age         string `json:"age,omitempty"`
 }
 
-// CloudflareStatus is the JSON response for the Cloudflare integration status endpoint.
+// CloudflareStatus is the JSON response of GET /v1/cloudflare/status, the status route
+// dedicated to Cloudflare that predates GET /v1/cdn/status. Its shape is kept for the clients
+// that read it.
 type CloudflareStatus struct {
 	LastError     *string `json:"last_error"`
 	LastSuccessAt *string `json:"last_success_at"`
@@ -1187,7 +1198,8 @@ type CloudflareStatus struct {
 	BatchEnabled  bool    `json:"batch_enabled,omitempty"`
 }
 
-// CFPropagateRequest is the JSON body for Cloudflare purge/propagation requests.
+// CFPropagateRequest is the JSON body of POST /v1/cloudflare/propagate, the propagate
+// route dedicated to Cloudflare that predates POST /v1/cdn/propagate.
 type CFPropagateRequest struct {
 	Kind  string   `json:"kind"`
 	Items []string `json:"items"`
@@ -1195,6 +1207,33 @@ type CFPropagateRequest struct {
 
 func (s *Server) cloudflareStatus(ctx *fasthttp.RequestCtx) {
 	writeJSON(ctx, fasthttp.StatusOK, s.cfg.CFStatusFn())
+}
+
+// cdnStatus handles GET /v1/cdn/status.
+func (s *Server) cdnStatus(ctx *fasthttp.RequestCtx) {
+	writeJSON(ctx, fasthttp.StatusOK, cdnStatusResponse{Providers: s.cfg.CDNStatusFn()})
+}
+
+type cdnStatusResponse struct {
+	Providers []api.CDNStatus `json:"providers"`
+}
+
+// cdnPropagate handles POST /v1/cdn/propagate: the request reaches every configured CDN
+// provider that can purge by the requested kind.
+func (s *Server) cdnPropagate(ctx *fasthttp.RequestCtx) {
+	var req api.CDNPropagateRequest
+	if !decodeJSON(ctx, &req) {
+		return
+	}
+	if req.Kind == "" || len(req.Items) == 0 {
+		writeJSON(ctx, fasthttp.StatusBadRequest, map[string]string{"error": "kind and items are required"})
+		return
+	}
+	if err := s.cfg.CDNPropagateFn(context.Background(), req); err != nil {
+		writeJSON(ctx, fasthttp.StatusBadGateway, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(ctx, fasthttp.StatusAccepted, map[string]string{"status": "accepted"})
 }
 
 func (s *Server) cloudflarePropagate(ctx *fasthttp.RequestCtx) {

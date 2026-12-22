@@ -242,15 +242,11 @@ func (c *Config) Validate() error {
 
 	c.validateTrafficClasses(ec)
 
-	// cloudflare.propagate.url_scheme is rewritten verbatim onto purge URLs;
-	// unknown values would silently behave like "auto" at runtime, so reject
-	// them at load (never silently approximate).
-	switch c.Cloudflare.Propagate.URLScheme {
-	case "", "auto", "http", "https":
-	default:
-		ec.addf("cloudflare.propagate.url_scheme",
-			`must be one of "auto", "http", "https", got %q`, c.Cloudflare.Propagate.URLScheme)
-	}
+	// <provider>.propagate.url_scheme is written onto the URLs of data-plane writes;
+	// unknown values would silently behave like "auto" at runtime, so reject them
+	// at load (never silently approximate).
+	ec.checkURLScheme("cloudflare", c.Cloudflare.Propagate.URLScheme)
+	ec.checkURLScheme("fastly", c.Fastly.Propagate.URLScheme)
 
 	c.validateModeCompatibility(ec)
 
@@ -2435,4 +2431,14 @@ func (n NegativeTTLConfig) MarshalJSON() ([]byte, error) {
 		m[e.Key] = e.TTL
 	}
 	return json.Marshal(m)
+}
+
+// checkURLScheme rejects a url_scheme setting the runtime would not recognise.
+func (ec *errCollector) checkURLScheme(provider, scheme string) {
+	switch scheme {
+	case "", "auto", "http", "https":
+	default:
+		ec.addf(provider+".propagate.url_scheme",
+			`must be one of "auto", "http", "https", got %q`, scheme)
+	}
 }

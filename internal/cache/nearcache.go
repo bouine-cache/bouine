@@ -304,6 +304,15 @@ func (n *NearCache) Refresh(ctx context.Context, key api.Key) {
 	}
 }
 
+// Close stops the near store's background workers, its sweeper and its
+// reaper. Call it once nothing reads or writes the near cache any more.
+func (n *NearCache) Close(ctx context.Context) error {
+	if n == nil {
+		return nil
+	}
+	return n.store.Close(ctx)
+}
+
 // Ban applies a ban expression to the near store's lazy ban list, the
 // same expression the engine applies to the main store when a ban
 // broadcasts. Wired next to the engine's store.Ban call so both

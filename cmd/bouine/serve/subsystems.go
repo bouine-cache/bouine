@@ -151,8 +151,9 @@ func (e *engine) buildNearCache(clusterLive bool) *cache.NearCache {
 	nearMetrics := observability.NewNearCacheMetrics()
 	e.metrics.Registry.MustRegister(nearMetrics.Hits, nearMetrics.Admissions, nearMetrics.Invalidations)
 	near := cache.NewNearCache(cache.NearCacheConfig{
-		MaxBytes: int64(nc.MaxBytes),
-		MaxTTL:   nc.MaxTTL,
+		MaxBytes:       int64(nc.MaxBytes),
+		MaxTTL:         nc.MaxTTL,
+		MaxObjectBytes: int64(nc.MaxObjectSize),
 		Counters: cache.NearCacheCounters{
 			Hits:          nearMetrics.Hits,
 			Admissions:    nearMetrics.Admissions,
@@ -162,7 +163,8 @@ func (e *engine) buildNearCache(clusterLive bool) *cache.NearCache {
 	// The settings in effect, not the raw config: a zero means "use the
 	// built-in default" there.
 	e.logger.Info("experimental near-cache enabled",
-		"max_bytes", near.MaxBytes(), "max_ttl", near.MaxTTL().String(),
+		"max_bytes", near.MaxBytes(), "max_object_size", near.MaxObjectBytes(),
+		"max_ttl", near.MaxTTL().String(),
 		"routes", len(nc.Routes))
 	if len(nc.Routes) == 0 {
 		e.logger.Warn("experimental near-cache enabled but no routes selected (experimental.near_cache.routes is empty): the near path runs nowhere")

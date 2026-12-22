@@ -2,6 +2,7 @@ package cache
 
 import (
 	"context"
+	"runtime"
 	"sync/atomic"
 	"time"
 
@@ -21,8 +22,8 @@ import (
 //
 //   - Admission requires an object that is non-variant (blank VaryKey
 //     AND blank VaryValue — a variant body or the ADR-0068 metadata
-//     resolver is never admitted), bodyful, and fresh at admission
-//     time; the entry's TTL is bounded by nearMaxTTL AND the object's
+//     resolver is never admitted), bodyful, no larger than the size
+//     limit, and fresh at admission time; the entry's TTL is bounded by nearMaxTTL AND the object's
 //     remaining freshness, and its grace windows are zeroed: a near
 //     entry never serves stale and never triggers revalidation
 //     (revalidation stays the owner's job, issue #509).
@@ -92,6 +93,9 @@ type NearCacheConfig struct {
 	Counters NearCacheCounters
 	MaxBytes int64
 	MaxTTL   time.Duration
+	// MaxObjectBytes bounds the body size of a near copy. Zero applies
+	// the built-in default.
+	MaxObjectBytes int64
 }
 
 // nearDefaultMaxBytes is the byte budget used when the config leaves
@@ -102,6 +106,11 @@ type NearCacheConfig struct {
 // per second and node) and kept under half of the CPU saving.
 const nearDefaultMaxBytes = 32 << 20
 
+// nearDefaultMaxObject is the largest body that is copied when the
+// config leaves max_object_size at zero: 2 MiB. A larger body is
+// fetched from the owner on every request.
+const nearDefaultMaxObject = 2 << 20
+
 // NearCache is the node-local store of peer-fetched objects. A nil
 // *NearCache is valid and disabled: every method is nil-safe and
 // degrades to "no near cache", so call sites wire the pointer
@@ -109,12 +118,38 @@ const nearDefaultMaxBytes = 32 << 20
 //
 // Unstable — the experimental feature owns its own surface.
 type NearCache struct {
-	counters NearCacheCounters
-	store    storage.Store
-	admit    ttlKeyMemo
-	maxBytes int64
-	maxTTL   time.Duration
-	nearHits atomic.Int64
+	counters  NearCacheCounters
+	store     storage.Store
+	admit     ttlKeyMemo
+	maxBytes  int64
+	maxObject int64
+	maxTTL    time.Duration
+	nearHits  atomic.Int64
+}
+
+// nearEntryOverhead is what the shard sizing assumes a near store adds
+// to a copy's body for its own bookkeeping and for the response headers.
+// The store charges the real amount, which varies with the headers;
+// 8 KiB covers an ordinary response.
+const nearEntryOverhead = 8 << 10
+
+// nearStoreShards returns the shard count of a near store. The hot
+// store cannot keep an object larger than a shard's share of its
+// budget: it evicts the other entries of that shard, and then the
+// object itself. The shard count keeps that share at twice the largest
+// copy, counting the store's overhead for it, so a copy takes at most
+// half of its shard. The count is the largest power of two that does
+// this and stays within cpus, the bound the hot store applies on its
+// own.
+func nearStoreShards(budget, maxObject int64, cpus int) int {
+	n := 1
+	for n < cpus && n < 64 {
+		n *= 2
+	}
+	for n > 1 && budget/int64(n) < 2*(maxObject+nearEntryOverhead) {
+		n /= 2
+	}
+	return n
 }
 
 // NewNearCache builds a near cache over a dedicated hot-store instance
@@ -141,11 +176,17 @@ func NewNearCache(cfg NearCacheConfig) *NearCache {
 	if maxTTL <= 0 {
 		maxTTL = nearMaxTTLDefault
 	}
+	maxObject := nearSizeLimit(cfg.MaxObjectBytes, maxBytes)
 	return &NearCache{
-		store:    storage.NewHotStore(storage.HotConfig{MaxBytes: maxBytes, BanTTL: maxTTL + nearAdmitWindow}),
-		maxBytes: maxBytes,
-		maxTTL:   maxTTL,
-		counters: cfg.Counters,
+		store: storage.NewHotStore(storage.HotConfig{
+			MaxBytes:  maxBytes,
+			BanTTL:    maxTTL + nearAdmitWindow,
+			NumShards: nearStoreShards(maxBytes, maxObject, runtime.NumCPU()),
+		}),
+		maxBytes:  maxBytes,
+		maxObject: maxObject,
+		maxTTL:    maxTTL,
+		counters:  cfg.Counters,
 	}
 }
 
@@ -156,6 +197,29 @@ func (n *NearCache) MaxBytes() int64 {
 		return 0
 	}
 	return n.maxBytes
+}
+
+// nearSizeLimit returns the largest body a near copy may hold in a store
+// of the given budget: the configured limit, or the built-in default
+// when it is zero, and never more than half of the budget less the
+// store's overhead for the entry. That leaves room for a second copy
+// of the same size, whatever the shard count.
+func nearSizeLimit(configured, budget int64) int64 {
+	limit := configured
+	if limit <= 0 {
+		limit = nearDefaultMaxObject
+	}
+	return max(min(limit, budget/2-nearEntryOverhead), 0)
+}
+
+// MaxObjectBytes returns the largest body a near copy may hold: the
+// configured value or the built-in default, and never more than half
+// of the byte budget.
+func (n *NearCache) MaxObjectBytes() int64 {
+	if n == nil {
+		return 0
+	}
+	return n.maxObject
 }
 
 // MaxTTL returns the bound on every near copy's lifetime: the configured
@@ -220,8 +284,9 @@ func (n *NearCache) Hits() int64 {
 // Admit stores a peer-fetched object under key when it is safe and
 // worth it. Guards, in order: the object must be non-variant (blank
 // VaryKey and blank VaryValue — variant bodies and the ADR-0068
-// metadata resolver are refused outright), bodyful, and still fresh;
-// and the key must have been peer-fetched once before within
+// metadata resolver are refused outright), bodyful, no larger than
+// the size limit, and still fresh; and the key must have been
+// peer-fetched once before within
 // nearAdmitWindow (the popularity gate — first sight only arms the
 // gate). The stored copy carries a TTL bounded by both the object's
 // remaining freshness and maxTTL, with grace windows zeroed: no stale
@@ -245,6 +310,16 @@ func (n *NearCache) Admit(ctx context.Context, key api.Key, obj *api.Object, now
 		return
 	}
 	if obj.VaryKey != "" || obj.VaryValue != "" || len(obj.Body) == 0 {
+		return
+	}
+	// Before the popularity gate: an object that can never be copied
+	// must not take a place in the popularity list. The store charges
+	// the headers and its own bookkeeping on top of the body, and the
+	// shard count assumes at most nearEntryOverhead for them, so a copy
+	// the store would charge more than the limit plus that allowance
+	// is refused as well.
+	if int64(len(obj.Body)) > n.maxObject ||
+		storage.ObjectCharge(obj) > n.maxObject+nearEntryOverhead {
 		return
 	}
 	remaining := obj.StoredAt.Add(obj.TTL).Sub(now)

@@ -32,6 +32,7 @@ experimental:
     routes: ["/"]
     max_bytes: 64MiB
     max_ttl: 45s
+    max_object_size: 1MiB
 `)))
 	if err != nil {
 		t.Fatalf("parse: %v", err)
@@ -51,6 +52,9 @@ experimental:
 	}
 	if nc.MaxTTL != 45*time.Second {
 		t.Fatalf("max_ttl: got %v, want 45s", nc.MaxTTL)
+	}
+	if int64(nc.MaxObjectSize) != 1<<20 {
+		t.Fatalf("max_object_size: got %d, want %d", int64(nc.MaxObjectSize), int64(1<<20))
 	}
 	if err := cfg.Validate(); err != nil {
 		t.Fatalf("a bounded enabled block must validate: %v", err)
@@ -112,6 +116,16 @@ func TestNearCacheConfig_ValidationBounds(t *testing.T) {
 			"max_bytes negative",
 			"    max_bytes: -1\n",
 			"experimental.near_cache.max_bytes",
+		},
+		{
+			"max_object_size over cap",
+			"    max_object_size: 512MiB\n",
+			"experimental.near_cache.max_object_size",
+		},
+		{
+			"max_object_size negative",
+			"    max_object_size: -1\n",
+			"experimental.near_cache.max_object_size",
 		},
 	}
 	for _, tc := range cases {

@@ -8,7 +8,8 @@ hold a small SIEVE-evicted, byte- and TTL-bounded local copy of peer
 answers for keys that prove popular, and serve it fresh-only at
 local-hit latency. The store holds 32 MiB per node by default
 (`max_bytes`); size it to hold the hot set, because a store that is
-too small copies and evicts objects without end. Measured before this change was rebased, on the
+too small copies and evicts objects without end. Bodies larger than
+`max_object_size` (default 2 MiB) are never copied. Measured before this change was rebased, on the
 topology harness (hit-heavy 1000/s, near store 64 MiB / 30 s per node):
 `HIT/near` serves 54–55% of requests, peer RPCs drop 85%, near-hit p50
 matches local-hot p50 (−40% vs the peer hit it replaces), whole-process

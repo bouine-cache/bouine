@@ -3,6 +3,7 @@ package cache
 import (
 	"context"
 	"runtime"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -80,8 +81,9 @@ type NearCacheCounters struct {
 	// Admissions counts objects actually stored into the near cache
 	// (after the popularity gate and all admission guards).
 	Admissions interface{ Inc() }
-	// Invalidations counts purge/refresh/ban-driven removals observed
-	// by the near cache. Sustained non-zero rates mean the fleet's
+	// Invalidations counts the near entries that refreshes removed and
+	// the bans applied to the near store. Purges remove entries without
+	// counting them. Sustained non-zero rates mean the fleet's
 	// invalidation traffic is fighting near-cache reuse.
 	Invalidations interface{ Inc() }
 }
@@ -121,6 +123,7 @@ type NearCache struct {
 	counters  NearCacheCounters
 	store     storage.Store
 	admit     ttlKeyMemo
+	refreshMu sync.Mutex
 	maxBytes  int64
 	maxObject int64
 	maxTTL    time.Duration
@@ -369,8 +372,18 @@ func (n *NearCache) Purge(ctx context.Context, key api.Key) {
 // windows, so a soft purge has nothing to mark stale: deleting is the
 // conservative equivalent, and the next request re-fetches fresh from
 // the owner. Wired into Handler.SoftPurge for the refresh broadcast.
+//
+// Every handler of a route in the allowlist calls this for the same
+// shared store, so the removal is counted where it happens: when a
+// near entry was there to delete. The mutex makes that check and the
+// deletion one step for concurrent callers, so one entry counts once.
 func (n *NearCache) Refresh(ctx context.Context, key api.Key) {
 	if n == nil {
+		return
+	}
+	n.refreshMu.Lock()
+	defer n.refreshMu.Unlock()
+	if !n.store.Has(key) {
 		return
 	}
 	_ = n.store.Delete(ctx, key)

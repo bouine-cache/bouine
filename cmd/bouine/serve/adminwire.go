@@ -22,14 +22,10 @@ import (
 	webdash "github.com/bouine-cache/bouine/web/dashboard"
 )
 
-// sanitizedConfig deep-copies the config with secrets zeroed so /v1/config never exposes them.
-func sanitizedConfig(cfg config.Config) config.Config {
-	out := cfg
-	out.Admin.Token = ""
-	out.Cloudflare.APIToken = ""
-	out.TLS = config.TLS{} // zero out cert/key file paths
-	out.Cluster.TLS = config.ClusterTLS{}
-	return out
+// configView is the configuration as shown to administrators: a copy with every secret
+// emptied. The running configuration still holds the tokens the daemon dials with.
+func (e *engine) configView() config.Config {
+	return e.cfg.Redacted()
 }
 
 // daemonState snapshots the live admin-provider surfaces; rebuilt per request
@@ -89,7 +85,7 @@ func (e *engine) swapAdminHandler(ctx context.Context, rs *runState, minimalAdmi
 			return hotKnobs
 		}, rs.hotSets, e.hotBroadcastFn(rs)),
 		ReloadFn: e.reloadFn(rs, rs.reloads),
-		ConfigFn: func() any { return sanitizedConfig(*e.cfg) },
+		ConfigFn: func() any { return e.configView() },
 		CacheCheckFn: func(ctx context.Context, rawURL string) admin.CacheCheckResult {
 			return admin.CacheCheck(e.daemonState(rs), ctx, rawURL)
 		},

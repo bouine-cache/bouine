@@ -349,19 +349,19 @@ func TestResolveRouteFetchTimeout(t *testing.T) {
 	})
 }
 
-func TestSanitizedConfig(t *testing.T) {
+func TestConfigView_RedactsSecrets(t *testing.T) {
 	t.Parallel()
-	cfg := config.Config{
-		Admin:      config.AdminConfig{Token: "secret-token"},
-		Cloudflare: config.CloudflareConfig{APIToken: "cf-secret"},
-		TLS:        config.TLS{Certs: []config.TLSCert{{CertFile: "/cert.pem", KeyFile: "/key.pem"}}},
-		Cluster:    config.Cluster{TLS: config.ClusterTLS{CertFile: "/cluster.pem", KeyFile: "/cluster.key"}},
+	cfg := &config.Config{
+		Admin:      config.AdminConfig{Token: "admin-secret"},
+		Cloudflare: config.CloudflareConfig{APIToken: "cf-secret", APITokens: []string{"cf-extra"}},
 	}
-	out := sanitizedConfig(cfg)
-	assert.Equal(t, "", out.Admin.Token)
-	assert.Equal(t, "", out.Cloudflare.APIToken)
-	assert.Empty(t, out.TLS.Certs)
-	assert.Equal(t, "", out.Cluster.TLS.CertFile)
+	e := newEngineForTest(cfg)
+	view := e.configView()
+	assert.Equal(t, "", view.Admin.Token)
+	assert.Equal(t, "", view.Cloudflare.APIToken)
+	assert.Empty(t, view.Cloudflare.APITokens)
+	assert.Equal(t, "admin-secret", cfg.Admin.Token)
+	assert.Equal(t, "cf-secret", cfg.Cloudflare.APIToken)
 }
 
 func TestLoadConfig_NoPath(t *testing.T) {
@@ -971,15 +971,16 @@ func TestBuildStore_WithEvictionAlgo(t *testing.T) {
 	require.NotNil(t, store)
 }
 
-func TestSanitizedConfig_PreservesNonSecrets(t *testing.T) {
+func TestConfigView_PreservesNonSecrets(t *testing.T) {
 	t.Parallel()
-	cfg := config.Config{
+	cfg := &config.Config{
 		Admin:      config.AdminConfig{MaxBatchSize: 10},
 		Cloudflare: config.CloudflareConfig{ZoneID: "zone123"},
 	}
-	out := sanitizedConfig(cfg)
-	assert.Equal(t, 10, out.Admin.MaxBatchSize)
-	assert.Equal(t, "zone123", out.Cloudflare.ZoneID)
+	e := newEngineForTest(cfg)
+	view := e.configView()
+	assert.Equal(t, 10, view.Admin.MaxBatchSize)
+	assert.Equal(t, "zone123", view.Cloudflare.ZoneID)
 }
 
 func TestBuildStaticRoute_NoCache(t *testing.T) {

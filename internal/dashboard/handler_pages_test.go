@@ -145,6 +145,34 @@ func TestHandler_Config(t *testing.T) {
 	require.Equal(t, fasthttp.StatusOK, ctx.Response.StatusCode())
 }
 
+func TestHandler_Config_RedactsSecrets(t *testing.T) {
+	t.Parallel()
+	rings := observability.NewRings("self")
+	h := &Handler{
+		cfg: Config{
+			Token:  "test",
+			Rings:  rings,
+			Logger: observability.NoopLogger{},
+			Config: &config.Config{
+				Admin:      config.AdminConfig{Token: "admin-leak"},
+				Cloudflare: config.CloudflareConfig{ZoneID: "zone123", APIToken: "cf-leak", APITokens: []string{"cf-extra-leak"}},
+			},
+		},
+		auth: newSessionAuth("test"),
+		agg:  NewAggregator(rings, nil, "self:9999", observability.NoopLogger{}, nil),
+	}
+	ctx := &fasthttp.RequestCtx{}
+	ctx.Request.Header.SetMethod("GET")
+	ctx.Request.SetRequestURI("http://test/dashboard/config")
+	h.config(ctx)
+	require.Equal(t, fasthttp.StatusOK, ctx.Response.StatusCode())
+	body := string(ctx.Response.Body())
+	assert.NotContains(t, body, "admin-leak")
+	assert.NotContains(t, body, "cf-leak")
+	assert.NotContains(t, body, "cf-extra-leak")
+	assert.Contains(t, body, "zone123")
+}
+
 func TestHandler_Config_NilConfig(t *testing.T) {
 	t.Parallel()
 	h := newTestHandlerWithRings()

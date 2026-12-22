@@ -16,9 +16,9 @@ type NearCacheMetrics struct {
 	// Admissions counts objects stored into the near cache after the
 	// popularity gate and admission guards.
 	Admissions prometheus.Counter
-	// Invalidations counts refresh/ban-driven removals observed by
-	// the near cache (purges are deleted silently alongside the main
-	// store, exactly like every other invalidation surface).
+	// Invalidations counts the near entries that refreshes removed and
+	// the bans applied to the near store. Purges remove entries without
+	// counting them.
 	Invalidations prometheus.Counter
 }
 
@@ -38,7 +38,8 @@ func NewNearCacheMetrics() *NearCacheMetrics {
 		}),
 		Invalidations: prometheus.NewCounter(prometheus.CounterOpts{
 			Name: "bouine_near_cache_invalidations_total",
-			Help: "Refresh/ban-driven removals observed by the near cache (ADR-0088). A sustained non-zero rate means invalidation traffic is fighting near-cache reuse.",
+			Help: "Near entries removed by a refresh, plus the bans applied to the near store (ADR-0088). " +
+				"A sustained non-zero rate means invalidation traffic is fighting near-cache reuse.",
 		}),
 	}
 }

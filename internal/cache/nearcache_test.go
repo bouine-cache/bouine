@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -435,6 +436,96 @@ func TestNearCache_Counters(t *testing.T) {
 
 	n.Refresh(t.Context(), key)
 	assert.EqualValues(t, 1, invalidations.n.Load())
+}
+
+// TestNearCache_RefreshCountsEachRemovalOnce pins the invalidations
+// counter: every handler of a route in the allowlist calls Refresh for
+// the same shared store, and only a call that removes an entry counts.
+func TestNearCache_RefreshCountsEachRemovalOnce(t *testing.T) {
+	t.Parallel()
+	key := BuildKey(mustRequestInfo(t, "http://example.com/removed-once"), nil)
+	now := time.Now()
+	invalidations := &nearCounter{}
+	n := NewNearCache(NearCacheConfig{MaxTTL: time.Minute,
+		Counters: NearCacheCounters{Invalidations: invalidations}})
+	armAdmitMemo(n, key)
+	n.Admit(t.Context(), key, nearTestObject(key, time.Minute), now)
+
+	absent := BuildKey(mustRequestInfo(t, "http://example.com/never-copied"), nil)
+	n.Refresh(t.Context(), absent)
+	assert.Zero(t, invalidations.n.Load(), "a refresh of a key without a near copy removes nothing")
+
+	n.Refresh(t.Context(), key)
+	n.Refresh(t.Context(), key)
+	assert.EqualValues(t, 1, invalidations.n.Load(), "one removed entry counts once, however many handlers ask")
+
+}
+
+// holdUntilPairStore holds every caller inside Has, after the caller has
+// read the store, until two callers are inside together or until the
+// test lets the callers go. Without the refresh mutex both callers then
+// act on what they read, and remove one entry twice. With the mutex the
+// second caller waits outside, and the test lets the first one go.
+type holdUntilPairStore struct {
+	storage.Store
+	entered  chan struct{}
+	inside   atomic.Int32
+	paired   chan struct{}
+	pairOnce sync.Once
+	forced   chan struct{}
+}
+
+func (s *holdUntilPairStore) Has(key api.Key) bool {
+	found := s.Store.Has(key)
+	defer s.inside.Add(-1)
+	select {
+	case s.entered <- struct{}{}:
+	default:
+	}
+	if s.inside.Add(1) >= 2 {
+		s.pairOnce.Do(func() { close(s.paired) })
+	}
+	select {
+	case <-s.paired:
+	case <-s.forced:
+	}
+	return found
+}
+
+// TestNearCache_RefreshCountsOnceWhenRacing pins the refresh mutex: two
+// refreshes of one present entry at the same time count one removal.
+func TestNearCache_RefreshCountsOnceWhenRacing(t *testing.T) {
+	key := BuildKey(mustRequestInfo(t, "http://example.com/refreshed-together"), nil)
+	now := time.Now()
+	invalidations := &nearCounter{}
+	n := NewNearCache(NearCacheConfig{MaxTTL: time.Minute,
+		Counters: NearCacheCounters{Invalidations: invalidations}})
+	armAdmitMemo(n, key)
+	n.Admit(t.Context(), key, nearTestObject(key, time.Minute), now)
+	store := &holdUntilPairStore{
+		Store:   n.store,
+		entered: make(chan struct{}, 1),
+		paired:  make(chan struct{}),
+		forced:  make(chan struct{}),
+	}
+	n.store = store
+
+	done := make(chan struct{}, 2)
+	go func() { n.Refresh(t.Context(), key); done <- struct{}{} }()
+	<-store.entered
+	go func() { n.Refresh(t.Context(), key); done <- struct{}{} }()
+
+	// Without the mutex the second caller joins the first one inside
+	// Has and both go on. With the mutex the second caller waits
+	// outside, and the test lets the first one go.
+	select {
+	case <-store.paired:
+	case <-time.After(200 * time.Millisecond):
+		close(store.forced)
+	}
+	<-done
+	<-done
+	assert.EqualValues(t, 1, invalidations.n.Load(), "one entry removed by two refreshes at once counts once")
 }
 
 func mustNearLookup(t *testing.T, n *NearCache, key api.Key, now time.Time) bool {

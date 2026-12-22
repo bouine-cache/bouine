@@ -74,7 +74,15 @@ config:
     # - cert_file: /etc/bouine/tls/tls.crt
     #   key_file: /etc/bouine/tls/tls.key
   storage:
+    # Keep the hot tier at or below half of goMemLimit (6 GiB with the default
+    # 8 Gi memory limit): the room above it is what the garbage collector has
+    # to work with (ADR-0087).
     hot_max_bytes: 2GiB
+    # Store hot-tier bodies in mmap memory outside the Go heap (Linux only).
+    # Off by default. It helps when the hot tier takes most of GOMEMLIMIT and
+    # the limit cannot be raised, and it raises RSS because slot sizes round
+    # each body up, so the memory limit must leave room for it.
+    # hot_mmap_slab: false
     warm_dir: /var/lib/bouine
     warm_max_bytes: 20GiB
     warm_sync_interval: 60s  # hot→warm background sync (default); set to -1 to disable

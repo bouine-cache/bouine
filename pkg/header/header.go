@@ -275,7 +275,7 @@ const (
 	XBouineTrafficClass = "X-Bouine-Traffic-Class"
 
 	// XBouineSource — the cache layer sets the served response's
-	// source (hot/warm/peer/origin, or empty for bouine-synthesized
+	// source (hot/warm/peer/near/origin, or empty for bouine-synthesized
 	// responses) under this name as a fasthttp UserValue (not a wire
 	// header); the metrics middleware reads the UserValue as the
 	// source label. Keeping it off the wire removes a per-request

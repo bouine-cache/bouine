@@ -16,7 +16,7 @@ import (
 	"github.com/bouine-cache/bouine/pkg/header"
 )
 
-// This file pins the experimental peer near-cache (ADR-0071, audit
+// This file pins the experimental peer near-cache (ADR-0088, audit
 // finding F2): admission guards (variant/resolver/empty-body/stale
 // refusal, popularity threshold, TTL bounding, grace zeroing),
 // fresh-only serving, and the invalidation surfaces (purge, refresh,

@@ -1,4 +1,4 @@
-# 60 — Experimental peer near-cache (ADR-0071)
+# 67 — Experimental peer near-cache (ADR-0088)
 
 Operating the `experimental.near_cache` flag: the node-local store of
 peer-fetched objects on non-owner nodes.
@@ -14,7 +14,9 @@ keys that prove popular (a second peer fetch within the 30 s
 admission window) and serves it fresh-only, at local-hit latency,
 until the copy's TTL lapses or an invalidation deletes it.
 
-- Served responses carry `X-Cache: HIT` and `X-Cache-Source: near`.
+- Served responses carry `X-Cache: HIT`. Nothing in the response says
+  that it came from the near cache; the `source="near"` metric label
+  does (see Metrics).
 - Near entries never serve stale and never trigger revalidation —
   revalidation stays the owner's job.
 - Variant (Vary-bearing) objects are never admitted (v1).
@@ -81,7 +83,7 @@ Near hits also appear in `bouine_requests_total` /
 ## Known limitations (v1)
 
 - Variant (Vary) routes keep paying peer RPCs; near admission
-  refuses them by design (ADR-0071).
+  refuses them by design (ADR-0088).
 - Near entries are keyed by the route's policy key: a purge built
   under a different route's key space (URL purge on a
   header-policied route) misses them; they expire at `max_ttl`

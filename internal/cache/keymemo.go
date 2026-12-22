@@ -11,7 +11,7 @@ import (
 // remembered for a caller-chosen window, sharded exactly like the
 // unstorable-fill memo (unstorable.go) — fixed 16 shards x 512 keys,
 // lazily swept, no reaper goroutine. The near-cache uses it as its
-// popularity gate (ADR-0071): a peer-fetched key must be seen twice
+// popularity gate (ADR-0088): a peer-fetched key must be seen twice
 // within nearAdmitWindow before its object is admitted, so one-pass
 // traffic (unique keys) never pollutes the bounded near store while
 // Zipf head keys admit on their second request.

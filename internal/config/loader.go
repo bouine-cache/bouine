@@ -45,7 +45,7 @@ const MaxPeerFetchConcurrency = 128
 // a leaf — change one, change the other.
 const maxReadTimeout = 5 * time.Minute
 
-// Validation caps for experimental.near_cache (ADR-0071). Duplicated
+// Validation caps for experimental.near_cache (ADR-0088). Duplicated
 // from internal/cache (nearDefaultMaxBytes, nearMaxTTLDefault) because
 // config is a leaf; the cache-layer defaults apply the same values at
 // runtime when the config leaves them at zero.
@@ -227,7 +227,7 @@ func (c *Config) Validate() error {
 		ec.addf("listen.max_request_body", "must be >= 0, got %v", c.Listen.MaxRequestBody)
 	}
 
-	// experimental.near_cache (ADR-0071): bounds make the feature's
+	// experimental.near_cache (ADR-0088): bounds make the feature's
 	// blast radius explicit — a near store is per-node heap on top of
 	// the hot tier, and max_ttl is the staleness bound that holds even
 	// when invalidation propagation is unavailable (single-node admin
@@ -294,7 +294,7 @@ func (c *Config) validateStayinAliveHealthSignal(ec *errCollector) {
 	}
 }
 
-// validateNearCache checks the experimental.near_cache block (ADR-0071):
+// validateNearCache checks the experimental.near_cache block (ADR-0088):
 // bounds make the feature's blast radius explicit — a near store is
 // per-node heap on top of the hot tier, and max_ttl is the staleness
 // bound that holds even when invalidation propagation is unavailable.
@@ -317,7 +317,7 @@ func (c *Config) validateNearCache(ec *errCollector) {
 	if nc.MaxTTL > maxNearCacheTTL {
 		ec.addf("experimental.near_cache.max_ttl", "must be <= %v (staleness bound), got %v", maxNearCacheTTL, nc.MaxTTL)
 	}
-	// Route allowlist (ADR-0071 am #2): an empty list is VALID — it is
+	// Route allowlist (ADR-0088 am #2): an empty list is VALID — it is
 	// the fail-closed rollout shape (the near path runs nowhere; the
 	// engine logs the inert warning) — but a listed name that matches
 	// no route is a typo that would silently de-scope a route the

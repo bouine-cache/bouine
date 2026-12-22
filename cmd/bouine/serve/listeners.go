@@ -125,7 +125,7 @@ func (e *engine) wireFastPathPeerFetch(rs *runState) {
 	}
 	for _, fp := range rs.fastPathHandlers {
 		fp.WithPeerFetch(fpOwnerFn, fpPeerFetch)
-		// Near-cache scoping (ADR-0071 am #2): route-constructed fast
+		// Near-cache scoping (ADR-0088 am #2): route-constructed fast
 		// paths inherited their route's SCOPED instance at construction
 		// (the Handler was built with nearCacheFor(route)); nothing to
 		// re-wire here, and setting the shared instance would override

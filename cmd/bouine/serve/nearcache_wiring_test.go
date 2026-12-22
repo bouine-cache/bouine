@@ -14,7 +14,7 @@ import (
 	"github.com/bouine-cache/bouine/internal/observability"
 )
 
-// This file pins the engine-side near-cache wiring (ADR-0071): the
+// This file pins the engine-side near-cache wiring (ADR-0088): the
 // feature's construction (one shared instance + registered metrics),
 // its disabled default, and the inert-config warning — enabling
 // experimental.near_cache without a live strong-mode cluster is a
@@ -105,7 +105,7 @@ func TestBuildNearCache_MetricsRegistered(t *testing.T) {
 }
 
 // TestBuildNearCache_WarnsWhenNoRoutesSelected pins the fail-closed
-// rollout shape (ADR-0071 am #2): enabled with an empty routes
+// rollout shape (ADR-0088 am #2): enabled with an empty routes
 // allowlist still builds the shared instance (config, metrics, ban
 // surfaces stay live) but the near path runs nowhere — and the
 // operator is told, exactly like the not-in-strong-mode warning.

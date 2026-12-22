@@ -91,14 +91,7 @@ type TrafficClass struct {
 
 // ExperimentalConfig holds opt-in experimental features.
 type ExperimentalConfig struct {
-	// ConfigReload enables POST /v1/config/reload (bouine config reload, issue
-	// #817): re-parse and validate the config file, apply the hot-appliable
-	// subset atomically, and report what needs a restart; parse/validation
-	// failure leaves the running config untouched. Default false; phase 2
-	// (route table and pool target swap) lands under the same flag.
-	ConfigReload bool `yaml:"config_reload,omitempty" json:"config_reload,omitempty"`
-
-	// NearCache enables the experimental peer near-cache (ADR-0071):
+	// NearCache enables the experimental peer near-cache (ADR-0088):
 	// on non-owner nodes, peer-fetched objects for hot keys are held
 	// in a small bounded local store and served fresh from it instead
 	// of re-asking the owner per request. Fresh-only serving, TTL
@@ -106,10 +99,17 @@ type ExperimentalConfig struct {
 	// purge/refresh/ban cluster broadcast. Nil (default) = disabled.
 	// See NearCacheConfig.
 	NearCache *NearCacheConfig `yaml:"near_cache,omitempty" json:"near_cache,omitempty"`
+
+	// ConfigReload enables POST /v1/config/reload (bouine config reload, issue
+	// #817): re-parse and validate the config file, apply the hot-appliable
+	// subset atomically, and report what needs a restart; parse/validation
+	// failure leaves the running config untouched. Default false; phase 2
+	// (route table and pool target swap) lands under the same flag.
+	ConfigReload bool `yaml:"config_reload,omitempty" json:"config_reload,omitempty"`
 }
 
 // NearCacheConfig configures the experimental peer near-cache
-// (ADR-0071). Every bound exists to keep the feature's blast radius
+// (ADR-0088). Every bound exists to keep the feature's blast radius
 // explicit; see the ADR for the safety model.
 //
 // Unstable — the experimental feature owns its own surface.

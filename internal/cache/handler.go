@@ -308,7 +308,7 @@ type Handler struct {
 	// the same own-fetch. Zero value usable.
 	unstorableMemo unstorableMemo
 	// nearCache is the deployment's experimental peer near-cache
-	// (ADR-0071), shared by every route Handler of the engine and
+	// (ADR-0088), shared by every route Handler of the engine and
 	// inherited by route-constructed FastPathHandlers. Nil (the
 	// default, experimental.near_cache unset) disables the near branch
 	// everywhere: every *NearCache method is nil-safe.
@@ -386,7 +386,7 @@ type HandlerConfig struct {
 	// the key's last fill settled no-store/private within the memo window (ADR-0066 #2).
 	FillBypass interface{ Inc() }
 	// NearCache, when non-nil, enables the experimental peer
-	// near-cache (ADR-0071) for this route: peer-fetched objects on
+	// near-cache (ADR-0088) for this route: peer-fetched objects on
 	// non-owned keys are admitted into a bounded local store and
 	// served fresh from it instead of re-asking the owner. The engine
 	// constructs ONE instance and shares it across route Handlers, so
@@ -989,7 +989,7 @@ func (h *Handler) Close(ctx context.Context) error {
 // a resource invalidates all stored variants). owned=true when this handler had the key; false
 // means no store mutation.
 func (h *Handler) Purge(ctx context.Context, primaryKey api.Key) (bool, error) {
-	// The experimental near-cache (ADR-0071) holds peer-fetched copies
+	// The experimental near-cache (ADR-0088) holds peer-fetched copies
 	// for non-owned keys; the purge broadcast reaches this surface on
 	// every node, so the near copy dies with the owner's copy.
 	h.nearCache.Purge(ctx, primaryKey)
@@ -1024,7 +1024,7 @@ func (h *Handler) Purge(ctx context.Context, primaryKey api.Key) (bool, error) {
 // delete — no graceful mode without a grace window. Returns (true, nil) soft-purged,
 // (false, nil) not found, (true, err) on store failure.
 func (h *Handler) SoftPurge(ctx context.Context, primaryKey api.Key) (bool, error) {
-	// Near entries carry no grace windows (ADR-0071 admission zeroes
+	// Near entries carry no grace windows (ADR-0088 admission zeroes
 	// them), so a refresh's soft-purge is a hard delete on this
 	// surface: the next request re-fetches fresh from the owner.
 	h.nearCache.Refresh(ctx, primaryKey)
@@ -1628,7 +1628,7 @@ func (h *Handler) handleCacheMiss(ctx *fasthttp.RequestCtx, primaryKey api.Key, 
 		// owner, so the ask would 404. Fail-open wherever the ask key differs (policied routes) or
 		// the window lapsed.
 		if owner, isLocal := h.ownerFn(lookupKey); !isLocal {
-			// Experimental near-cache (ADR-0071): before re-asking the
+			// Experimental near-cache (ADR-0088): before re-asking the
 			// owner, consult the local near copy of a previously
 			// peer-fetched object. Fresh-only serving — Lookup refuses
 			// expired entries and admission zeroed the grace windows, so
@@ -1713,7 +1713,7 @@ func (h *Handler) handleCacheMiss(ctx *fasthttp.RequestCtx, primaryKey api.Key, 
 				}
 			case peerObj != nil:
 				if h.servePeerHit(ctx, lookupKey, peerObj, now, ri) {
-					// Experimental near-cache (ADR-0071): the owner's
+					// Experimental near-cache (ADR-0088): the owner's
 					// answer is safe to remember locally — Admit's
 					// guards (non-variant, bodyful, fresh, popular)
 					// decide whether it is worth it. Admission clones;

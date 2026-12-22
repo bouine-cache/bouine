@@ -728,6 +728,22 @@ func TestNearCache_ZeroConfigAppliesDefaults(t *testing.T) {
 	require.Equal(t, nearMaxTTLDefault, got.TTL, "max_ttl zero applies the built-in default")
 }
 
+// TestNearCache_CloseStopsTheStore pins the lifecycle: Close must reach
+// the near store, whose sweeper and reaper would otherwise outlive the
+// engine that built it.
+func TestNearCache_CloseStopsTheStore(t *testing.T) {
+	t.Parallel()
+	n := NewNearCache(NearCacheConfig{})
+	require.NoError(t, n.Close(t.Context()))
+	hot, ok := n.store.(*storage.HotStore)
+	require.True(t, ok)
+	assert.Panics(t, func() { _ = hot.Close(t.Context()) },
+		"a hot store refuses a second close, so the panic proves the first one happened")
+
+	var disabled *NearCache
+	assert.NoError(t, disabled.Close(t.Context()))
+}
+
 // TestNearCache_BanTTLScalesWithMaxTTL pins the ban-TTL cap for an
 // explicit max_ttl: the bound is max_ttl plus the admission window (an
 // answer fetched before a ban can be admitted one peer-fetch round

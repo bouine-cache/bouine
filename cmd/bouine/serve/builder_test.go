@@ -1713,6 +1713,31 @@ func TestRegisterShutdownSteps(t *testing.T) {
 	_ = g.Wait()
 }
 
+// TestRegisterShutdownSteps_ClosesNearCache pins that the flush-store
+// step reaches the near store. A near store that is never closed keeps
+// its sweeper and its reaper running past the engine that built it.
+func TestRegisterShutdownSteps_ClosesNearCache(t *testing.T) {
+	t.Parallel()
+	metrics := observability.NewMetrics()
+	e := newEngineForTest(&config.Config{
+		Experimental: config.ExperimentalConfig{NearCache: &config.NearCacheConfig{Enabled: true}},
+	}, withEngineMetrics(metrics))
+	seq := shutdown.NewSequencer(newTestLogger())
+	rs, _, err := e.initSubsystems(context.Background(), seq)
+	require.NoError(t, err)
+	require.NotNil(t, rs.nearCache, "the test needs a near cache to stop")
+	ctx, cancel := context.WithCancel(context.Background())
+	g := supervised.NewGroup(ctx, newTestLogger())
+	e.registerShutdownSteps(g, rs)
+	cancel()
+	_ = g.Wait()
+
+	// A hot store refuses a second close, so the panic proves that the
+	// shutdown closed the near store.
+	assert.Panics(t, func() { _ = rs.nearCache.Close(context.Background()) },
+		"the flush-store step must close the near store")
+}
+
 func TestBuildDashboard_WithCluster(t *testing.T) {
 	t.Parallel()
 	metrics := observability.NewMetrics()

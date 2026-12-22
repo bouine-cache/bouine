@@ -280,7 +280,10 @@ func (e *engine) registerShutdownSteps(g *supervised.Group, rs *runState) {
 		})
 	}
 	rs.seq.AddStep("flush-store", 10*time.Second, func(ctx context.Context) error {
-		return rs.store.Close(ctx)
+		if err := rs.store.Close(ctx); err != nil {
+			return err
+		}
+		return rs.nearCache.Close(ctx)
 	})
 	if rs.cfProp != nil {
 		rs.seq.AddStep("drain-cloudflare", 5*time.Second, func(ctx context.Context) error {

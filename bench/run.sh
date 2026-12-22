@@ -69,6 +69,11 @@
 #                                      copy: 18→17, B/op -24%; rebased to
 #                                      18 on darwin/arm64, which measures
 #                                      18 on both fasthttp v1.81 and v1.83.)
+#   Handler_WriteInvalidation:        2  (successful unsafe-method request: purges the
+#                                      GET-equivalent key, RFC 9111 §4.4; no CDN
+#                                      callback attached)
+#   Handler_WriteInvalidation_CDN:   3  (the CDN propagation callback attached: one
+#                                      more, the absolute URL handed to the callback)
 #   SIEVE_Access:                     0
 #   Cachaner_Access:                   0
 #   Cachaner_AccessSlowPath:           0
@@ -184,6 +189,12 @@ declare -A BUDGETS=(
     [Handler_CacheHit_ReusableWriter]=0
     [Handler_SlabHit]=0
     [Handler_CacheMiss_Cacheable]=18
+    # Handler_WriteInvalidation*: a successful unsafe-method request, which
+    # invalidates the GET-equivalent key (RFC 9111 §4.4). _CDN has the CDN
+    # propagation callback attached: one allocation more, the absolute URL
+    # handed to the callback.
+    [Handler_WriteInvalidation]=2
+    [Handler_WriteInvalidation_CDN]=3
     [SIEVE_Access]=0
     [Cachaner_Access]=0
     [Cachaner_AccessSlowPath]=0

@@ -49,6 +49,9 @@ type Config struct {
 	// Cloudflare CDN: when zone_id and api_token are set, purge/ban/refresh are
 	// forwarded to the CF edge.
 	Cloudflare CloudflareConfig `yaml:"cloudflare,omitempty" json:"cloudflare,omitempty"`
+	// Fastly CDN: when service_id and api_token are set, purge/ban/refresh are
+	// forwarded to the Fastly edge.
+	Fastly FastlyConfig `yaml:"fastly,omitempty" json:"fastly,omitempty"`
 	// Storage controls the hot + warm tiers.
 	Storage Storage `yaml:"storage,omitempty" json:"storage,omitempty"`
 	// URLRingSampleRate controls 1-in-N sampling for the dashboard URL ring:
@@ -1221,35 +1224,35 @@ type CloudflareConfig struct {
 	// are enqueued and retried with exponential backoff, surviving transient CF
 	// outages without losing invalidations or increasing CF API request volume
 	// (items are deduplicated and reuse the batching pipeline on retry).
-	Retry CloudflareRetryConfig `yaml:"retry,omitempty" json:"retry,omitempty"`
+	Retry CDNRetryConfig `yaml:"retry,omitempty" json:"retry,omitempty"`
 	// Circuit configures the circuit breaker protecting against cascading
 	// failures during CF API outages: it opens after N consecutive failures,
 	// failing fast instead of wasting resources on a known-down API.
-	Circuit CloudflareCircuitConfig `yaml:"circuit,omitempty" json:"circuit,omitempty"`
+	Circuit CDNCircuitConfig `yaml:"circuit,omitempty" json:"circuit,omitempty"`
 	// Batch configures purge batching and deduplication to reduce CF API call
 	// volume: with MaxBatchSize > 0, individual purges coalesce into batched,
 	// deduplicated calls; 0 (default) is passthrough (immediate individual
 	// calls).
-	Batch CloudflareBatchConfig `yaml:"batch,omitempty" json:"batch,omitempty"`
+	Batch CDNBatchConfig `yaml:"batch,omitempty" json:"batch,omitempty"`
 	// Timeout for individual CF API calls (default 10s).
 	Timeout time.Duration `yaml:"timeout,omitempty" json:"timeout,omitempty"`
 	// Propagate controls which bouine operations forward to Cloudflare.
-	Propagate CloudflarePropagation `yaml:"propagate,omitempty" json:"propagate,omitempty"`
+	Propagate CDNPropagation `yaml:"propagate,omitempty" json:"propagate,omitempty"`
 }
 
-// CloudflareBatchConfig configures CF purge batching.
-type CloudflareBatchConfig struct {
-	// MaxBatchSize is the max items (URLs, tags, prefixes, hosts) coalesced
-	// into a single CF API call; reached, the batch flushes immediately. 0
-	// disables batching (passthrough).
+// CDNBatchConfig configures the batching of purge items into single API calls.
+type CDNBatchConfig struct {
+	// MaxBatchSize is the largest number of items held back to send them in
+	// one API call; a batch that reaches it is sent at once. 0 disables
+	// batching and sends every item as it comes.
 	MaxBatchSize int `yaml:"max_batch_size,omitempty" json:"max_batch_size,omitempty"`
 	// MaxWait is the max time an item waits before a flush triggers; default
 	// 500ms when 0 and batching is enabled.
 	MaxWait time.Duration `yaml:"max_wait,omitempty" json:"max_wait,omitempty"`
 }
 
-// CloudflareCircuitConfig configures the CF circuit breaker.
-type CloudflareCircuitConfig struct {
+// CDNCircuitConfig configures the circuit breaker in front of the purge API.
+type CDNCircuitConfig struct {
 	// Enabled controls whether the circuit breaker is active.
 	Enabled bool `yaml:"enabled,omitempty" json:"enabled,omitempty"`
 	// FailureThreshold is the number of consecutive failures before the
@@ -1263,8 +1266,8 @@ type CloudflareCircuitConfig struct {
 	HalfOpenMaxCalls int `yaml:"half_open_max_calls,omitempty" json:"half_open_max_calls,omitempty"`
 }
 
-// CloudflareRetryConfig configures the CF purge retry queue (DLQ).
-type CloudflareRetryConfig struct {
+// CDNRetryConfig configures the queue that retries the purge items the API did not take.
+type CDNRetryConfig struct {
 	// Enabled controls whether the retry queue is active.
 	Enabled bool `yaml:"enabled,omitempty" json:"enabled,omitempty"`
 	// MaxQueueSize is the max items the retry queue holds; when full, new
@@ -1279,36 +1282,97 @@ type CloudflareRetryConfig struct {
 	MaxDelay time.Duration `yaml:"max_delay,omitempty" json:"max_delay,omitempty"`
 }
 
-// IsAsync reports whether CF propagation should run asynchronously: nil
-// (omitted) and true both return true.
-func (c CloudflareConfig) IsAsync() bool {
-	if c.Async == nil {
-		return true
+// Settings returns the part of the Cloudflare block that every CDN provider shares.
+func (c CloudflareConfig) Settings() CDNSettings {
+	return CDNSettings{
+		Async:     c.Async,
+		Retry:     c.Retry,
+		Circuit:   c.Circuit,
+		Batch:     c.Batch,
+		Timeout:   c.Timeout,
+		Propagate: c.Propagate,
 	}
-	return *c.Async
 }
 
-// CloudflarePropagation selects which bouine invalidation operations are
-// forwarded to the Cloudflare edge. The string field leads (fieldalignment:
-// pointer data first keeps the GC scan window minimal).
-type CloudflarePropagation struct {
-	// URLScheme pins the scheme of the URLs bouine synthesizes for CDN
-	// propagation. Cloudflare's default cache key uses the scheme of its own
-	// connection to the origin, so a TLS-terminating proxy between Cloudflare
-	// and bouine makes the derived scheme mismatch — every purge silently
-	// addresses a nonexistent cache entry. One of "" / "auto" (derive from the
-	// connection), "http", "https".
+// FastlyConfig configures Fastly purge API invalidation propagation. A refresh is a soft
+// purge on Fastly; path and host bans have no Fastly equivalent and are not forwarded.
+//
+//nolint:govet // fieldalignment: field order is wire-stable: declaration order drives the canonical YAML/JSON marshal that resolvedConfigSHA256 hashes (rolling-upgrade hash stability)
+type FastlyConfig struct {
+	// Async controls whether Fastly propagation blocks the admin response;
+	// defaults to true. async: false waits for the Fastly API.
+	Async *bool `yaml:"async,omitempty" json:"async,omitempty"`
+	// ServiceID is the Fastly service identifier (non-secret); required when
+	// propagation is enabled.
+	ServiceID string `yaml:"service_id,omitempty" json:"service_id,omitempty"`
+	// APIToken must be allowed to purge the service; inject via the
+	// FASTLY_API_TOKEN environment variable, never hardcode. Fastly limits purges
+	// per customer, so extra tokens would buy nothing and none are accepted.
+	APIToken string `yaml:"api_token,omitempty" json:"api_token,omitempty"`
+	// Retry configures the queue of failed Fastly purges.
+	Retry CDNRetryConfig `yaml:"retry,omitempty" json:"retry,omitempty"`
+	// Circuit configures the circuit breaker protecting against cascading
+	// failures during Fastly API outages.
+	Circuit CDNCircuitConfig `yaml:"circuit,omitempty" json:"circuit,omitempty"`
+	// Batch configures purge batching: keys are sent up to 256 per API call;
+	// every URL costs one call whatever the batch size, so batching only
+	// removes duplicates for URLs. 0 (default) is passthrough.
+	Batch CDNBatchConfig `yaml:"batch,omitempty" json:"batch,omitempty"`
+	// Timeout for individual Fastly API calls (default 10s).
+	Timeout time.Duration `yaml:"timeout,omitempty" json:"timeout,omitempty"`
+	// Propagate controls which bouine operations forward to Fastly.
+	Propagate CDNPropagation `yaml:"propagate,omitempty" json:"propagate,omitempty"`
+}
+
+// Settings returns the part of the Fastly block that every CDN provider shares.
+func (c FastlyConfig) Settings() CDNSettings {
+	return CDNSettings{
+		Async:     c.Async,
+		Retry:     c.Retry,
+		Circuit:   c.Circuit,
+		Batch:     c.Batch,
+		Timeout:   c.Timeout,
+		Propagate: c.Propagate,
+	}
+}
+
+// CDNSettings is the part of a CDN provider block that does not depend on the provider.
+type CDNSettings struct {
+	// Async lets the provider's API be called from a background goroutine, so the admin
+	// response does not wait for it. Nil (omitted) and true both mean asynchronous.
+	Async *bool
+	// Propagate selects which bouine operations are forwarded.
+	Propagate CDNPropagation
+	Retry     CDNRetryConfig
+	Circuit   CDNCircuitConfig
+	Batch     CDNBatchConfig
+	Timeout   time.Duration
+}
+
+// IsAsync reports whether propagation runs in the background: a nil Async and true both say so.
+func (s CDNSettings) IsAsync() bool {
+	return s.Async == nil || *s.Async
+}
+
+// CDNPropagation selects which bouine invalidation operations are forwarded to a CDN.
+type CDNPropagation struct {
+	// URLScheme pins the scheme of the URLs bouine derives for a data-plane
+	// write. A CDN keys its cache on the URL it served, so when a
+	// TLS-terminating proxy stands between the CDN and bouine the scheme bouine
+	// sees differs from the one clients used, and every purge addresses a
+	// cache entry that does not exist. One of "" / "auto" (keep the scheme
+	// bouine received), "http", "https".
 	URLScheme string `yaml:"url_scheme,omitempty" json:"url_scheme,omitempty"`
-	// Purge forwards POST /v1/purge to CF PurgeSingleFile.
+	// Purge forwards URL purges (POST /v1/purge).
 	Purge bool `yaml:"purge,omitempty" json:"purge,omitempty"`
-	// Ban forwards POST /v1/ban to CF PurgeByTags/PurgeByPrefixes/PurgeByHostnames.
+	// Ban forwards bans (POST /v1/ban).
 	Ban bool `yaml:"ban,omitempty" json:"ban,omitempty"`
-	// Refresh forwards POST /v1/refresh to CF PurgeSingleFile.
+	// Refresh forwards soft purges (POST /v1/refresh).
 	Refresh bool `yaml:"refresh,omitempty" json:"refresh,omitempty"`
 	// Writes forwards data-plane invalidations (POST/PUT/DELETE, RFC 9111
-	// §4.4) to CF PurgeSingleFile; off by default — every authenticated write
-	// triggers one purge, so enable cloudflare.batch alongside it under
-	// write-heavy traffic.
+	// §4.4); off by default: every authenticated write triggers one purge,
+	// so enable the provider's batch settings alongside it under write-heavy
+	// traffic.
 	Writes bool `yaml:"writes,omitempty" json:"writes,omitempty"`
 }
 

@@ -282,12 +282,9 @@ func (e *engine) registerShutdownSteps(g *supervised.Group, rs *runState) {
 	rs.seq.AddStep("flush-store", 10*time.Second, func(ctx context.Context) error {
 		return rs.store.Close(ctx)
 	})
-	if rs.cfProp != nil {
-		rs.seq.AddStep("drain-cloudflare", 5*time.Second, func(ctx context.Context) error {
-			rs.cfCancel()
-			return rs.cfProp.Close(ctx)
-		})
-	}
+	rs.seq.AddStep("drain-cdn", 5*time.Second, func(ctx context.Context) error {
+		return rs.cdn.Close(ctx)
+	})
 	g.Go("shutdown-sequencer", func(sqCtx context.Context) error {
 		<-sqCtx.Done()
 		rs.seq.Execute(context.WithoutCancel(sqCtx))

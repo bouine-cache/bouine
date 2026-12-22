@@ -7,9 +7,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"os"
-	"strings"
 
-	"github.com/bouine-cache/bouine/internal/cdn/cloudflare"
 	"github.com/bouine-cache/bouine/internal/cluster"
 	"github.com/bouine-cache/bouine/internal/config"
 	"github.com/bouine-cache/bouine/internal/dashboard/templates"
@@ -73,8 +71,7 @@ func (e *engine) initSubsystems(ctx context.Context, seq *shutdown.Sequencer) (*
 
 	clusterNode, peerFetcher, broadcaster, peersFn, clusterMetrics := e.initCluster(ctx, token)
 
-	cfCtx, cfCancel := context.WithCancel(context.Background()) //nolint:gosec // G118: cfCancel is stored in runState and called during shutdown
-	cfProp := e.initCloudflare(dpMetrics, cfCtx)                //nolint:contextcheck // detached lifecycle for CF async goroutines
+	cdnPropagator := e.initCDN(ctx) //nolint:contextcheck // pipelines keep their own contexts past the engine's
 
 	rings.HeaderRing = observability.NewOriginHeaderRing()
 
@@ -96,8 +93,7 @@ func (e *engine) initSubsystems(ctx context.Context, seq *shutdown.Sequencer) (*
 		warmMetrics:    warmMetrics,
 		walMetrics:     walMetrics,
 		startupMetrics: startupMetrics,
-		cfProp:         cfProp,
-		cfCancel:       cfCancel,
+		cdn:            cdnPropagator,
 		seq:            seq,
 	}
 	return rs, shutdownTracer, nil
@@ -184,52 +180,6 @@ func (e *engine) initCluster(
 	}
 
 	return clusterNode, peerFetcher, broadcaster, clusterNode.Members, clusterMetrics
-}
-
-func (e *engine) initCloudflare(dpMetrics *observability.DataPlaneMetrics, closeCtx context.Context) *cloudflare.Propagator {
-	cfAPIToken := e.cfg.Cloudflare.APIToken
-	if cfAPIToken == "" {
-		cfAPIToken = os.Getenv("CF_API_TOKEN")
-	}
-	cfAPITokens := e.cfg.Cloudflare.APITokens
-	if len(cfAPITokens) == 0 {
-		if envTokens := os.Getenv("CF_API_TOKENS"); envTokens != "" {
-			cfAPITokens = strings.Split(envTokens, ",")
-			for i := range cfAPITokens {
-				cfAPITokens[i] = strings.TrimSpace(cfAPITokens[i])
-			}
-		}
-	}
-	var cfInvalidator cloudflare.Invalidator
-	if e.cfg.Cloudflare.ZoneID != "" && (cfAPIToken != "" || len(cfAPITokens) > 0) {
-		cfClient, cfErr := cloudflare.New(cloudflare.Config{
-			ZoneID:    e.cfg.Cloudflare.ZoneID,
-			APIToken:  cfAPIToken,
-			APITokens: cfAPITokens,
-			Timeout:   e.cfg.Cloudflare.Timeout,
-		})
-		if cfErr != nil {
-			e.logger.Warn("cloudflare init failed — propagation disabled", "error", cfErr)
-		} else {
-			cfInvalidator = cfClient
-			if pool := cfClient.TokenPool(); pool != nil {
-				pool.OnRotate(func(idx int) {
-					dpMetrics.CFTokenRotated.Inc()
-					dpMetrics.CFTokenAvailable.Set(float64(pool.AvailableCount()))
-				})
-			}
-			e.logger.Info("cloudflare invalidation enabled",
-				"zone", cfClient.ZoneID(),
-				"async", e.cfg.Cloudflare.IsAsync(),
-				"propagate", e.cfg.Cloudflare.Propagate,
-				"token_count", 1+len(cfAPITokens))
-		}
-	}
-	// Purge-by-URL shares a per-account CF rate limit; unbatched writes exhaust it fast.
-	if e.cfg.Cloudflare.Propagate.Writes && e.cfg.Cloudflare.Batch.MaxBatchSize == 0 {
-		e.logger.Warn("cloudflare propagate.writes enabled without batching: every origin write sends one purge-by-URL call; enable cloudflare.batch under write-heavy traffic")
-	}
-	return cloudflare.NewPropagator(cfInvalidator, e.cfg.Cloudflare, dpMetrics, e.logger, closeCtx)
 }
 
 // buildClusterMeta constructs the cluster metadata card for the dashboard.

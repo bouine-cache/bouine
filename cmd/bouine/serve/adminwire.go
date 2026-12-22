@@ -11,6 +11,8 @@ import (
 	"github.com/bouine-cache/bouine/internal/admin"
 	"github.com/bouine-cache/bouine/internal/buildinfo"
 	"github.com/bouine-cache/bouine/internal/cache"
+	"github.com/bouine-cache/bouine/internal/cdn/cloudflare"
+	"github.com/bouine-cache/bouine/internal/cdn/fastly"
 	"github.com/bouine-cache/bouine/internal/cluster"
 	"github.com/bouine-cache/bouine/internal/config"
 	"github.com/bouine-cache/bouine/internal/dashboard"
@@ -70,9 +72,13 @@ func (e *engine) swapAdminHandler(ctx context.Context, rs *runState, minimalAdmi
 		Metrics:               e.metrics,
 		PeersFn:               rs.peersFn,
 		ClusterDisabledReason: e.clusterDisabledReason(rs),
-		CFStatusFn:            rs.cfProp.Status,
+		CDNStatusFn:           func() []api.CDNStatus { return rs.cdn.Status() },
+		CDNPropagateFn: func(ctx context.Context, req api.CDNPropagateRequest) error {
+			return rs.cdn.PropagateExternal(ctx, req)
+		},
+		CFStatusFn: func() admin.CloudflareStatus { return cloudflareStatus(rs.cdn, e.cfg.Cloudflare) },
 		CFPropagateFn: func(ctx context.Context, req admin.CFPropagateRequest) error {
-			return rs.cfProp.PropagateExternal(ctx, req)
+			return rs.cdn.PropagateExternalTo(ctx, cloudflare.ProviderName, api.CDNPropagateRequest(req))
 		},
 		StatsFn:  func() api.Stats { return rs.store.Stats() },
 		StatusFn: e.statusFn(rs, dash),
@@ -102,17 +108,17 @@ func (e *engine) swapAdminHandler(ctx context.Context, rs *runState, minimalAdmi
 		PprofEnabled:       e.cfg.Admin.PprofEnabled,
 		IdleTimeout:        e.cfg.Admin.IdleTimeout,
 		OpsLogFn:           rs.rings.OpsLog.Record,
-		OnPurged:           rs.cfProp.PropagateForPurge,
-		OnRefreshed:        rs.cfProp.PropagateForRefresh,
+		OnPurged:           rs.cdn.PropagateForPurge,
+		OnRefreshed:        rs.cdn.PropagateForRefresh,
 		OnBanned: func(bCtx context.Context, expr api.BanExpr) {
-			rs.cfProp.PropagateForBan(bCtx, expr)
+			rs.cdn.PropagateForBan(bCtx, expr)
 		},
 		PurgeFn:                     e.adminPurgeFn(rs, ctx),
 		PurgeBatchFn:                e.purgeBatchFn(rs, ctx),
 		BanFn:                       e.adminBanFn(rs, ctx),
 		RefreshFn:                   e.adminRefreshFn(rs, ctx),
 		RefreshSurrogateFn:          e.adminRefreshSurrogateFn(rs, ctx),
-		OnRefreshSurrogate:          rs.cfProp.PropagateForRefreshSurrogate,
+		OnRefreshSurrogate:          rs.cdn.PropagateForRefreshSurrogate,
 		PeerPurgeHandler:            e.peerPurgeApply(rs, ctx),
 		PeerBanHandler:              e.peerBanApply(rs, ctx),
 		PeerRefreshHandler:          e.peerRefreshApply(rs, ctx),
@@ -196,31 +202,14 @@ func (e *engine) buildDashboard(rs *runState, addr string, ops invalidationOps) 
 				HopLimitHits: hopLimitHits,
 			}
 		},
-		CFStatusFn: func() templates.CFStatusCard {
-			s := rs.cfProp.Status()
-			card := templates.CFStatusCard{
-				Enabled:   s.Enabled,
-				ZoneID:    s.ZoneID,
-				Async:     s.Async,
-				LastLagMs: s.LastLagMs,
-			}
-			if s.LastError != nil {
-				card.LastError = *s.LastError
-			}
-			if s.LastSuccessAt != nil {
-				card.LastSuccessAt = *s.LastSuccessAt
-			}
-			if s.BatchEnabled {
-				card.CircuitState = s.CircuitState
-				card.DLQDepth = s.DLQDepth
-			}
-			return card
+		CDNStatusFn: func() []templates.CDNStatusCard {
+			return cdnStatusCards(rs.cdn.Status())
 		},
 		PoolHealthFn:        insightsPoolHealth(rs),
 		OriginHeaderAuditFn: insightsHeaderAudit(rs),
 		VaryCapHitsFn:       func() int64 { return rs.dpMetrics.VaryCapHitsCount() },
 		BroadcastFailuresFn: func() int64 { return rs.clusterMetrics.BroadcastFailuresCount() },
-		CFPurgeSkippedFn:    func() int64 { return rs.dpMetrics.CFPurgeSkippedCount() },
+		CDNPurgeSkippedFn:   func() int64 { return rs.cdn.SkippedTotal() },
 		FetchShedFn:         func() int64 { return rs.dpMetrics.FetchShedCount() },
 	})
 	return dash, dashHandler
@@ -448,4 +437,50 @@ func policyForURL(rs *runState, rawURL string) *cache.KeyPolicy {
 // cacheCheck serves /v1/debug/cachecheck over the admin builder.
 func cacheCheck(ctx context.Context, rawURL string, rs *runState) admin.CacheCheckResult {
 	return admin.CacheCheck(adminState(rs), ctx, rawURL)
+}
+
+// cdnStatusCards turns the status of every provider into its dashboard card.
+func cdnStatusCards(statuses []api.CDNStatus) []templates.CDNStatusCard {
+	cards := make([]templates.CDNStatusCard, 0, len(statuses))
+	for _, status := range statuses {
+		card := templates.CDNStatusCard{
+			Provider:     providerLabel(status.Provider),
+			ScopeLabel:   providerScopeLabel(status.Provider),
+			ScopeID:      status.ScopeID,
+			LastLagMs:    status.LastLagMs,
+			DLQDepth:     status.DLQDepth,
+			CircuitState: status.CircuitState,
+			Enabled:      status.Enabled,
+			Async:        status.Async,
+		}
+		if status.LastError != nil {
+			card.LastError = *status.LastError
+		}
+		if status.LastSuccessAt != nil {
+			card.LastSuccess = *status.LastSuccessAt
+		}
+		cards = append(cards, card)
+	}
+	return cards
+}
+
+// providerLabel names a CDN provider for the reader.
+func providerLabel(provider string) string {
+	switch provider {
+	case cloudflare.ProviderName:
+		return "Cloudflare"
+	case fastly.ProviderName:
+		return "Fastly"
+	default:
+		return provider
+	}
+}
+
+// providerScopeLabel names what a provider purges: Fastly purges a service, every other
+// provider a zone.
+func providerScopeLabel(provider string) string {
+	if provider == fastly.ProviderName {
+		return "service"
+	}
+	return "zone"
 }

@@ -1,0 +1,161 @@
+# CDN invalidation propagation (`cloudflare`, `fastly`)
+
+How bouine forwards an invalidation to the CDN in front of it, how to
+tell that it works, and what to do when the CDN serves stale content.
+
+## What it does
+
+bouine is usually behind a CDN. An invalidation applied to bouine
+does not reach the CDN, so the CDN keeps serving its copy until its
+own TTL ends. When a CDN is configured, bouine sends its invalidations
+there too:
+
+| bouine operation | Cloudflare | Fastly |
+|---|---|---|
+| Purge a URL (`POST /v1/purge`, a write on the data plane) | purge by URL | purge by URL, one request per URL |
+| Refresh a URL (`POST /v1/refresh`) | purge by URL | soft purge: the copy is marked stale and revalidated |
+| Ban by surrogate key (`POST /v1/ban`) | purge by tag | purge by surrogate key, up to 256 keys per request |
+| Refresh a surrogate key | purge by tag | soft purge of the key |
+| Ban by path or by host | purge by prefix or hostname when the pattern is literal | not forwarded: Fastly has no purge by path or by host |
+| Ban by both path and host | one prefix purge and one hostname purge, which purges more than the ban matches | not forwarded |
+
+Only the node that receives the invalidation forwards it. A peer that
+learns of the invalidation over the cluster does not forward it again.
+
+## Configuration
+
+A CDN is configured with a block named after it. The token is a
+secret: give it in the environment or, under Kubernetes, in a Secret.
+Writing it into the configuration file as `api_token` also works, but
+the file then holds the secret.
+
+```yaml
+cloudflare:
+  zone_id: "<zone id>"
+  propagate: { purge: true, ban: true, refresh: true }
+
+fastly:
+  service_id: "<service id>"
+  propagate: { purge: true, ban: true, refresh: true }
+```
+
+- The token of a block is read from `api_token`, else from
+  `CF_API_TOKEN` for Cloudflare and `FASTLY_API_TOKEN` for Fastly.
+- A block that has its identifier and no token, or a token and no
+  identifier, is reported with one warning at startup and stays off.
+- The Helm chart injects the tokens from Secrets: set
+  `cloudflare.apiTokenSecretName` or `fastly.apiTokenSecretName`.
+- `propagate.writes` (off by default) also forwards the invalidation
+  that follows a write on the data plane. Every write costs a purge
+  request at the CDN, more exactly one per URL at Fastly, so turn it
+  on with `batch` under write-heavy traffic.
+- `async: false` makes an admin invalidation wait for the CDN's
+  answer. A data-plane write is never held by a CDN.
+- `batch`, `circuit` and `retry` mean the same for every CDN. Batching
+  removes duplicates at Fastly; it does not reduce the number of purge
+  requests for distinct URLs.
+
+## Check that it works
+
+`GET /v1/cdn/status` lists every configured CDN. The dashboard shows
+the same on its invalidation page.
+
+```
+{"providers":[{"provider":"fastly","scope_id":"<service id>","enabled":true,
+"async":true,"last_error":null,"last_success_at":null,"last_lag_ms":0}]}
+```
+
+- `enabled` false: the block is incomplete. The startup log says what
+  is missing.
+- `last_success_at` stays null while everything is skipped or refused,
+  and `last_error` names the last failure.
+- `dlq_depth` above zero means invalidations are waiting to be sent
+  again: the CDN is behind bouine.
+- `circuit_state` `open` means the CDN's purge API kept failing and
+  bouine stopped calling it for `circuit.open_timeout`.
+
+`GET /v1/cloudflare/status` and `POST /v1/cloudflare/propagate` are
+the older Cloudflare-only routes. `POST /v1/cdn/propagate` reaches
+every configured CDN:
+
+```
+curl -s -X POST -H "Authorization: Bearer $TOKEN" \
+  -d '{"kind":"urls","items":["https://www.example.com/a"]}' \
+  http://bouine:9000/v1/cdn/propagate
+```
+
+`kind` is `urls` or `tags` for every CDN. `prefixes` and `hosts` exist
+at Cloudflare only; a request of that kind is skipped and counted at
+Fastly. The call fails when no configured CDN takes the request.
+
+The proof that matters is the content: after an invalidation, request
+the object through the CDN and check that it is new. A purge API
+answers `ok` when it found nothing to purge.
+
+## What can go wrong
+
+| Symptom | Cause | What to do |
+|---|---|---|
+| `bouine_<cdn>_purge_skipped_total{reason="unsupported_ban"}` grows, Fastly stays stale after a ban by path or by host | Fastly has no purge by path or by host | Purge by URL or by surrogate key. For prefixes, have the origin put a surrogate key for the prefix on every response, then ban by that key. |
+| `..._purge_skipped_total{reason="path_regex_metacharacters"}` (Cloudflare) | The path pattern has `.*`, a character class or another construct a prefix purge cannot stand for | Purge by URL or by surrogate key instead, or use a literal prefix. |
+| `..._purge_total{status="auth_error"}` (Fastly) or `zone_config` (Cloudflare) | The token is wrong, expired or not allowed to purge | Check the token and its scope. The last error is in the status. |
+| `..._purge_total{status="rate_limit"}` grows | The purge quota is used up | Lower the rate: turn off `propagate.writes` or route less traffic through purges. At Fastly the quota is counted over an hour; to wait it out raise `retry.max_retries` and `retry.max_delay`. Purges dropped after their retries are counted as `..._dlq_expired_total` or `..._dlq_dropped_total`: the CDN stays stale until its TTL ends. |
+| `..._dlq_depth` stays above zero | The purge API keeps failing | Read `last_error`. A `5xx` that persists is the CDN's outage: the queue retries and the circuit breaker protects the daemon. |
+| A purge succeeds and the CDN stays stale | The URL purged is not the URL the CDN cached | See the two cases below. |
+
+### The CDN rewrites `Host`
+
+bouine builds the URL of a data-plane write invalidation from the
+request it received. A CDN that sends bouine a different `Host` than
+the one the client asked for makes bouine purge an address the CDN
+never cached. Fastly does that when the origin's override host is set
+to one host for several public hostnames, Cloudflare when a host
+header override is configured. An invalidation sent to the admin API
+is not affected: it carries the URL it was given. Purging with
+`POST /v1/purge` on the public URL is the workaround until a setting
+covers it.
+
+### A proxy terminates TLS in front of bouine
+
+The CDN cached `https://` and bouine received `http://`. Set
+`propagate.url_scheme: https`, so that the URL of a data-plane write
+invalidation carries the scheme the CDN cached.
+
+## Fastly specifics
+
+- One purge request per URL. With `propagate.writes` on, a burst of
+  writes is a burst of requests: Fastly allows an average of 100 000
+  purges an hour per customer.
+- A refresh is a soft purge. Fastly serves the stale copy while it
+  revalidates, so the first request after a refresh can return the old
+  content. When the route also serves stale content from bouine, the
+  CDN can keep a stale copy until its TTL ends.
+- With origin shielding, Fastly documents that a purge can be undone
+  by a shield POP that has not been purged yet, and recommends a second
+  purge two seconds later. bouine sends one purge; send a second one
+  with `POST /v1/cdn/propagate` when a purged object comes back stale.
+- A token with the `purge_select` scope purges by URL and by surrogate
+  key.
+
+## Shutdown
+
+A pipeline stops accepting invalidations when bouine begins to stop,
+then sends what it still holds: the calls in flight, the queue, and the
+batches. The step is `drain-cdn` in the startup and shutdown log and
+has a budget of five seconds. An invalidation that is not delivered in
+time is counted as dropped in `bouine_<cdn>_dlq_dropped_total`.
+
+## Metrics
+
+Every CDN exports the same collectors, named after it:
+
+| Metric | Meaning |
+|---|---|
+| `bouine_<cdn>_purge_total{operation,status}` | Purge calls by operation and status |
+| `bouine_<cdn>_purge_duration_seconds` | Latency of the calls |
+| `bouine_<cdn>_purge_skipped_total{reason}` | Invalidations, or parts of them, not forwarded |
+| `bouine_<cdn>_batch_flushed_total{kind}`, `..._batch_deduped_total{kind}`, `..._batch_flush_error_total{kind,error_type}` | Batching |
+| `bouine_<cdn>_circuit_rejected_total`, `bouine_<cdn>_circuit_state` | Circuit breaker |
+| `bouine_<cdn>_dlq_enqueued_total{kind}`, `..._dlq_retried_total{kind}`, `..._dlq_expired_total{kind}`, `..._dlq_dropped_total{kind}`, `bouine_<cdn>_dlq_depth` | The queue of items to send again |
+
+The metrics of a CDN exist once its block is configured.

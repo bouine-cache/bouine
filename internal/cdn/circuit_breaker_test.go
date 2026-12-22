@@ -1,4 +1,4 @@
-package cloudflare_test
+package cdn_test
 
 import (
 	"sync/atomic"
@@ -7,30 +7,30 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	cf "github.com/bouine-cache/bouine/internal/cdn/cloudflare"
+	"github.com/bouine-cache/bouine/internal/cdn"
 )
 
 func TestCircuitBreaker_StartsClosed(t *testing.T) {
 	t.Parallel()
-	cb := cf.NewCircuitBreaker(cf.CircuitConfig{})
-	require.Equal(t, cf.CircuitClosed, cb.State())
+	cb := cdn.NewCircuitBreaker(cdn.CircuitConfig{})
+	require.Equal(t, cdn.CircuitClosed, cb.State())
 	require.True(t, cb.Allow())
 }
 
 func TestCircuitBreaker_OpensAfterThreshold(t *testing.T) {
 	t.Parallel()
-	cb := cf.NewCircuitBreaker(cf.CircuitConfig{
+	cb := cdn.NewCircuitBreaker(cdn.CircuitConfig{
 		FailureThreshold: 3,
 		OpenTimeout:      10 * time.Second,
 	})
 
 	// 3 failures should open the circuit.
 	cb.RecordFailure()
-	require.Equal(t, cf.CircuitClosed, cb.State())
+	require.Equal(t, cdn.CircuitClosed, cb.State())
 	cb.RecordFailure()
-	require.Equal(t, cf.CircuitClosed, cb.State())
+	require.Equal(t, cdn.CircuitClosed, cb.State())
 	cb.RecordFailure()
-	require.Equal(t, cf.CircuitOpen, cb.State())
+	require.Equal(t, cdn.CircuitOpen, cb.State())
 
 	// Allow should return false when open.
 	require.False(t, cb.Allow())
@@ -46,13 +46,13 @@ func TestCircuitBreaker_SuccessResetsFailures(t *testing.T) {
 
 	cb.RecordSuccess()
 	require.Equal(t, 0, cb.Failures())
-	require.Equal(t, cf.CircuitClosed, cb.State())
+	require.Equal(t, cdn.CircuitClosed, cb.State())
 }
 
 func TestCircuitBreaker_TransitionsToHalfOpen(t *testing.T) {
 	t.Parallel()
 	now := time.Now()
-	cb := cf.NewCircuitBreaker(cf.CircuitConfig{
+	cb := cdn.NewCircuitBreaker(cdn.CircuitConfig{
 		FailureThreshold: 1,
 		OpenTimeout:      50 * time.Millisecond,
 	})
@@ -60,7 +60,7 @@ func TestCircuitBreaker_TransitionsToHalfOpen(t *testing.T) {
 
 	// Open the circuit.
 	cb.RecordFailure()
-	require.Equal(t, cf.CircuitOpen, cb.State())
+	require.Equal(t, cdn.CircuitOpen, cb.State())
 
 	// Before timeout: Allow returns false.
 	require.False(t, cb.Allow())
@@ -68,13 +68,13 @@ func TestCircuitBreaker_TransitionsToHalfOpen(t *testing.T) {
 	// After timeout: Allow should transition to half-open and return true.
 	cb.SetNowFunc(func() time.Time { return now.Add(100 * time.Millisecond) })
 	require.True(t, cb.Allow())
-	require.Equal(t, cf.CircuitHalfOpen, cb.State())
+	require.Equal(t, cdn.CircuitHalfOpen, cb.State())
 }
 
 func TestCircuitBreaker_HalfOpenSuccessCloses(t *testing.T) {
 	t.Parallel()
 	now := time.Now()
-	cb := cf.NewCircuitBreaker(cf.CircuitConfig{
+	cb := cdn.NewCircuitBreaker(cdn.CircuitConfig{
 		FailureThreshold: 1,
 		OpenTimeout:      50 * time.Millisecond,
 	})
@@ -88,17 +88,17 @@ func TestCircuitBreaker_HalfOpenSuccessCloses(t *testing.T) {
 
 	// Allow should transition to half-open.
 	require.True(t, cb.Allow())
-	require.Equal(t, cf.CircuitHalfOpen, cb.State())
+	require.Equal(t, cdn.CircuitHalfOpen, cb.State())
 
 	// Success in half-open should close the circuit.
 	cb.RecordSuccess()
-	require.Equal(t, cf.CircuitClosed, cb.State())
+	require.Equal(t, cdn.CircuitClosed, cb.State())
 }
 
 func TestCircuitBreaker_HalfOpenFailureReopens(t *testing.T) {
 	t.Parallel()
 	now := time.Now()
-	cb := cf.NewCircuitBreaker(cf.CircuitConfig{
+	cb := cdn.NewCircuitBreaker(cdn.CircuitConfig{
 		FailureThreshold: 1,
 		OpenTimeout:      50 * time.Millisecond,
 	})
@@ -115,13 +115,13 @@ func TestCircuitBreaker_HalfOpenFailureReopens(t *testing.T) {
 
 	// Failure in half-open should re-open the circuit.
 	cb.RecordFailure()
-	require.Equal(t, cf.CircuitOpen, cb.State())
+	require.Equal(t, cdn.CircuitOpen, cb.State())
 }
 
 func TestCircuitBreaker_HalfOpenMaxCalls(t *testing.T) {
 	t.Parallel()
 	now := time.Now()
-	cb := cf.NewCircuitBreaker(cf.CircuitConfig{
+	cb := cdn.NewCircuitBreaker(cdn.CircuitConfig{
 		FailureThreshold: 1,
 		OpenTimeout:      50 * time.Millisecond,
 		HalfOpenMaxCalls: 2,
@@ -144,11 +144,11 @@ func TestCircuitBreaker_HalfOpenMaxCalls(t *testing.T) {
 func TestCircuitBreaker_OnStateChange(t *testing.T) {
 	t.Parallel()
 	var changes atomic.Int64
-	cb := cf.NewCircuitBreaker(cf.CircuitConfig{
+	cb := cdn.NewCircuitBreaker(cdn.CircuitConfig{
 		FailureThreshold: 1,
 		OpenTimeout:      10 * time.Second,
 	})
-	cb.OnStateChange(func(from, to cf.CircuitState) {
+	cb.OnStateChange(func(from, to cdn.CircuitState) {
 		changes.Add(1)
 	})
 
@@ -159,7 +159,7 @@ func TestCircuitBreaker_OnStateChange(t *testing.T) {
 func TestCircuitBreaker_OnReject(t *testing.T) {
 	t.Parallel()
 	var rejects atomic.Int64
-	cb := cf.NewCircuitBreaker(cf.CircuitConfig{
+	cb := cdn.NewCircuitBreaker(cdn.CircuitConfig{
 		FailureThreshold: 1,
 		OpenTimeout:      10 * time.Second,
 	})
@@ -174,31 +174,31 @@ func TestCircuitBreaker_OnReject(t *testing.T) {
 
 func TestCircuitBreaker_Defaults(t *testing.T) {
 	t.Parallel()
-	cb := cf.NewCircuitBreaker(cf.CircuitConfig{})
-	require.Equal(t, cf.CircuitClosed, cb.State())
+	cb := cdn.NewCircuitBreaker(cdn.CircuitConfig{})
+	require.Equal(t, cdn.CircuitClosed, cb.State())
 	require.True(t, cb.Allow())
 
 	// Should require default threshold (5) failures to open.
 	for range 4 {
 		cb.RecordFailure()
-		require.Equal(t, cf.CircuitClosed, cb.State())
+		require.Equal(t, cdn.CircuitClosed, cb.State())
 	}
 	cb.RecordFailure()
-	require.Equal(t, cf.CircuitOpen, cb.State())
+	require.Equal(t, cdn.CircuitOpen, cb.State())
 }
 
 func TestCircuitBreaker_String(t *testing.T) {
 	t.Parallel()
-	require.Equal(t, "closed", cf.CircuitClosed.String())
-	require.Equal(t, "open", cf.CircuitOpen.String())
-	require.Equal(t, "half_open", cf.CircuitHalfOpen.String())
-	require.Equal(t, "unknown", cf.CircuitState(99).String())
+	require.Equal(t, "closed", cdn.CircuitClosed.String())
+	require.Equal(t, "open", cdn.CircuitOpen.String())
+	require.Equal(t, "half_open", cdn.CircuitHalfOpen.String())
+	require.Equal(t, "unknown", cdn.CircuitState(99).String())
 }
 
 // Helper to create a circuit breaker with a threshold.
-func cfCircuitBreaker(t *testing.T, threshold int) *cf.CircuitBreaker {
+func cfCircuitBreaker(t *testing.T, threshold int) *cdn.CircuitBreaker {
 	t.Helper()
-	return cf.NewCircuitBreaker(cf.CircuitConfig{
+	return cdn.NewCircuitBreaker(cdn.CircuitConfig{
 		FailureThreshold: threshold,
 		OpenTimeout:      10 * time.Second,
 	})

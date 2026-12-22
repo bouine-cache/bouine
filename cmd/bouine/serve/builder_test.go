@@ -18,7 +18,7 @@ import (
 
 	"github.com/bouine-cache/bouine/internal/admin"
 	"github.com/bouine-cache/bouine/internal/cache"
-	"github.com/bouine-cache/bouine/internal/cdn/cloudflare"
+	"github.com/bouine-cache/bouine/internal/cdn"
 	"github.com/bouine-cache/bouine/internal/cluster"
 	"github.com/bouine-cache/bouine/internal/config"
 	"github.com/bouine-cache/bouine/internal/observability"
@@ -34,10 +34,6 @@ import (
 )
 
 func boolPtr(b bool) *bool { return &b }
-
-func testMetrics() *observability.DataPlaneMetrics {
-	return observability.NewDataPlaneMetrics(observability.NewMetrics().Registry)
-}
 
 func newTestLogger() observability.Logger {
 	return observability.New(observability.Options{})
@@ -597,14 +593,6 @@ func TestStartClusterJoin_NoJoin(t *testing.T) {
 	e.startClusterJoin(nil, rs)
 }
 
-func TestInitCloudflare_NoToken(t *testing.T) {
-	t.Setenv("CF_API_TOKEN", "")
-	e := newEngineForTest(&config.Config{})
-	m := observability.NewDataPlaneMetrics(e.metrics.Registry)
-	prop := e.initCloudflare(m, context.Background())
-	require.NotNil(t, prop)
-}
-
 func TestInitCluster_NoListen(t *testing.T) {
 	t.Parallel()
 	e := newEngineForTest(&config.Config{})
@@ -914,8 +902,8 @@ func TestBuildInvalidationOps_Purge(t *testing.T) {
 	store, err := e.buildStore(nil, nil, nil)
 	require.NoError(t, err)
 	rs := &runState{
-		store:  store,
-		cfProp: cloudflare.NewPropagator(nil, config.CloudflareConfig{}, testMetrics(), newTestLogger(), context.Background()),
+		store: store,
+		cdn:   cdn.NewPropagator(),
 	}
 	ops := e.buildInvalidationOps(context.Background(), rs)
 	err = ops.PurgeFn(context.Background(), "https://example.com/page")
@@ -928,8 +916,8 @@ func TestBuildInvalidationOps_Ban(t *testing.T) {
 	store, err := e.buildStore(nil, nil, nil)
 	require.NoError(t, err)
 	rs := &runState{
-		store:  store,
-		cfProp: cloudflare.NewPropagator(nil, config.CloudflareConfig{}, testMetrics(), newTestLogger(), context.Background()),
+		store: store,
+		cdn:   cdn.NewPropagator(),
 	}
 	ops := e.buildInvalidationOps(context.Background(), rs)
 	count, err := ops.BanFn(context.Background(), "example.com", "^/api")
@@ -943,8 +931,8 @@ func TestBuildInvalidationOps_Refresh(t *testing.T) {
 	store, err := e.buildStore(nil, nil, nil)
 	require.NoError(t, err)
 	rs := &runState{
-		store:  store,
-		cfProp: cloudflare.NewPropagator(nil, config.CloudflareConfig{}, testMetrics(), newTestLogger(), context.Background()),
+		store: store,
+		cdn:   cdn.NewPropagator(),
 	}
 	ops := e.buildInvalidationOps(context.Background(), rs)
 	err = ops.RefreshFn(context.Background(), "https://example.com/page")
@@ -1592,21 +1580,6 @@ func TestInitSubsystems_BadPool(t *testing.T) {
 	require.Error(t, err)
 }
 
-func TestInitCloudflare_WithZoneAndToken(t *testing.T) {
-	t.Setenv("CF_API_TOKEN", "fake-token")
-	metrics := observability.NewMetrics()
-	e := newEngineForTest(&config.Config{
-		Cloudflare: config.CloudflareConfig{
-			ZoneID:   "fake-zone",
-			APIToken: "fake-token",
-		},
-	},
-		withEngineMetrics(metrics))
-	dpMetrics := observability.NewDataPlaneMetrics(metrics.Registry)
-	prop := e.initCloudflare(dpMetrics, context.Background())
-	require.NotNil(t, prop)
-}
-
 func TestApplyRuntimeTuning(t *testing.T) {
 	t.Parallel()
 	gogc := 200
@@ -1819,18 +1792,6 @@ func TestSwapAdminHandler_DefaultAddr(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	e.swapAdminHandler(ctx, rs, minimalAdmin, nil, nil)
-}
-
-func TestInitCloudflare_WithEnvToken(t *testing.T) {
-	t.Setenv("CF_API_TOKEN", "env-token")
-	metrics := observability.NewMetrics()
-	e := newEngineForTest(&config.Config{
-		Cloudflare: config.CloudflareConfig{ZoneID: "zone-from-config"},
-	},
-		withEngineMetrics(metrics))
-	dpMetrics := observability.NewDataPlaneMetrics(metrics.Registry)
-	prop := e.initCloudflare(dpMetrics, context.Background())
-	require.NotNil(t, prop)
 }
 
 func TestInitRings_WithSnapshotLoad(t *testing.T) {

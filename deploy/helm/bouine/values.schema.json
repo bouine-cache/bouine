@@ -400,6 +400,103 @@
               }
             }
           }
+        },
+        "fastly": {
+          "description": "Fastly purge API invalidation propagation. A refresh is a soft purge; path and host bans have no Fastly equivalent and are not forwarded. The API token is injected via fastly.apiTokenSecretName, not placed here.",
+          "type": "object",
+          "properties": {
+            "service_id": {
+              "type": "string"
+            },
+            "propagate": {
+              "type": "object",
+              "properties": {
+                "purge": {
+                  "type": "boolean"
+                },
+                "ban": {
+                  "type": "boolean"
+                },
+                "refresh": {
+                  "type": "boolean"
+                },
+                "writes": {
+                  "type": "boolean",
+                  "description": "Forward data-plane invalidations (POST/PUT/DELETE, RFC 9111 §4.4) to Fastly. Opt-in: every authenticated origin write triggers one purge request per URL."
+                },
+                "url_scheme": {
+                  "type": "string",
+                  "enum": ["auto", "http", "https"],
+                  "default": "auto",
+                  "description": "Scheme of the URLs bouine synthesizes for CDN propagation (write path). auto derives it from the incoming connection, which is correct when the CDN connects to bouine directly; pin http or https when a TLS-terminating proxy sits between the CDN and bouine, or purges silently miss the CDN cache key."
+                }
+              }
+            },
+            "async": {
+              "type": "boolean"
+            },
+            "timeout": {
+              "type": "string"
+            },
+            "batch": {
+              "type": "object",
+              "description": "Purge batching and deduplication. When max_batch_size > 0, individual purges are coalesced into batched, deduplicated API calls. Keys go up to 256 per API call; a URL always costs one call, so batching only removes duplicate URLs.",
+              "properties": {
+                "max_batch_size": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "description": "Maximum items held back for one API call. 0 disables batching (passthrough mode)."
+                },
+                "max_wait": {
+                  "type": "string",
+                  "description": "Maximum time an item waits before flush. Default 500ms."
+                }
+              }
+            },
+            "circuit": {
+              "type": "object",
+              "description": "Circuit breaker for Fastly API outage protection.",
+              "properties": {
+                "enabled": {
+                  "type": "boolean"
+                },
+                "failure_threshold": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "open_timeout": {
+                  "type": "string"
+                },
+                "half_open_max_calls": {
+                  "type": "integer",
+                  "minimum": 0
+                }
+              }
+            },
+            "retry": {
+              "type": "object",
+              "description": "Queue of failed Fastly purges. Failed items are retried with exponential backoff.",
+              "properties": {
+                "enabled": {
+                  "type": "boolean"
+                },
+                "max_queue_size": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "max_retries": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "base_delay": {
+                  "type": "string"
+                },
+                "max_delay": {
+                  "type": "string"
+                }
+              }
+            }
+          }
         }
       }
     },
@@ -744,6 +841,22 @@
         "apiTokenSecretKey": {
           "type": "string",
           "default": "CF_API_TOKEN"
+        }
+      }
+    },
+    "fastly": {
+      "description": "Fastly API token secret injection for CDN invalidation propagation.",
+      "type": [
+        "object",
+        "null"
+      ],
+      "properties": {
+        "apiTokenSecretName": {
+          "type": "string"
+        },
+        "apiTokenSecretKey": {
+          "type": "string",
+          "default": "FASTLY_API_TOKEN"
         }
       }
     },

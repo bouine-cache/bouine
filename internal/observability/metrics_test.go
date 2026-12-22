@@ -167,9 +167,3 @@ func TestVaryCapHitsCount_Nil(t *testing.T) {
 	var m *DataPlaneMetrics
 	assert.Equal(t, int64(0), m.VaryCapHitsCount())
 }
-
-func TestCFPurgeSkippedCount_Nil(t *testing.T) {
-	t.Parallel()
-	var m *DataPlaneMetrics
-	assert.Equal(t, int64(0), m.CFPurgeSkippedCount())
-}

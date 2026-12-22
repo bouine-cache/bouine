@@ -14,7 +14,7 @@ import (
 
 	"github.com/bouine-cache/bouine/internal/admin"
 	"github.com/bouine-cache/bouine/internal/cache"
-	"github.com/bouine-cache/bouine/internal/cdn/cloudflare"
+	"github.com/bouine-cache/bouine/internal/cdn"
 	"github.com/bouine-cache/bouine/internal/cluster"
 	"github.com/bouine-cache/bouine/internal/config"
 	"github.com/bouine-cache/bouine/internal/observability"
@@ -105,8 +105,7 @@ type runState struct {
 	walMetrics     *wal.Metrics
 	startupMetrics *observability.StartupMetrics
 
-	cfProp    *cloudflare.Propagator
-	cfCancel  context.CancelFunc
+	cdn       *cdn.Propagator
 	seq       *shutdown.Sequencer
 	listeners []*server.Listener
 

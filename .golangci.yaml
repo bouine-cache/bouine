@@ -231,6 +231,40 @@ linters:
             - github.com/prometheus/client_model/go
             - go.opentelemetry.io/otel
             - github.com/valyala/fasthttp
+        # internal/cdn is the provider-neutral core of CDN invalidation propagation.
+        # It knows no CDN provider: a provider plugs in through its Target interface.
+        cdn-core:
+          list-mode: strict
+          files: ["**/internal/cdn/*.go"]
+          allow:
+            - $gostd
+            - github.com/bouine-cache/bouine/internal/cdn
+            - github.com/bouine-cache/bouine/internal/observability
+            - github.com/bouine-cache/bouine/pkg/api
+        # A CDN provider imports the core and its own API library, nothing above the core.
+        cdn-provider-cloudflare:
+          list-mode: strict
+          files: ["**/internal/cdn/cloudflare/**"]
+          allow:
+            - $gostd
+            - github.com/bouine-cache/bouine/internal/cdn
+            - github.com/bouine-cache/bouine/internal/cdn/cloudflare
+            - github.com/cloudflare/cloudflare-go/v4
+            - github.com/prometheus/client_golang
+            - github.com/bouine-cache/bouine/internal/observability/tracing
+            - github.com/bouine-cache/bouine/pkg/api
+            - github.com/bouine-cache/bouine/pkg/header
+        # The Fastly provider speaks the purge API itself, over fasthttp.
+        cdn-provider-fastly:
+          list-mode: strict
+          files: ["**/internal/cdn/fastly/**"]
+          allow:
+            - $gostd
+            - github.com/bouine-cache/bouine/internal/cdn
+            - github.com/bouine-cache/bouine/internal/cdn/fastly
+            - github.com/bouine-cache/bouine/internal/transport
+            - github.com/valyala/fasthttp
+
         ai-L8:
           list-mode: strict
           files: ["**/internal/ai/**"]

@@ -380,7 +380,7 @@ func (e *engine) buildRouter(rs *runState) *server.Router {
 		applyClusterClosures(&cfg, e, rs)
 		// Data-plane invalidation fan-out (issue #753).
 		cfg.PurgeBroadcast = rs.dataPlanePurgeBroadcast()
-		cfg.OnInvalidated = rs.cfProp.PropagateForWrite
+		cfg.OnInvalidated = rs.cdn.PropagateForWrite
 		cached := cache.NewHandler(cfg)
 		rs.handlers = append(rs.handlers, cached)
 		e.addRoute(router, rc, cached.ServeRequest, buildRouteFP(cached))
@@ -552,7 +552,7 @@ func (e *engine) staticRouteHandlerConfig(rs *runState, rc config.Route, upstrea
 	applyClusterClosures(&cfg, e, rs)
 	// Data-plane invalidation fan-out, same as proxied routes (issue #753).
 	cfg.PurgeBroadcast = rs.dataPlanePurgeBroadcast()
-	cfg.OnInvalidated = rs.cfProp.PropagateForWrite
+	cfg.OnInvalidated = rs.cdn.PropagateForWrite
 	return cfg
 }
 
@@ -856,7 +856,7 @@ func (e *engine) routeHandlerConfig(rs *runState, rc config.Route, p *origin.Poo
 	applyRefreshConfig(&cfg, rc.Cache)
 	applyClusterClosures(&cfg, e, rs)
 	cfg.PurgeBroadcast = rs.dataPlanePurgeBroadcast()
-	cfg.OnInvalidated = rs.cfProp.PropagateForWrite
+	cfg.OnInvalidated = rs.cdn.PropagateForWrite
 	return cfg
 }
 

@@ -16,7 +16,12 @@ import (
 	"github.com/bouine-cache/bouine/internal/observability/tracing"
 )
 
-const defaultTimeout = 10 * time.Second
+const (
+	defaultTimeout = 10 * time.Second
+	// defaultRetryDelay is the wait before a purge call is repeated when the API gives no
+	// Retry-After.
+	defaultRetryDelay = 250 * time.Millisecond
+)
 
 // CachePurger is the Cloudflare SDK cache-purge interface.
 // Defined as an interface so tests can inject a fake without network access.
@@ -140,7 +145,7 @@ func (c *Client) TokenPool() *TokenPool {
 	return c.tokenPool
 }
 
-// PurgeURLs invalidates exact URLs (≤30 per CF API call).
+// PurgeURLs invalidates exact URLs, at most maxPerCall per API call.
 func (c *Client) PurgeURLs(ctx context.Context, urls []string) error {
 	if c == nil || len(urls) == 0 {
 		return nil

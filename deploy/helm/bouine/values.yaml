@@ -172,6 +172,29 @@ config:
   #                              # between CF and bouine, or purges miss
   #   async: true                 # default; omit to keep async behaviour
   #   timeout: 10s
+  # Fastly purge API invalidation propagation.
+  # When service_id and api_token are set, bouine forwards purge/ban/refresh
+  # operations to the downstream Fastly CDN automatically. A refresh is a
+  # soft purge on Fastly. A ban by path or by host has no Fastly
+  # equivalent and is not forwarded: Fastly purges by URL or by surrogate
+  # key only.
+  # fastly:
+  #   service_id: "abc123"         # non-secret, visible in the Fastly UI
+  #   # api_token is injected via fastly.apiTokenSecretName below; do
+  #   # not place the token value here.
+  #   propagate:
+  #     purge: true
+  #     ban: true                 # bans by surrogate key
+  #     refresh: true
+  #     writes: false             # forward POST/PUT/DELETE invalidations;
+  #                              # opt-in. Every write costs one purge
+  #                              # request per URL.
+  #     url_scheme: auto         # scheme of the URLs of write
+  #                              # invalidations; pin https when a
+  #                              # TLS-terminating proxy sits between
+  #                              # Fastly and bouine
+  #   async: true
+  #   timeout: 10s
 
 service:
   type: ClusterIP
@@ -345,6 +368,28 @@ cloudflare:
   #   max_retries: 3        # max retry attempts per item
   #   base_delay: 1s        # initial retry delay
   #   max_delay: 30s        # max retry delay cap
+
+# Fastly CDN invalidation propagation.
+# When service_id and an API token are set, purge/ban/refresh operations are
+# forwarded to the Fastly purge API so both caches stay in sync.
+#
+# API token secret:
+#   1. Create a Kubernetes Secret:
+#        kubectl create secret generic bouine-fastly-token \
+#          --from-literal=FASTLY_API_TOKEN=<your-purge-token>
+#   2. Set apiTokenSecretName below, or inject via extraEnv.
+#   The operator injects FASTLY_API_TOKEN; bouine reads it at startup as a
+#   fallback when fastly.api_token is empty in the config file.
+#
+# The same batch, circuit and retry settings exist under fastly as under
+# cloudflare (config.fastly.batch, .circuit, .retry). Fastly limits purges
+# per customer, so several API tokens would not raise the limit and the
+# chart does not offer them.
+fastly:
+  # apiTokenSecretName configures automatic FASTLY_API_TOKEN injection
+  # from a Kubernetes Secret.
+  # apiTokenSecretName: bouine-fastly-token
+  # apiTokenSecretKey: "FASTLY_API_TOKEN"  # key inside the Secret (default shown)
 
 # Extra environment variables injected into the bouine container.
 # Useful for secret references (e.g., admin token from a Secret):

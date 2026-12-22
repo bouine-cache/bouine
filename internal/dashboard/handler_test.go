@@ -287,10 +287,10 @@ func TestHandler_SidebarProps_WithPeersFn(t *testing.T) {
 	assert.Equal(t, 3, live)
 }
 
-func TestHandler_CFStatusCard_Nil(t *testing.T) {
+func TestHandler_CDNStatusCards_None(t *testing.T) {
 	t.Parallel()
 	h := &Handler{cfg: Config{}}
-	assert.Nil(t, h.cfStatusCard())
+	assert.Empty(t, h.cdnStatusCards())
 }
 
 func TestHandler_StoreStats_NoStoreFn(t *testing.T) {
@@ -398,11 +398,15 @@ func TestClientNode(t *testing.T) {
 // TestCDNNode verifies the CDN architecture node.
 func TestCDNNode(t *testing.T) {
 	t.Parallel()
-	card := &templates.CFStatusCard{ZoneID: "zone123", Async: true}
-	n := cdnNode(card)
+	cards := []templates.CDNStatusCard{
+		{Provider: "Cloudflare", Enabled: true, ScopeLabel: "zone", ScopeID: "zone123", Async: true},
+		{Provider: "Fastly", Enabled: true, ScopeLabel: "service", ScopeID: "svc123"},
+	}
+	n := cdnNode(cards)
 	assert.Equal(t, "cdn", n.ID)
-	assert.Contains(t, n.Detail, "zone123")
-	assert.Contains(t, n.Detail, "async")
+	assert.Equal(t, "Cloudflare CDN + Fastly CDN", n.Label)
+	assert.Contains(t, n.Detail, "zone zone123 · async")
+	assert.Contains(t, n.Detail, "service svc123")
 }
 
 // TestClusterNode verifies the cluster architecture node.

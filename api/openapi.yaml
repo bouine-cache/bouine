@@ -22,6 +22,8 @@ tags:
     description: Cluster peer information
   - name: Cloudflare
     description: Cloudflare CDN integration status
+  - name: CDN
+    description: CDN invalidation propagation, over every configured CDN provider
   - name: Auth
     description: Authentication verification
   - name: Peer RPC
@@ -286,6 +288,99 @@ paths:
                     example: ok
         '401':
           description: Invalid or missing token
+  /v1/cdn/status:
+    get:
+      tags: [CDN]
+      summary: CDN propagation status of every configured provider
+      responses:
+        '200':
+          description: One entry per configured CDN provider
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CDNStatusResponse'
+        '401':
+          description: Invalid or missing token
+        '404':
+          description: No CDN provider is configured
+  /v1/cdn/propagate:
+    post:
+      tags: [CDN]
+      summary: Purge URLs or surrogate keys at every configured CDN provider
+      description: >-
+        Forwards the items to every configured CDN provider that can purge by the
+        requested kind. A provider that cannot (for example Fastly with prefixes or
+        hosts) skips the request and counts it. The request fails only when no
+        provider can purge by the kind.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CDNPropagateRequest'
+      responses:
+        '202':
+          description: Accepted by at least one provider
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+                    example: accepted
+        '400':
+          description: kind and items are required
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '502':
+          description: No configured provider can purge by the requested kind
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '401':
+          description: Invalid or missing token
+  /v1/cloudflare/propagate:
+    post:
+      tags: [Cloudflare]
+      summary: Purge at Cloudflare only
+      description: >-
+        Forwards the items to the Cloudflare provider only. Kept for clients that
+        already call it; /v1/cdn/propagate reaches every configured provider.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CDNPropagateRequest'
+      responses:
+        '202':
+          description: Accepted
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+                    example: accepted
+        '400':
+          description: kind and items are required
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '502':
+          description: Cloudflare propagation is not enabled
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '401':
+          description: Invalid or missing token
   /v1/cloudflare/status:
     get:
       tags: [Cloudflare]
@@ -381,6 +476,67 @@ components:
         joined_at:
           type: string
           format: date-time
+    CDNStatus:
+      type: object
+      properties:
+        provider:
+          type: string
+          description: The CDN provider; the key of its configuration block.
+          example: fastly
+        scope_id:
+          type: string
+          description: "What the provider purges (a Cloudflare zone or a Fastly service). Never a secret."
+          example: 5RfSGc3egK1L7pG4QkWqGq
+        enabled:
+          type: boolean
+        async:
+          type: boolean
+        batch_enabled:
+          type: boolean
+        circuit_state:
+          type: string
+          enum: [closed, open, half_open]
+          description: Empty when no circuit breaker is configured.
+        dlq_depth:
+          type: integer
+          description: Purge items waiting to be sent again.
+        token_count:
+          type: integer
+        last_error:
+          type: string
+          nullable: true
+        last_success_at:
+          type: string
+          format: date-time
+          nullable: true
+        last_lag_ms:
+          type: integer
+          format: int64
+    CDNStatusResponse:
+      type: object
+      required: [providers]
+      properties:
+        providers:
+          type: array
+          items:
+            $ref: '#/components/schemas/CDNStatus'
+    CDNPropagateRequest:
+      type: object
+      required: [kind, items]
+      properties:
+        kind:
+          type: string
+          enum: [urls, tags, prefixes, hosts]
+          description: >-
+            urls and tags are accepted by every provider. prefixes and hosts are
+            Cloudflare-only: a provider without them skips the request and counts it.
+          example: urls
+        items:
+          type: array
+          minItems: 1
+          items:
+            type: string
+          example: [https://example.com/page]
     CloudflareStatus:
       type: object
       properties:

@@ -67,6 +67,11 @@ func (r MapResult) Empty() bool {
 	return len(r.URLs) == 0 && len(r.Tags) == 0 && len(r.Prefixes) == 0 && len(r.Hosts) == 0
 }
 
+// Len is the number of purge operations the result carries.
+func (r MapResult) Len() int {
+	return len(r.URLs) + len(r.Tags) + len(r.Prefixes) + len(r.Hosts)
+}
+
 // MapURL maps a bouine purge-by-URL to CF PurgeSingleFile.
 func MapURL(url string) MapResult {
 	if url == "" {

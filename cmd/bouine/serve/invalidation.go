@@ -149,7 +149,7 @@ func (e *engine) buildInvalidationOps(ctx context.Context, rs *runState) invalid
 			if rs.broadcaster != nil {
 				rs.broadcaster.BroadcastPurge(ctx, key, "")
 			}
-			rs.cfProp.PropagateForPurge(dCtx, urlStr)
+			rs.cdn.PropagateForPurge(dCtx, urlStr)
 			return nil
 		},
 		BanFn: func(dCtx context.Context, hostRegex, pathRegex string) (int, error) {
@@ -161,7 +161,7 @@ func (e *engine) buildInvalidationOps(ctx context.Context, rs *runState) invalid
 			if rs.broadcaster != nil {
 				rs.broadcaster.BroadcastBan(ctx, expr)
 			}
-			rs.cfProp.PropagateForBan(dCtx, expr)
+			rs.cdn.PropagateForBan(dCtx, expr)
 			return n, nil
 		},
 		RefreshFn: func(dCtx context.Context, urlStr string) error {
@@ -172,7 +172,7 @@ func (e *engine) buildInvalidationOps(ctx context.Context, rs *runState) invalid
 			if rs.broadcaster != nil {
 				rs.broadcaster.BroadcastRefresh(ctx, key)
 			}
-			rs.cfProp.PropagateForRefresh(dCtx, urlStr)
+			rs.cdn.PropagateForRefresh(dCtx, urlStr)
 			return nil
 		},
 	}
@@ -188,7 +188,7 @@ func (e *engine) peerPurgeApply(rs *runState, ctx context.Context) fasthttp.Requ
 	})
 }
 
-// purgeBatchFn: /v1/purge/batch; one batched broadcast (ADR-0044), CF per-URL coalesced.
+// purgeBatchFn: /v1/purge/batch; one batched broadcast (ADR-0044), CDN propagation per purged URL.
 func (e *engine) purgeBatchFn(rs *runState, ctx context.Context) func(urls []string) (int, int) {
 	return func(urls []string) (int, int) {
 		keys := make([]api.Key, len(urls))
@@ -198,7 +198,7 @@ func (e *engine) purgeBatchFn(rs *runState, ctx context.Context) func(urls []str
 		purged, failed, ok := rs.purgeKeysBatch(ctx, keys)
 		for i, u := range urls {
 			if ok[i] {
-				rs.cfProp.PropagateForPurge(ctx, u)
+				rs.cdn.PropagateForPurge(ctx, u)
 			}
 		}
 		return purged, failed

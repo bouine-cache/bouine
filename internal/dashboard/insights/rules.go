@@ -696,31 +696,31 @@ func ruleUpstreamPoolNoTraffic(data InsightData) *Insight {
 // ── CDN insights ─────────────────────────────────────────────────────
 
 func ruleCDNNotConfigured(data InsightData) *Insight {
-	if data.CFStatus.Enabled {
+	if data.CDNStatus.Enabled {
 		return nil
 	}
 	return &Insight{
 		ID:       "cdn-not-configured",
 		Severity: SeverityLow,
 		Category: CategoryCDN,
-		Title:    "Cloudflare CDN propagation not configured",
-		Detail:   "Configure cloudflare.zone_id and CF_API_TOKEN to propagate invalidations to the CDN edge",
-		Evidence: "CFStatus.Enabled == false",
+		Title:    "CDN propagation not configured",
+		Detail:   "Set cloudflare.zone_id with CF_API_TOKEN, or fastly.service_id with FASTLY_API_TOKEN, to propagate invalidations to a CDN",
+		Evidence: "CDNStatus.Enabled == false",
 		Action:   "/dashboard/config",
 	}
 }
 
 func ruleCDNAsyncLatency(data InsightData) *Insight {
-	if !data.CFStatus.Enabled || !data.CFStatus.Async || data.CFStatus.LastLagMs <= 0 {
+	if !data.CDNStatus.Enabled || !data.CDNStatus.Async || data.CDNStatus.LastLagMs <= 0 {
 		return nil
 	}
 	return &Insight{
 		ID:       "cdn-async-latency",
 		Severity: SeverityLow,
 		Category: CategoryCDN,
-		Title:    fmt.Sprintf("CF propagation is async — last purge lagged %dms", data.CFStatus.LastLagMs),
+		Title:    fmt.Sprintf("%s propagation is async: last purge lagged %dms", data.CDNStatus.Provider, data.CDNStatus.LastLagMs),
 		Detail:   "Async propagation fires after the admin response returns. Invalidations may lag behind local cache state.",
-		Evidence: fmt.Sprintf("last_lag_ms: %d", data.CFStatus.LastLagMs),
+		Evidence: fmt.Sprintf("last_lag_ms: %d", data.CDNStatus.LastLagMs),
 		Action:   "/dashboard/invalidation",
 	}
 }
@@ -1302,31 +1302,31 @@ func ruleClusterBroadcastFailures(data InsightData) *Insight {
 }
 
 func ruleCDNLastError(data InsightData) *Insight {
-	if !data.CFStatus.Enabled || data.CFStatus.LastError == "" {
+	if !data.CDNStatus.Enabled || data.CDNStatus.LastError == "" {
 		return nil
 	}
 	return &Insight{
 		ID:       "cdn-last-error",
 		Severity: SeverityMed,
 		Category: CategoryCDN,
-		Title:    fmt.Sprintf("Cloudflare last error: %s", data.CFStatus.LastError),
-		Detail:   "The last CF propagation attempt failed. CDN edge may have stale content.",
-		Evidence: fmt.Sprintf("last_error: %s", data.CFStatus.LastError),
+		Title:    fmt.Sprintf("%s last error: %s", data.CDNStatus.Provider, data.CDNStatus.LastError),
+		Detail:   "The last propagation attempt failed. The CDN may be serving stale content.",
+		Evidence: fmt.Sprintf("last_error: %s", data.CDNStatus.LastError),
 		Action:   "/dashboard/invalidation",
 	}
 }
 
 func ruleCDNPurgeSkipped(data InsightData) *Insight {
-	if data.CFPurgeSkipped <= 0 {
+	if data.CDNPurgeSkipped <= 0 {
 		return nil
 	}
 	return &Insight{
 		ID:       "cdn-purge-skipped",
 		Severity: SeverityLow,
 		Category: CategoryCDN,
-		Title:    fmt.Sprintf("%d CF purges skipped", data.CFPurgeSkipped),
-		Detail:   "Purges are being skipped (e.g. rate limited or batch-full). CDN edge may lag behind local cache.",
-		Evidence: fmt.Sprintf("purge_skipped: %d", data.CFPurgeSkipped),
+		Title:    fmt.Sprintf("%d CDN purges skipped", data.CDNPurgeSkipped),
+		Detail:   "Invalidations, or parts of them, are not reaching a CDN: its purge API cannot express them, or the input maps to nothing there. The CDN may lag behind the local cache.",
+		Evidence: fmt.Sprintf("purge_skipped: %d", data.CDNPurgeSkipped),
 		Action:   "/dashboard/invalidation",
 	}
 }

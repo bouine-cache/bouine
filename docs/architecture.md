@@ -113,7 +113,11 @@ for the full migration plan and performance analysis.
 /internal/admin              L6 — admin API (fasthttp): purge, ban, refresh, config
 /internal/dashboard          L6 — embedded operator dashboard (templ + htmx)
 /internal/observability      L7 — OTEL, Prom, slog, pprof
-/internal/cdn/cloudflare         Cloudflare Cache API invalidation propagation
+/internal/cdn              CDN invalidation propagation: the pipeline every CDN shares
+                             (batching, circuit breaker, retry queue, shutdown drain) and the
+                             fan-out to the configured CDNs (ADR-0087)
+/internal/cdn/cloudflare    Cloudflare purge API: mapping and client
+/internal/cdn/fastly        Fastly purge API: mapping and client (ADR-0087)
 /internal/config             config loader, schema, validation
 /internal/runtime            supervised goroutines, graceful shutdown
 /internal/cli                CLI support, not a daemon layer (ADR-0085): flags, admin

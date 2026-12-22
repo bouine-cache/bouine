@@ -63,12 +63,12 @@ type InsightData struct {
 	PeerResults       []PeerInfo
 	RequestBuckets    []observability.RequestBucket
 	RouteStats        []observability.RouteStat
-	CFStatus          CFStatus
+	CDNStatus         CDNStatus
 	StoreStats        api.Stats
 	PrevStoreStats    api.Stats
 	VaryCapHits       int64
 	BroadcastFailures int64 // total cluster broadcast failures
-	CFPurgeSkipped    int64 // total CF purges skipped
+	CDNPurgeSkipped   int64 // invalidations a CDN was not told about, over every provider
 	FetchShed         int64 // total foreground origin fetches shed (queue wait exceeded)
 }
 
@@ -78,8 +78,11 @@ type PeerInfo struct {
 	Stale bool
 }
 
-// CFStatus is the Cloudflare integration status.
-type CFStatus struct {
+// CDNStatus is the propagation status of the CDN providers. Provider is the one in
+// the worst shape: the first with an error, else the one whose latest purge took the
+// longest.
+type CDNStatus struct {
+	Provider  string
 	LastError string // empty when no error
 	LastLagMs int64
 	Enabled   bool

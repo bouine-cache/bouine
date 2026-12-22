@@ -17,8 +17,6 @@ import (
 // DataPlaneMetrics holds the data-plane RED counters, injected by the engine and
 // recorded by FastHTTPMiddleware together with the access log (Stable).
 type DataPlaneMetrics struct {
-	// Cloudflare token rotation metrics.
-	CFTokenRotated         prometheus.Counter
 	StreamingFallbackTotal prometheus.Counter
 	// FetchShedTotal counts foreground origin fetches shed after waiting
 	// fetch_wait_timeout for a fetch-semaphore slot (issue #562); a non-zero rate
@@ -64,8 +62,6 @@ type DataPlaneMetrics struct {
 	// DroppedEntries() by the engine (counter); WALLastSyncTimestamp is set from
 	// its LastSyncTime (gauge).
 	WALDroppedEntries prometheus.Counter
-	CFDLQDepth        prometheus.Gauge // current queue depth
-	CFCircuitState    prometheus.Gauge // 0=closed, 1=open, 2=half_open
 	// Hot-tier storage gauges — updated on every Stats() poll by the engine.
 	HotStoreBytes     prometheus.Gauge
 	HotStoreEntries   prometheus.Gauge
@@ -86,24 +82,10 @@ type DataPlaneMetrics struct {
 	// WarmStoreMaxBytes is the configured warm-tier byte budget, set once at
 	// startup; enables the fill ratio warm_store_bytes / warm_store_max_bytes.
 	WarmStoreMaxBytes prometheus.Gauge
-	// Cloudflare circuit breaker metrics.
-	CFCircuitRejected prometheus.Counter     // calls rejected because circuit open
-	CFTokenAvailable  prometheus.Gauge       // number of tokens not in cooldown
-	CFBatchDeduped    *prometheus.CounterVec // labels: kind
-	CFDLQExpired      *prometheus.CounterVec // labels: kind
 	RequestsTotal     *prometheus.CounterVec
-	CFBatchFlushErr   *prometheus.CounterVec   // labels: kind, error_type
-	CFPurgeSkipped    *prometheus.CounterVec   // labels: reason
-	CFPurgeDuration   *prometheus.HistogramVec // labels: operation
-	// Cloudflare propagation counters.
-	CFPurgeTotal    *prometheus.CounterVec // labels: operation, status
-	RequestDuration *prometheus.HistogramVec
-	// Cloudflare retry queue (DLQ) metrics.
-	CFDLQEnqueued *prometheus.CounterVec // labels: kind
-	CFDLQDropped  *prometheus.CounterVec // labels: kind
-	CFDLQRetried  *prometheus.CounterVec // labels: kind
-	Rings         *Rings                 // nil when dashboard is disabled
-	poolIDs       map[string]int
+	RequestDuration   *prometheus.HistogramVec
+	Rings             *Rings // nil when dashboard is disabled
+	poolIDs           map[string]int
 	// classTable holds the traffic-class slot index; nil when PreResolveTrafficClasses
 	// has not run — record paths then fall back to WithLabelValues.
 	classTable *classSlotTable
@@ -114,8 +96,6 @@ type DataPlaneMetrics struct {
 	RefreshInFlight     *prometheus.GaugeVec   // labels: route
 	RefreshScheduled    *prometheus.GaugeVec   // labels: route
 	RefreshRegistrySize *prometheus.GaugeVec   // labels: route
-	// Cloudflare batching metrics.
-	CFBatchFlushed *prometheus.CounterVec // labels: kind
 	// nowFunc returns the current time; the engine injects platform.CoarseNow
 	// (vDSO time.Now on Linux — no syscall trap). Injected rather than imported
 	// to respect the L7 layering rule (observability cannot import internal/platform).
@@ -163,7 +143,6 @@ func NewDataPlaneMetrics(reg *prometheus.Registry) *DataPlaneMetrics {
 			Help:      "Number of Vary variant storage attempts rejected because MaxVariants was exceeded.",
 		}),
 	}
-	m.initCFPurgeMetrics()
 	m.initHotStoreMetrics()
 	m.WarmStoreBytes = prometheus.NewGauge(prometheus.GaugeOpts{
 		Namespace: "bouine",
@@ -197,11 +176,6 @@ func NewDataPlaneMetrics(reg *prometheus.Registry) *DataPlaneMetrics {
 	m.initStreamingMetrics()
 	m.initAdmissionMetrics()
 	reg.MustRegister(m.RequestsTotal, m.RequestDuration, m.ResponseBytesOut, m.VaryCapHits,
-		m.CFPurgeTotal, m.CFPurgeDuration, m.CFPurgeSkipped,
-		m.CFBatchFlushed, m.CFBatchDeduped, m.CFBatchFlushErr,
-		m.CFTokenRotated, m.CFTokenAvailable,
-		m.CFCircuitRejected, m.CFCircuitState,
-		m.CFDLQEnqueued, m.CFDLQDropped, m.CFDLQRetried, m.CFDLQExpired, m.CFDLQDepth,
 		m.HotStoreBytes, m.HotStoreEntries, m.HotStoreEvictions, m.HotStoreMaxBytes,
 		m.HotStoreReaperGraceHolds,
 		m.HotStoreGraceEvictSkips,
@@ -562,89 +536,6 @@ func (m *DataPlaneMetrics) SetAccessLog(logger Logger, sampleRate uint64) {
 	m.accessSampleRate = sampleRate
 }
 
-// initCFPurgeMetrics creates the Cloudflare purge collectors on m.
-func (m *DataPlaneMetrics) initCFPurgeMetrics() {
-	m.CFPurgeTotal = prometheus.NewCounterVec(prometheus.CounterOpts{
-		Namespace: "bouine",
-		Name:      "cloudflare_purge_total",
-		Help:      "Cloudflare cache invalidation API calls by operation and status.",
-	}, []string{"operation", "status"})
-	m.CFPurgeDuration = prometheus.NewHistogramVec(prometheus.HistogramOpts{
-		Namespace:                       "bouine",
-		Name:                            "cloudflare_purge_duration_seconds",
-		Help:                            "Latency of Cloudflare cache invalidation API calls. Also exposed as a native (sparse-bucket) histogram; the classic _bucket series stay on the wire until a metric_relabel_configs rule drops them (see docs/runbook/native-histogram.md).",
-		Buckets:                         []float64{.01, .05, .1, .25, .5, 1, 2.5, 5},
-		NativeHistogramBucketFactor:     1.1,
-		NativeHistogramMaxBucketNumber:  80,
-		NativeHistogramMinResetDuration: time.Hour,
-	}, []string{"operation"})
-	m.CFPurgeSkipped = prometheus.NewCounterVec(prometheus.CounterOpts{
-		Namespace: "bouine",
-		Name:      "cloudflare_purge_skipped_total",
-		Help:      "Invalidations (or sides of a compound ban) not forwarded to Cloudflare; a partially mappable compound ban still propagates its mappable side and counts here for the unmappable one.",
-	}, []string{"reason"})
-	m.CFBatchFlushed = prometheus.NewCounterVec(prometheus.CounterOpts{
-		Namespace: "bouine",
-		Name:      "cloudflare_batch_flushed_total",
-		Help:      "Number of Cloudflare batch flushes by kind (urls, tags, prefixes, hosts).",
-	}, []string{"kind"})
-	m.CFBatchDeduped = prometheus.NewCounterVec(prometheus.CounterOpts{
-		Namespace: "bouine",
-		Name:      "cloudflare_batch_deduped_total",
-		Help:      "Number of duplicate purge items deduplicated before reaching the Cloudflare API.",
-	}, []string{"kind"})
-	m.CFBatchFlushErr = prometheus.NewCounterVec(prometheus.CounterOpts{
-		Namespace: "bouine",
-		Name:      "cloudflare_batch_flush_error_total",
-		Help:      "Cloudflare batch flush errors by kind and error type.",
-	}, []string{"kind", "error_type"})
-	m.CFTokenRotated = prometheus.NewCounter(prometheus.CounterOpts{
-		Namespace: "bouine",
-		Name:      "cloudflare_token_rotated_total",
-		Help:      "Number of times a Cloudflare API token was marked as rate-limited and rotated.",
-	})
-	m.CFTokenAvailable = prometheus.NewGauge(prometheus.GaugeOpts{
-		Namespace: "bouine",
-		Name:      "cloudflare_token_available",
-		Help:      "Number of Cloudflare API tokens currently available (not in cooldown).",
-	})
-	m.CFCircuitRejected = prometheus.NewCounter(prometheus.CounterOpts{
-		Namespace: "bouine",
-		Name:      "cloudflare_circuit_rejected_total",
-		Help:      "Number of CF purge calls rejected because the circuit breaker was open.",
-	})
-	m.CFCircuitState = prometheus.NewGauge(prometheus.GaugeOpts{
-		Namespace: "bouine",
-		Name:      "cloudflare_circuit_state",
-		Help:      "Circuit breaker state: 0=closed, 1=open, 2=half_open.",
-	})
-	m.CFDLQEnqueued = prometheus.NewCounterVec(prometheus.CounterOpts{
-		Namespace: "bouine",
-		Name:      "cloudflare_dlq_enqueued_total",
-		Help:      "Number of failed purge items enqueued to the retry queue.",
-	}, []string{"kind"})
-	m.CFDLQDropped = prometheus.NewCounterVec(prometheus.CounterOpts{
-		Namespace: "bouine",
-		Name:      "cloudflare_dlq_dropped_total",
-		Help:      "Number of failed purge items dropped: retry queue full, or enqueued after the queue closed during shutdown.",
-	}, []string{"kind"})
-	m.CFDLQRetried = prometheus.NewCounterVec(prometheus.CounterOpts{
-		Namespace: "bouine",
-		Name:      "cloudflare_dlq_retried_total",
-		Help:      "Number of purge items retried from the retry queue.",
-	}, []string{"kind"})
-	m.CFDLQExpired = prometheus.NewCounterVec(prometheus.CounterOpts{
-		Namespace: "bouine",
-		Name:      "cloudflare_dlq_expired_total",
-		Help:      "Number of purge items expired from the retry queue after max retries.",
-	}, []string{"kind"})
-	m.CFDLQDepth = prometheus.NewGauge(prometheus.GaugeOpts{
-		Namespace: "bouine",
-		Name:      "cloudflare_dlq_depth",
-		Help:      "Current retry queue depth (number of pending items).",
-	})
-}
-
 // initWALMetrics creates the async-WAL collectors on m.
 func (m *DataPlaneMetrics) initWALMetrics() {
 	m.WALDroppedEntries = prometheus.NewCounter(prometheus.CounterOpts{
@@ -713,21 +604,6 @@ func (m *DataPlaneMetrics) FetchShedCount() int64 {
 	var d dto.Metric
 	_ = m.FetchShedTotal.(prometheus.Metric).Write(&d)
 	return int64(d.GetCounter().GetValue())
-}
-
-// CFPurgeSkippedCount sums the CF purge skip counter across label combinations.
-func (m *DataPlaneMetrics) CFPurgeSkippedCount() int64 {
-	if m == nil || m.CFPurgeSkipped == nil {
-		return 0
-	}
-	var total int64
-	for _, reason := range []string{"rate_limited", "batch_full", "disabled"} {
-		var d dto.Metric
-		if err := m.CFPurgeSkipped.WithLabelValues(reason).(prometheus.Metric).Write(&d); err == nil {
-			total += int64(d.GetCounter().GetValue())
-		}
-	}
-	return total
 }
 
 // RefreshMetrics is the refresh-before-expiry subset passed to cache.Handler so

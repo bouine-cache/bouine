@@ -36,19 +36,6 @@ func TestDataPlaneMetrics_VaryCapHitsCount_Nil(t *testing.T) {
 	assert.Equal(t, int64(0), m.VaryCapHitsCount())
 }
 
-func TestDataPlaneMetrics_CFPurgeSkippedCount(t *testing.T) {
-	t.Parallel()
-	reg := prometheus.NewRegistry()
-	m := NewDataPlaneMetrics(reg)
-	assert.Equal(t, int64(0), m.CFPurgeSkippedCount())
-}
-
-func TestDataPlaneMetrics_CFPurgeSkippedCount_Nil(t *testing.T) {
-	t.Parallel()
-	var m *DataPlaneMetrics
-	assert.Equal(t, int64(0), m.CFPurgeSkippedCount())
-}
-
 func TestRefreshMetrics_NilSafe(t *testing.T) {
 	t.Parallel()
 	var m *RefreshMetrics

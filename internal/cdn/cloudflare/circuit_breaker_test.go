@@ -7,7 +7,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	cf "github.com/bouine-cache/bouine/internal/cloudflare"
+	cf "github.com/bouine-cache/bouine/internal/cdn/cloudflare"
 )
 
 func TestCircuitBreaker_StartsClosed(t *testing.T) {

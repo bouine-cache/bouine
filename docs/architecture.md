@@ -113,7 +113,7 @@ for the full migration plan and performance analysis.
 /internal/admin              L6 — admin API (fasthttp): purge, ban, refresh, config
 /internal/dashboard          L6 — embedded operator dashboard (templ + htmx)
 /internal/observability      L7 — OTEL, Prom, slog, pprof
-/internal/cloudflare         Cloudflare Cache API invalidation propagation
+/internal/cdn/cloudflare         Cloudflare Cache API invalidation propagation
 /internal/config             config loader, schema, validation
 /internal/runtime            supervised goroutines, graceful shutdown
 /internal/cli                CLI support, not a daemon layer (ADR-0085): flags, admin

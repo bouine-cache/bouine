@@ -9,7 +9,7 @@ import (
 	"os"
 	"strings"
 
-	"github.com/bouine-cache/bouine/internal/cloudflare"
+	"github.com/bouine-cache/bouine/internal/cdn/cloudflare"
 	"github.com/bouine-cache/bouine/internal/cluster"
 	"github.com/bouine-cache/bouine/internal/config"
 	"github.com/bouine-cache/bouine/internal/dashboard/templates"

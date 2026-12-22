@@ -123,7 +123,8 @@ func (rs *runState) softPurgeKey(ctx context.Context, key api.Key) (bool, error)
 }
 
 func (rs *runState) softPurgeSurrogate(ctx context.Context, surrogateKey string) (int, error) {
-	return admin.SoftPurgeSurrogate(&admin.DaemonState{Handlers: rs.handlers, Store: rs.store}, ctx, surrogateKey)
+	return admin.SoftPurgeSurrogate(
+		&admin.DaemonState{Handlers: rs.handlers, Store: rs.store, NearCache: rs.nearCache}, ctx, surrogateKey)
 }
 
 // purgeKeysBatch: local purge pass + one batched broadcast (ADR-0044); ok[i] marks local success.

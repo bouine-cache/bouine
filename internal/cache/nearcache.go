@@ -95,10 +95,12 @@ type NearCacheConfig struct {
 }
 
 // nearDefaultMaxBytes is the byte budget used when the config leaves
-// max_bytes at zero: 16 MiB of peer-fetched objects per node — enough
-// for ~100 SSR pages at the audited body sizes, small enough to be
-// irrelevant next to the hot tier.
-const nearDefaultMaxBytes = 16 << 20
+// max_bytes at zero: 32 MiB of peer-fetched objects per node. The
+// budget must hold the hot set this node receives from other nodes.
+// At 16 MiB a hot set of 21 MiB of body bytes did not fit: compared
+// with 32 MiB, copies were stored 12 times more often (522 against 43
+// per second and node) and kept under half of the CPU saving.
+const nearDefaultMaxBytes = 32 << 20
 
 // NearCache is the node-local store of peer-fetched objects. A nil
 // *NearCache is valid and disabled: every method is nil-safe and
@@ -110,6 +112,7 @@ type NearCache struct {
 	counters NearCacheCounters
 	store    storage.Store
 	admit    ttlKeyMemo
+	maxBytes int64
 	maxTTL   time.Duration
 	nearHits atomic.Int64
 }
@@ -140,9 +143,28 @@ func NewNearCache(cfg NearCacheConfig) *NearCache {
 	}
 	return &NearCache{
 		store:    storage.NewHotStore(storage.HotConfig{MaxBytes: maxBytes, BanTTL: maxTTL + nearAdmitWindow}),
+		maxBytes: maxBytes,
 		maxTTL:   maxTTL,
 		counters: cfg.Counters,
 	}
+}
+
+// MaxBytes returns the near store's byte budget: the configured value,
+// or the built-in default when the config leaves it at zero.
+func (n *NearCache) MaxBytes() int64 {
+	if n == nil {
+		return 0
+	}
+	return n.maxBytes
+}
+
+// MaxTTL returns the bound on every near copy's lifetime: the configured
+// value, or the built-in default when the config leaves it at zero.
+func (n *NearCache) MaxTTL() time.Duration {
+	if n == nil {
+		return 0
+	}
+	return n.maxTTL
 }
 
 // Lookup returns the near entry for key when it is still fresh at now.

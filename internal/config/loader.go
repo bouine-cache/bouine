@@ -51,7 +51,7 @@ const maxReadTimeout = 5 * time.Minute
 // runtime when the config leaves them at zero.
 const (
 	// maxNearCacheBytes caps the per-node near store: 256 MiB is a
-	// deliberate multiple of the 16 MiB default — enough to serve a
+	// deliberate multiple of the 32 MiB default — enough to serve a
 	// large near working set, small enough that a typo cannot double a
 	// node's heap.
 	maxNearCacheBytes = 256 << 20

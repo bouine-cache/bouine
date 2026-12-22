@@ -89,7 +89,7 @@ Safety model (fail-closed at every doubt):
    a near copy stays subject to every ban its owner's copy is subject
    to (and exempt from every ban it is exempt from), and the served
    `Age` stays the owner's truth.
-6. **Bounded blast radius**: `max_bytes` per node (default 16 MiB,
+6. **Bounded blast radius**: `max_bytes` per node (default 32 MiB,
    capped at 256 MiB), fresh-only serving, `max_ttl` as the staleness
    bound that holds even without invalidation propagation, all
    validation-capped; the near store's lazy-ban TTL is capped at

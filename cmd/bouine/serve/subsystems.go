@@ -159,8 +159,10 @@ func (e *engine) buildNearCache(clusterLive bool) *cache.NearCache {
 			Invalidations: nearMetrics.Invalidations,
 		},
 	})
+	// The settings in effect, not the raw config: a zero means "use the
+	// built-in default" there.
 	e.logger.Info("experimental near-cache enabled",
-		"max_bytes", int64(nc.MaxBytes), "max_ttl", nc.MaxTTL.String(),
+		"max_bytes", near.MaxBytes(), "max_ttl", near.MaxTTL().String(),
 		"routes", len(nc.Routes))
 	if len(nc.Routes) == 0 {
 		e.logger.Warn("experimental near-cache enabled but no routes selected (experimental.near_cache.routes is empty): the near path runs nowhere")

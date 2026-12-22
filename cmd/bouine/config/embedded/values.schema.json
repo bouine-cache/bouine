@@ -178,7 +178,7 @@
           "type": "object",
           "properties": {
             "hot_max_bytes": {
-              "description": "Maximum size of the hot (RAM) tier. Accepts binary suffixes (GiB, MiB, KiB) or a plain byte count. Keep it at or below half of goMemLimit so the garbage collector has room.",
+              "description": "Maximum size of the hot (RAM) tier. Accepts binary suffixes (GiB, MiB, KiB) or a plain byte count. Keep it at or below 75% of goMemLimit so the garbage collector has room.",
               "type": "string",
               "default": "2GiB"
             },

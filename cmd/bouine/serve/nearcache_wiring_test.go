@@ -2,6 +2,7 @@ package serve
 
 import (
 	"bytes"
+	"fmt"
 	"log/slog"
 	"strings"
 	"testing"
@@ -61,6 +62,23 @@ func TestBuildNearCache_StrongClusterIsSilent(t *testing.T) {
 	require.NotNil(t, near)
 	assert.Contains(t, logs.String(), "experimental near-cache enabled")
 	assert.NotContains(t, logs.String(), "level=WARN", "a live strong cluster has nothing to warn about")
+}
+
+// TestBuildNearCache_LogsSettingsInEffect pins the startup line: a zero
+// in the config means "use the built-in default", and the line must
+// report that default, not the zero.
+func TestBuildNearCache_LogsSettingsInEffect(t *testing.T) {
+	t.Parallel()
+	logs := &bytes.Buffer{}
+	e := nearWiringEngine(t, config.ClusterModeStrong, logs)
+	e.cfg.Experimental.NearCache.MaxBytes = 0
+	e.cfg.Experimental.NearCache.MaxTTL = 0
+	near := e.buildNearCache(true)
+	require.NotNil(t, near)
+	assert.Contains(t, logs.String(),
+		fmt.Sprintf("max_bytes=%d max_ttl=%s", near.MaxBytes(), near.MaxTTL()))
+	assert.EqualValues(t, 32<<20, near.MaxBytes())
+	assert.NotContains(t, logs.String(), "max_bytes=0 ", "the raw zero must not be reported")
 }
 
 func TestBuildNearCache_WarnsWhenInert(t *testing.T) {

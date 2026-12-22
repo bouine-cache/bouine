@@ -28,7 +28,7 @@ experimental:
   near_cache:
     enabled: true
     routes: ["/api", "/ssr"]        # allowlist; empty = nowhere (fail-closed)
-    max_bytes: 64MiB   # per node, default 16MiB, validation cap 256MiB
+    max_bytes: 64MiB   # per node, default 32MiB, validation cap 256MiB
     max_ttl: 10s       # staleness bound, default 10s, validation cap 5m
 ```
 
@@ -48,6 +48,18 @@ fails entirely**: a near copy can never outlive it. The default is
 ~2/3 of the absorption a 30 s bound buys, at a third of the staleness
 exposure. Size it to the staleness the rest of the fleet may accept
 from this feature.
+
+`max_bytes` must hold the hot set that this node receives from other
+nodes. A store that is too small copies and evicts objects without
+end. Measured on three nodes at 12,000 requests per second, with a hot
+set of 21 MiB of body bytes:
+
+| Budget | CPU per request | Copies stored per second and node |
+|---|---|---|
+| Near cache off | 487 us | 0 |
+| 16 MiB | 418 us | 522 |
+| 32 MiB (the default) | 341 us | 43 |
+| 64 MiB | 328 us | 26 |
 
 The feature only acts in strong cluster mode: an enabled-but-inert
 config (no cluster) logs a warning at startup.

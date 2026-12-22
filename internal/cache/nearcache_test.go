@@ -687,7 +687,7 @@ func TestFastPathPeerFetch_NearEntrySurvivesGateRefusal(t *testing.T) {
 }
 
 // TestNearCache_ZeroConfigAppliesDefaults pins the built-in bounds: an
-// all-zero config (the config layer's zero values) yields the 16 MiB /
+// all-zero config (the config layer's zero values) yields the 32 MiB /
 // 10 s defaults, not a zero-byte store or an entry that dies at once,
 // and the near store's lazy-ban TTL is capped at max_ttl plus the
 // admission window (a ban older than that can never bite a near entry).
@@ -696,10 +696,19 @@ func TestNearCache_ZeroConfigAppliesDefaults(t *testing.T) {
 	n := NewNearCache(NearCacheConfig{})
 	require.NotNil(t, n.store)
 
+	// 32 MiB holds the hot set of a three-node cluster at 12,000
+	// requests per second; 16 MiB did not.
+	assert.EqualValues(t, 32<<20, n.MaxBytes(), "max_bytes zero applies the built-in default")
+	assert.Equal(t, nearMaxTTLDefault, n.MaxTTL(), "max_ttl zero applies the built-in default")
+
 	hot, ok := n.store.(*storage.HotStore)
 	require.True(t, ok, "the near store is a hot store")
 	assert.Equal(t, nearMaxTTLDefault+nearAdmitWindow, hot.BanTTL(),
 		"the near store prunes bans at max_ttl + admission window, not the 24h main-store default")
+
+	// max_bytes zero keeps the configured value's place with a default,
+	// so an explicit budget is reported as given.
+	assert.EqualValues(t, 64<<20, NewNearCache(NearCacheConfig{MaxBytes: 64 << 20}).MaxBytes())
 
 	key := BuildKey(mustRequestInfo(t, "http://example.com/defaults"), nil)
 	now := time.Now()

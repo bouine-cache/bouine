@@ -116,3 +116,4 @@ field to `Superseded by ADR-NNNN`.
 | 0085   | CLI support code lives in internal/cli           | Accepted |
 | 0086   | The Go SDK lives in pkg/client | Accepted |
 | 0087   | GC headroom stays an operator choice; the mmap slab stays opt-in | Accepted |
+| 0088   | Experimental peer near-cache on non-owner nodes | Accepted |

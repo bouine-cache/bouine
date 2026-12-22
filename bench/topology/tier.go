@@ -68,13 +68,16 @@ func bootTier(originAddr string, tr tracingSpec, near bool) (*tier, error) {
 		t.down()
 		return nil, err
 	}
+	if near {
+		_, _ = fmt.Fprintln(os.Stdout, "near-cache: enabled (experimental.near_cache: 64MiB / 30s)")
+	}
 	return t, nil
 }
 
 // bootNode writes one node's YAML config and starts its cobra entrypoint.
 func (t *tier) bootNode(i int, p nodePorts, seeds, originAddr string, tr tracingSpec, near bool) (tierNode, error) {
 	name := "topo-" + strconv.Itoa(i+1)
-	// nearYAML renders the experimental.near_cache block (ADR-0071):
+	// nearYAML renders the experimental.near_cache block (ADR-0088):
 	// 64 MiB / 30s — enough to hold the Zipf head of the harness
 	// keyspace at the audited body sizes, bounded enough to keep RSS
 	// comparable.

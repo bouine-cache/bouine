@@ -9,7 +9,7 @@ import (
 )
 
 // This file pins ttlKeyMemo — the near-cache popularity gate's
-// remembering mechanism (ADR-0071) — mirroring the unstorable memo's
+// remembering mechanism (ADR-0088) — mirroring the unstorable memo's
 // own bounds suite: window semantics, the full-shard sweep, and the
 // fail-open refusal.
 

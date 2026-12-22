@@ -377,17 +377,10 @@ func (e *engine) buildRouter(rs *runState) *server.Router {
 			RefreshMetrics:       rs.dpMetrics.RefreshMetricsVec(),
 		}
 		applyRefreshConfig(&cfg, rc.Cache)
-		applyClusterClosures(&cfg, e, rs)
+		applyClusterClosures(&cfg, e, rs, rc.Name)
 		// Data-plane invalidation fan-out (issue #753).
 		cfg.PurgeBroadcast = rs.dataPlanePurgeBroadcast()
 		cfg.OnInvalidated = rs.cfProp.PropagateForWrite
-		// Experimental peer near-cache (ADR-0071): the engine shares one
-		// instance across the selected route Handlers so every
-		// invalidation surface reaches the same near entries. Route
-		// scoping (am #2): nearCacheFor returns nil for routes not in
-		// the experimental.near_cache.routes allowlist — their near
-		// branch (and the fast path built from this Handler) never runs.
-		cfg.NearCache = rs.nearCacheFor(rc.Name)
 		cached := cache.NewHandler(cfg)
 		rs.handlers = append(rs.handlers, cached)
 		e.addRoute(router, rc, cached.ServeRequest, buildRouteFP(cached))
@@ -556,25 +549,29 @@ func (e *engine) staticRouteHandlerConfig(rs *runState, rc config.Route, upstrea
 		VaryDrift:               rs.dpMetrics.VaryDriftTotal,
 	}
 	applyRefreshConfig(&cfg, rc.Cache)
-	applyClusterClosures(&cfg, e, rs)
+	applyClusterClosures(&cfg, e, rs, rc.Name)
 	// Data-plane invalidation fan-out, same as proxied routes (issue #753).
 	cfg.PurgeBroadcast = rs.dataPlanePurgeBroadcast()
 	cfg.OnInvalidated = rs.cfProp.PropagateForWrite
-	// Experimental peer near-cache (ADR-0071), shared as on proxied
-	// routes — and route-scoped the same way (am #2).
-	cfg.NearCache = rs.nearCacheFor(rc.Name)
 	return cfg
 }
 
 // applyClusterClosures wires strong-mode cluster surfaces onto a handler
 // config, shared by both route builders (ADR-0068); no-op outside strong mode.
-func applyClusterClosures(cfg *cache.HandlerConfig, e *engine, rs *runState) {
+func applyClusterClosures(cfg *cache.HandlerConfig, e *engine, rs *runState, route string) {
 	ownerFn, peerFetchFn := clusterFastPathClosures(e, rs)
 	if ownerFn == nil || peerFetchFn == nil {
 		return
 	}
 	cfg.OwnerFn = ownerFn
 	cfg.PeerFetch = peerFetchFn
+	// Experimental peer near-cache (ADR-0088): the engine shares one
+	// instance across the route Handlers selected by
+	// experimental.near_cache.routes (nearCacheFor returns nil for every
+	// other route, am #2), so every invalidation surface reaches the same
+	// near entries. Near entries exist only for keys this node does not
+	// own, so the near cache is wired only where peer fetch is.
+	cfg.NearCache = rs.nearCacheFor(route)
 	cfg.OnPeerVariantMismatch = func() { rs.clusterMetrics.IncPeerFetchVariantMismatch("consumer") }
 	cfg.OnResolverTwoStep = func() { rs.clusterMetrics.IncPeerFetchResolverAnswer("consumer") }
 	cfg.OnResolverDerivedFallback = func() { rs.clusterMetrics.IncPeerFetchDerivedFallback() }
@@ -864,7 +861,7 @@ func (e *engine) routeHandlerConfig(rs *runState, rc config.Route, p *origin.Poo
 	cfg.RefreshBeforeExpiry = rc.Cache.RefreshBeforeExpiry
 	cfg.RefreshMetrics = rs.dpMetrics.RefreshMetricsVec()
 	applyRefreshConfig(&cfg, rc.Cache)
-	applyClusterClosures(&cfg, e, rs)
+	applyClusterClosures(&cfg, e, rs, rc.Name)
 	cfg.PurgeBroadcast = rs.dataPlanePurgeBroadcast()
 	cfg.OnInvalidated = rs.cfProp.PropagateForWrite
 	return cfg

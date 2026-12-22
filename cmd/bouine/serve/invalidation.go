@@ -30,7 +30,7 @@ func (rs *runState) wireGossipInvalidator() {
 		},
 		BanFn: func(ctx context.Context, evt api.BanEvent) error {
 			// The near cache evaluates the same ban state as the main
-			// store (ADR-0071): apply to both so a near copy of a banned
+			// store (ADR-0088): apply to both so a near copy of a banned
 			// object dies with the owner's copy.
 			rs.nearCache.Ban(ctx, evt.Predicate)
 			_, err := rs.store.Ban(ctx, evt.Predicate)
@@ -159,7 +159,7 @@ func (e *engine) buildInvalidationOps(ctx context.Context, rs *runState) invalid
 		},
 		BanFn: func(dCtx context.Context, hostRegex, pathRegex string) (int, error) {
 			expr := api.BanExpr{HostRegex: hostRegex, PathRegex: pathRegex}
-			// Near cache ban parity (ADR-0071): the local apply precedes
+			// Near cache ban parity (ADR-0088): the local apply precedes
 			// the broadcast, so this node's near entries die immediately
 			// and the peers' on delivery.
 			rs.nearCache.Ban(dCtx, expr)

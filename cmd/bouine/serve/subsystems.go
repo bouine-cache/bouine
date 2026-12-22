@@ -79,7 +79,7 @@ func (e *engine) initSubsystems(ctx context.Context, seq *shutdown.Sequencer) (*
 
 	rings.HeaderRing = observability.NewOriginHeaderRing()
 
-	// Experimental peer near-cache (ADR-0071): one shared instance
+	// Experimental peer near-cache (ADR-0088): one shared instance
 	// per engine — every selected route Handler, fast path and
 	// invalidation surface serves from and reaches the same near
 	// entries.
@@ -131,7 +131,7 @@ func (e *engine) resolveAdminToken() string {
 }
 
 // buildNearCache constructs the engine's shared experimental
-// near-cache (ADR-0071): one instance injected into every selected
+// near-cache (ADR-0088): one instance injected into every selected
 // route Handler, fast path and invalidation surface, so invalidation
 // applied through any surface reaches the same near entries. Nil
 // unless experimental.near_cache.enabled — the disabled deployment
@@ -172,7 +172,7 @@ func (e *engine) buildNearCache(clusterLive bool) *cache.NearCache {
 }
 
 // nearRouteAllowlist resolves experimental.near_cache.routes into the
-// set of route names the feature may act on (ADR-0071 am #2). Nil
+// set of route names the feature may act on (ADR-0088 am #2). Nil
 // config (feature off) or an empty list yields a set that selects
 // nothing — the fail-closed rollout shape. Names here are the
 // post-validation route names (validateRoute derives them when unset,

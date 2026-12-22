@@ -5,7 +5,7 @@ import (
 )
 
 // NearCacheMetrics holds the experimental near-cache counters
-// (ADR-0071). The engine registers them on the metrics registry and
+// (ADR-0088). The engine registers them on the metrics registry and
 // injects them into cache.NearCacheCounters; the cache layer itself
 // only sees the Inc interface.
 //
@@ -30,15 +30,15 @@ func NewNearCacheMetrics() *NearCacheMetrics {
 	return &NearCacheMetrics{
 		Hits: prometheus.NewCounter(prometheus.CounterOpts{
 			Name: "bouine_near_cache_hits_total",
-			Help: "Near-cache serves: hot remote-owned keys answered from the local near copy instead of a peer RPC (ADR-0071).",
+			Help: "Near-cache serves: hot remote-owned keys answered from the local near copy instead of a peer RPC (ADR-0088).",
 		}),
 		Admissions: prometheus.NewCounter(prometheus.CounterOpts{
 			Name: "bouine_near_cache_admissions_total",
-			Help: "Objects admitted into the near cache after the popularity gate and freshness/variant guards (ADR-0071).",
+			Help: "Objects admitted into the near cache after the popularity gate and freshness/variant guards (ADR-0088).",
 		}),
 		Invalidations: prometheus.NewCounter(prometheus.CounterOpts{
 			Name: "bouine_near_cache_invalidations_total",
-			Help: "Refresh/ban-driven removals observed by the near cache (ADR-0071). A sustained non-zero rate means invalidation traffic is fighting near-cache reuse.",
+			Help: "Refresh/ban-driven removals observed by the near cache (ADR-0088). A sustained non-zero rate means invalidation traffic is fighting near-cache reuse.",
 		}),
 	}
 }

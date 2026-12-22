@@ -6,7 +6,7 @@ import (
 	"time"
 )
 
-// The near-cache config block (ADR-0071): strict decode of the
+// The near-cache config block (ADR-0088): strict decode of the
 // experimental key, and the validation bounds that make the feature's
 // blast radius explicit.
 
@@ -147,7 +147,7 @@ experimental:
 }
 
 // TestNearCacheConfig_RoutesAllowlist pins the route-scoping rules
-// (ADR-0071 am #2): a listed name must match a configured route
+// (ADR-0088 am #2): a listed name must match a configured route
 // (explicit `name:` or the derived host:path/path label — "/" is the
 // derived name of the path_prefix "/" route above), an empty list is
 // the valid fail-closed shape, and an empty-string entry is rejected

@@ -9,7 +9,7 @@ import (
 	"github.com/bouine-cache/bouine/pkg/api"
 )
 
-// nearcache.go implements the experimental peer near-cache (ADR-0071,
+// nearcache.go implements the experimental peer near-cache (ADR-0088,
 // audit finding F2): a small, bounded, node-local store of
 // peer-fetched objects on NON-OWNER nodes, so a hot remote-owned key
 // stops paying a peer RPC — the full serialize + transfer + decode +
@@ -60,7 +60,7 @@ const nearAdmitWindow = 30 * time.Second
 // independently of the origin's TTL: even without invalidation
 // propagation, a near copy cannot outlive it. Used when the config
 // leaves max_ttl at zero. 10s rather than 30s: on a measured
-// production fleet's peer-fetch key distribution (ADR-0071) a 5–10 s
+// production fleet's peer-fetch key distribution (ADR-0088) a 5–10 s
 // bound already keeps ~2/3 of the absorption a 30 s bound buys, while
 // the no-propagation staleness window stays within an order of
 // magnitude of a broadcast delivery gap (ms in the healthy case,

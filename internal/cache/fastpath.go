@@ -49,7 +49,7 @@ type FastPathHandler struct {
 	ownerFn   func(key api.Key) (owner api.PeerInfo, isLocal bool)
 	peerFetch func(ctx context.Context, peer api.PeerInfo, key api.Key, varyKey string) (*api.Object, error)
 	// near is the owning deployment's experimental peer near-cache
-	// (ADR-0071), inherited from the route Handler on construction or
+	// (ADR-0088), inherited from the route Handler on construction or
 	// wired explicitly via WithNearCache. Nil (default) disables the
 	// near branch entirely: every method on *NearCache is nil-safe.
 	near    *NearCache
@@ -178,7 +178,7 @@ func (f *FastPathHandler) WithPeerFetch(ownerFn func(key api.Key) (owner api.Pee
 	return f
 }
 
-// WithNearCache wires the experimental peer near-cache (ADR-0071) onto
+// WithNearCache wires the experimental peer near-cache (ADR-0088) onto
 // a store-constructed handler. Route-constructed handlers inherit the
 // owning Handler's near cache at construction. The near branch only
 // runs when cluster peer fetch is wired too: near entries exist only
@@ -271,6 +271,27 @@ func (f *FastPathHandler) tryHit(req *api.RawRequest, now time.Time) (*api.FastP
 	}
 }
 
+// nearHit serves the fresh local copy of a non-owned key when the request
+// may receive it. Fresh-only — Lookup refuses expired entries and
+// admission zeroed the grace windows — so a near hit is exactly the
+// response the owner would return for this key, served from local
+// memory. A non-Hit decision (gate refusal, request directives) reports
+// a miss and the caller falls through to the ordinary ask; the near
+// entry stays for the next request whose gates do pass.
+func (f *FastPathHandler) nearHit(ctx context.Context, req *api.RawRequest, lookupKey api.Key,
+	now time.Time, reqCC Directives) (*api.FastPathResponse, bool) {
+	if nearObj, fresh := f.near.Lookup(ctx, lookupKey, now); fresh {
+		if disp := evaluate(nearObj, reqCC, respGateFromObject(nearObj), now); disp.Decision == Hit {
+			resp := f.serializeResponse(req, nearObj, nil, api.SourceNear, now, "HIT")
+			if resp != nil {
+				f.near.RecordHit()
+				return resp, true
+			}
+		}
+	}
+	return nil, false
+}
+
 // tryPeerFetch serves a local miss by asking the key's owner before falling through, mirroring
 // handleCacheMiss's owner-first lookup; the variant-miss case never reaches here. RFC 9111 §4.1
 // variant gate (#630): peerGateMatchesVary catches a foreign variant or the blank-VaryKey resolver
@@ -279,7 +300,7 @@ func (f *FastPathHandler) tryHit(req *api.RawRequest, now time.Time) (*api.FastP
 // way). Source "peer" for log parity; peer objects never stored (fleet redundancy, #509).
 // OnlyIfCached (RFC 9111 §5.2.1.7) honored before any network I/O.
 //
-//nolint:gocyclo // 16: miss/gate/derive/hit/stale branches mirror TryHit
+//nolint:gocyclo // miss/gate/derive/hit/stale branches mirror TryHit, plus the near-cache lookup
 func (f *FastPathHandler) tryPeerFetch(ctx context.Context, req *api.RawRequest, lookupKey api.Key, now time.Time, reqCC Directives) (*api.FastPathResponse, bool) {
 	if f.ownerFn == nil || f.peerFetch == nil || reqCC.OnlyIfCached {
 		return nil, false
@@ -301,22 +322,10 @@ func (f *FastPathHandler) tryPeerFetch(ctx context.Context, req *api.RawRequest,
 	if configDerivedVary(f.policy) != "" {
 		return nil, false
 	}
-	// Experimental near-cache (ADR-0071): before paying the peer RPC,
-	// consult the local near copy of a previously peer-fetched object.
-	// Fresh-only — Lookup refuses expired entries and admission zeroed
-	// the grace windows — so a near hit is exactly the response the
-	// owner would return for this key, served from local memory. A
-	// non-Hit decision (gate refusal, request directives) falls
-	// through to the ordinary ask below; the near entry stays for the
-	// next request whose gates do pass.
-	if nearObj, fresh := f.near.Lookup(ctx, lookupKey, now); fresh {
-		if disp := evaluate(nearObj, reqCC, respGateFromObject(nearObj), now); disp.Decision == Hit {
-			resp := f.serializeResponse(req, nearObj, nil, api.SourceNear, now, "HIT")
-			if resp != nil {
-				f.near.RecordHit()
-				return resp, true
-			}
-		}
+	// Experimental near-cache (ADR-0088): before paying the peer RPC,
+	// try the local near copy of a previously peer-fetched object.
+	if resp, hit := f.nearHit(ctx, req, lookupKey, now, reqCC); hit {
+		return resp, true
 	}
 	peerObj, err := f.peerFetch(ctx, owner, lookupKey, "")
 	if err == nil && peerObj != nil && isPeerResolverMetadata(peerObj) {
@@ -361,7 +370,7 @@ func (f *FastPathHandler) tryPeerFetch(ctx context.Context, req *api.RawRequest,
 	disp := evaluate(peerObj, reqCC, respGateFromObject(peerObj), now)
 	switch disp.Decision {
 	case Hit:
-		// Experimental near-cache (ADR-0071): a fresh owner answer is
+		// Experimental near-cache (ADR-0088): a fresh owner answer is
 		// a candidate for local remembrance — Admit's popularity gate
 		// and guards decide. Admit clones; peerObj stays this request's.
 		f.near.Admit(ctx, lookupKey, peerObj, now)

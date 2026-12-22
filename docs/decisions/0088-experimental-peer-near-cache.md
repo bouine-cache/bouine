@@ -1,4 +1,4 @@
-# ADR-0071: Experimental peer near-cache on non-owner nodes
+# ADR-0088: Experimental peer near-cache on non-owner nodes
 
 - **Status**: Accepted (experimental, `experimental.near_cache` flag, default off)
 - **Date**: 2026-10-28

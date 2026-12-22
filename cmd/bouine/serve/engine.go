@@ -69,7 +69,7 @@ type runState struct {
 	rings     *observability.Rings
 	handlers  []*cache.Handler // all cache.Handler instances; per-route knobs filtered via accessor methods
 
-	// nearCache is the experimental peer near-cache (ADR-0071): one
+	// nearCache is the experimental peer near-cache (ADR-0088): one
 	// shared instance per engine, injected into the route Handlers
 	// selected by nearRoutes and their fast paths, so invalidation
 	// applied through any surface reaches the same near entries. Nil
@@ -78,7 +78,7 @@ type runState struct {
 	nearCache *cache.NearCache
 
 	// nearRoutes is the route-name allowlist resolved from
-	// experimental.near_cache.routes (ADR-0071 am #2): only a route
+	// experimental.near_cache.routes (ADR-0088 am #2): only a route
 	// whose (post-validation) name is listed gets the near branch;
 	// every other route's Handler is wired a nil near cache and keeps
 	// paying peer RPCs exactly as before. Empty (or nil nearCache)

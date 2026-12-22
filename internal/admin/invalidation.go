@@ -33,8 +33,13 @@ func SoftPurgeKey(st *DaemonState, ctx context.Context, key api.Key) (bool, erro
 // maxSurrogateRefreshKeys caps one surrogate refresh; count = min(matches, cap), a lower bound.
 const maxSurrogateRefreshKeys = 100 << 10
 
-// SoftPurgeSurrogate soft-purges tag matches up to the cap; returns refreshed count (admin-only).
+// SoftPurgeSurrogate soft-purges tag matches up to the cap and removes the near copies that carry
+// the tag; returns the refreshed count of the main store (admin-only).
 func SoftPurgeSurrogate(st *DaemonState, ctx context.Context, surrogateKey string) (int, error) {
+	// Near copies of keys this node does not own are not in Store, so the
+	// key list below never names them.
+	st.NearCache.RefreshSurrogate(ctx, surrogateKey, maxSurrogateRefreshKeys)
+
 	keys := st.Store.KeysBySurrogate(ctx, surrogateKey, maxSurrogateRefreshKeys)
 	refreshed := 0
 	for _, key := range keys {

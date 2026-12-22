@@ -58,6 +58,27 @@ func sharedFastPeerCluster(t *testing.T) *driver.ClusterStack {
 	return s
 }
 
+// sharedNearCacheCluster boots (once) a dedicated strong-mode stack with
+// the near cache enabled on every node (ADR-0088). The near-cache tests
+// need it, and no other stack may hold near copies.
+func sharedNearCacheCluster(t *testing.T) *driver.ClusterStack {
+	t.Helper()
+	const key = "strong+nearcache"
+	clusterMu.Lock()
+	defer clusterMu.Unlock()
+	if s, ok := clusterStacks[key]; ok {
+		return s
+	}
+	s := driver.BootCluster(t, driver.ClusterOptions{
+		Mode:          "strong",
+		NearCache:     true,
+		NoAutoCleanup: true,
+	})
+	clusterClean = append(clusterClean, s.Down)
+	clusterStacks[key] = s
+	return s
+}
+
 // sharedReloadCluster boots (once) a dedicated strong-mode stack for the
 // config-reload tests (issue #951). Those tests edit the nodes' boot
 // config and reload it, and the edits outlive the test: on the shared

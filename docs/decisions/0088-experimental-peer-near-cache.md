@@ -81,7 +81,9 @@ Safety model (fail-closed at every doubt):
    `no-store` is not answered from a near copy inside its window.
 5. **Invalidation parity**: `Handler.Purge` and `SoftPurge` delete the
    near copy (a refresh is a hard delete — near entries carry no grace
-   to mark stale); the engine applies `Ban` expressions to the near
+   to mark stale), and a refresh by surrogate key removes the near
+   copies that carry the tag on every node; the engine applies `Ban`
+   expressions to the near
    store next to the main store, so bans evaluate identically on both —
    including the exemption rule (objects stored after a ban's creation
    are not subject to it): admission keeps the peer answer's

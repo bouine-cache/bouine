@@ -304,6 +304,19 @@ func (n *NearCache) Refresh(ctx context.Context, key api.Key) {
 	}
 }
 
+// RefreshSurrogate removes the near copies that carry surrogateKey, up
+// to maxKeys of them. The exact-key Refresh cannot reach these on a node
+// that does not own the key: the keys of a refresh by surrogate key come
+// from the main store, which holds nothing for that key there.
+func (n *NearCache) RefreshSurrogate(ctx context.Context, surrogateKey string, maxKeys int) {
+	if n == nil {
+		return
+	}
+	for _, key := range n.store.KeysBySurrogate(ctx, surrogateKey, maxKeys) {
+		n.Refresh(ctx, key)
+	}
+}
+
 // Close stops the near store's background workers, its sweeper and its
 // reaper. Call it once nothing reads or writes the near cache any more.
 func (n *NearCache) Close(ctx context.Context) error {

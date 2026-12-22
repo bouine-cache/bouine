@@ -19,6 +19,11 @@ until the copy's TTL lapses or an invalidation deletes it.
   does (see Metrics).
 - Near entries never serve stale and never trigger revalidation —
   revalidation stays the owner's job.
+- Purges, refreshes by URL, refreshes by surrogate key and bans remove
+  near copies on every node. A copy of an answer that was already on its
+  way from the owner when a purge or a refresh arrived can outlive that
+  purge or refresh, until the copy's TTL lapses. A ban still applies to
+  such a copy.
 - Variant (Vary-bearing) objects are never admitted (v1).
 
 ## Configuration

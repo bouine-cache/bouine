@@ -15,11 +15,12 @@ import (
 
 // DaemonState carries the live daemon surfaces the admin providers read, rebuilt
 // per request so reloads are visible. Store is read-only here by layer contract;
-// ban writes stay in the engine glue.
+// ban writes stay in the engine glue. NearCache is nil when the near cache is off.
 type DaemonState struct {
 	MatchRoute func(host, path string) string
 	Handlers   []*cache.Handler
 	Store      storage.Store
+	NearCache  *cache.NearCache
 	Rings      *observability.Rings
 	Cluster    *cluster.Cluster
 	PeerFetch  *cluster.PeerFetcher

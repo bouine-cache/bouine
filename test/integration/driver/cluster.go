@@ -94,6 +94,9 @@ type ClusterStack struct {
 	// cookieValuesRoute retains the CookieValuesRoute option so
 	// RestartNode rebuilds the same config BootCluster originally wrote.
 	cookieValuesRoute bool
+	// nearCache retains the NearCache option so RestartNode rebuilds the
+	// same config BootCluster originally wrote.
+	nearCache bool
 }
 
 // OriginRequests returns the total number of requests the stack's
@@ -167,6 +170,10 @@ type ClusterOptions struct {
 	// docs/plans/edge-compression.md): identity-encoded HTML fills under
 	// this prefix are stored compressed in the negotiated AE bucket.
 	CompressionRoute bool
+	// NearCache enables experimental.near_cache on the catch-all route of
+	// every node (ADR-0088), so integration tests can drive the near-cache
+	// path: a peer answer kept on a node that does not own the key.
+	NearCache bool
 }
 
 // RefreshOptions configures refresh-before-expiry on the default route
@@ -390,6 +397,9 @@ type nodeConfigParams struct {
 	// compressionRoute renders the /compressed/ edge-compression route
 	// when true.
 	compressionRoute bool
+	// nearCache renders experimental.near_cache for the catch-all route
+	// when true.
+	nearCache bool
 }
 
 // buildNodeConfig renders the YAML config for a single bouine node.
@@ -452,6 +462,13 @@ func buildNodeConfig(p nodeConfigParams) string {
         replace: /$1
 `
 	}
+	nearCacheLines := ""
+	if p.nearCache {
+		nearCacheLines = `  near_cache:
+    enabled: true
+    routes: ["_catch-all"]
+`
+	}
 	fmt.Fprintf(&b, `  admin: "127.0.0.1:%d"
   cluster: "127.0.0.1:%d"
 admin:
@@ -465,7 +482,7 @@ storage:
   hop_limit: 2
 experimental:
   config_reload: true
-upstream_pools:
+%supstream_pools:
   - name: origin
     targets: [%q]
     connect:
@@ -497,7 +514,7 @@ routes:
       ttl_default: 60s
 %s%s`,
 		p.adminPort, p.gossipPort, IntegrationToken, hotMaxBytesOrDefault(p.hotMaxBytes), warmLine, p.name, p.mode, p.seedList,
-		p.originAddr, p.preserveHost, cookieValuesLine, compressionLine, refreshLines, maxVariantsLine)
+		nearCacheLines, p.originAddr, p.preserveHost, cookieValuesLine, compressionLine, refreshLines, maxVariantsLine)
 
 	if p.tls != nil {
 		minVer := p.tls.MinVersion
@@ -571,6 +588,7 @@ func BootCluster(t *testing.T, opts ClusterOptions) *ClusterStack {
 	s.warmEnabled = opts.WarmTier
 	s.maxVariants = opts.MaxVariants
 	s.cookieValuesRoute = opts.CookieValuesRoute
+	s.nearCache = opts.NearCache
 
 	// Write configs and start each node.
 	for i := range 3 {
@@ -598,6 +616,7 @@ func BootCluster(t *testing.T, opts ClusterOptions) *ClusterStack {
 			warmDir:           s.warmDirFor(name),
 			cookieValuesRoute: opts.CookieValuesRoute,
 			compressionRoute:  opts.CompressionRoute,
+			nearCache:         opts.NearCache,
 		})
 
 		cfgPath := filepath.Join(s.configDir, name+".yaml")
@@ -812,6 +831,7 @@ func (s *ClusterStack) restartNode(t *testing.T, n int, tlsOpts *TLSOptions) {
 		maxVariants:       s.maxVariants,
 		warmDir:           s.warmDirFor(name),
 		cookieValuesRoute: s.cookieValuesRoute,
+		nearCache:         s.nearCache,
 	})
 
 	suffix := "-restart"

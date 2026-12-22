@@ -185,6 +185,44 @@ func TestNearCache_InvalidationSurfaces(t *testing.T) {
 			"a banned key must miss in the near cache the moment it would miss on the owner")
 		assert.EqualValues(t, 1, invalidations.n.Load(), "a ban-driven removal counts as an invalidation")
 	})
+
+	t.Run("refresh by surrogate key removes the tagged near entries", func(t *testing.T) {
+		other := BuildKey(mustRequestInfo(t, "http://example.com/other-tag"), nil)
+		invalidations := &nearCounter{}
+		n := NewNearCache(NearCacheConfig{MaxTTL: time.Minute,
+			Counters: NearCacheCounters{Invalidations: invalidations}})
+		for _, entry := range []struct {
+			key api.Key
+			tag string
+		}{{key, "prod-hot"}, {other, "prod-cold"}} {
+			armAdmitMemo(n, entry.key)
+			obj := nearTestObject(entry.key, time.Minute)
+			obj.SurrogateKeys = []string{entry.tag}
+			n.Admit(t.Context(), entry.key, obj, now)
+			require.True(t, mustNearLookup(t, n, entry.key, now))
+		}
+
+		n.RefreshSurrogate(t.Context(), "prod-hot", 1024)
+		assert.False(t, mustNearLookup(t, n, key, now),
+			"a refresh by surrogate key must remove the near copies that carry the key")
+		assert.True(t, mustNearLookup(t, n, other, now), "a near copy with another key is kept")
+		assert.EqualValues(t, 1, invalidations.n.Load(), "one removal is counted once")
+	})
+
+	t.Run("refresh by surrogate key takes the cap and tolerates a disabled cache", func(t *testing.T) {
+		n := NewNearCache(NearCacheConfig{MaxTTL: time.Minute})
+		armAdmitMemo(n, key)
+		obj := nearTestObject(key, time.Minute)
+		obj.SurrogateKeys = []string{"prod-hot"}
+		n.Admit(t.Context(), key, obj, now)
+		require.True(t, mustNearLookup(t, n, key, now))
+
+		n.RefreshSurrogate(t.Context(), "prod-hot", 0)
+		assert.True(t, mustNearLookup(t, n, key, now), "a cap of zero removes nothing")
+
+		var disabled *NearCache
+		assert.NotPanics(t, func() { disabled.RefreshSurrogate(t.Context(), "prod-hot", 1024) })
+	})
 }
 
 // TestNearCache_AdmitKeepsOwnerSideStoredAt pins the ban-exemption

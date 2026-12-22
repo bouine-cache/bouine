@@ -178,9 +178,14 @@
           "type": "object",
           "properties": {
             "hot_max_bytes": {
-              "description": "Maximum size of the hot (RAM) tier. Accepts binary suffixes (GiB, MiB, KiB) or a plain byte count.",
+              "description": "Maximum size of the hot (RAM) tier. Accepts binary suffixes (GiB, MiB, KiB) or a plain byte count. Keep it at or below half of goMemLimit so the garbage collector has room.",
               "type": "string",
               "default": "2GiB"
+            },
+            "hot_mmap_slab": {
+              "description": "Store hot-tier bodies in mmap memory outside the Go heap (Linux only). Raises RSS, because slot sizes round each body up: raise the memory limit when enabling it.",
+              "type": "boolean",
+              "default": false
             },
             "warm_dir": {
               "description": "Directory path for warm-tier mmap-backed storage.",

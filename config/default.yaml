@@ -11,6 +11,8 @@ listen:
   # max_request_body: 4MiB
 
 storage:
+  # When GOMEMLIMIT is set, keep it at least twice this size (1 GiB here) so
+  # the garbage collector has room to work (ADR-0087).
   hot_max_bytes: 512MiB
   # Interval between fsyncs of the write-ahead log. -1 fsyncs every write.
   wal_sync_interval: 100ms

@@ -139,7 +139,7 @@
       },
       "id": 4,
       "panels": [],
-      "title": "Cloudflare Propagation",
+      "title": "CDN Propagation",
       "type": "row"
     },
     {
@@ -181,12 +181,12 @@
       },
       "targets": [
         {
-          "expr": "sum(bouine_cf_purge_total{namespace=~\"$namespace\",pod=~\"$pod\"})",
-          "legendFormat": "CF purge total",
+          "expr": "sum by (provider, status) (label_replace({__name__=~\"bouine_.+_purge_total\", namespace=~\"$namespace\", pod=~\"$pod\"}, \"provider\", \"$1\", \"__name__\", \"^bouine_(.+)_purge_total$\"))",
+          "legendFormat": "{{provider}} {{status}}",
           "type": "prometheus"
         }
       ],
-      "title": "CF purge total",
+      "title": "CDN purges by provider and status",
       "type": "stat"
     },
     {
@@ -228,12 +228,12 @@
       },
       "targets": [
         {
-          "expr": "sum(bouine_cf_purge_skipped_total{namespace=~\"$namespace\",pod=~\"$pod\"})",
-          "legendFormat": "CF purge skipped",
+          "expr": "sum by (provider, reason) (label_replace({__name__=~\"bouine_.+_purge_skipped_total\", namespace=~\"$namespace\", pod=~\"$pod\"}, \"provider\", \"$1\", \"__name__\", \"^bouine_(.+)_purge_skipped_total$\"))",
+          "legendFormat": "{{provider}} {{reason}}",
           "type": "prometheus"
         }
       ],
-      "title": "CF purge skipped",
+      "title": "CDN purges skipped, by provider and reason",
       "type": "stat"
     },
     {
@@ -284,12 +284,12 @@
       },
       "targets": [
         {
-          "expr": "rate(bouine_cf_purge_duration_seconds_sum{namespace=~\"$namespace\",pod=~\"$pod\"}[1m]) / rate(bouine_cf_purge_duration_seconds_count{namespace=~\"$namespace\",pod=~\"$pod\"}[1m])",
-          "legendFormat": "avg",
+          "expr": "sum by (provider) (label_replace(sum by (__name__) (rate({__name__=~\"bouine_.+_purge_duration_seconds_sum\", namespace=~\"$namespace\", pod=~\"$pod\"}[1m])), \"provider\", \"$1\", \"__name__\", \"^bouine_(.+)_purge_duration_seconds_sum$\")) /\nsum by (provider) (label_replace(sum by (__name__) (rate({__name__=~\"bouine_.+_purge_duration_seconds_count\", namespace=~\"$namespace\", pod=~\"$pod\"}[1m])), \"provider\", \"$1\", \"__name__\", \"^bouine_(.+)_purge_duration_seconds_count$\"))",
+          "legendFormat": "{{provider}}",
           "type": "prometheus"
         }
       ],
-      "title": "CF purge duration",
+      "title": "CDN purge call latency (average)",
       "type": "timeseries"
     },
     {

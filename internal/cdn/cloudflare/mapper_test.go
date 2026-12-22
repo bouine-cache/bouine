@@ -178,3 +178,22 @@ func TestMapResult_Empty(t *testing.T) {
 	assert.False(t, cf.MapResult{Tags: []string{"a"}}.Empty())
 	assert.True(t, cf.MapResult{Skipped: true}.Empty())
 }
+
+func TestMapResult_Len(t *testing.T) {
+	t.Parallel()
+	cases := map[string]struct {
+		result cf.MapResult
+		want   int
+	}{
+		"empty":           {cf.MapResult{}, 0},
+		"one url":         {cf.MapResult{URLs: []string{"https://example.com/a"}}, 1},
+		"prefix and host": {cf.MergeResults(cf.MapPathRegex("^/api/"), cf.MapHostRegex("www.example.com")), 2},
+		"only a skip":     {cf.MapPathRegex("^/api/.+"), 0},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			assert.Equal(t, tc.want, tc.result.Len())
+			assert.Equal(t, tc.want == 0, tc.result.Empty())
+		})
+	}
+}

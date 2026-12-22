@@ -117,3 +117,4 @@ field to `Superseded by ADR-NNNN`.
 | 0086   | The Go SDK lives in pkg/client | Accepted |
 | 0087   | GC headroom stays an operator choice; the mmap slab stays opt-in | Accepted |
 | 0088   | Experimental peer near-cache on non-owner nodes | Accepted |
+| 0089   | CDN invalidation propagation is provider-neutral, with Fastly as a second CDN | Accepted |

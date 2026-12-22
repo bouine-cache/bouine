@@ -31,7 +31,7 @@ func cloudflareURLSchemeConfig(scheme string) Config {
 		UpstreamPools: []UpstreamPool{pool},
 		Routes:        []Route{{Pool: "app"}},
 		Cloudflare: CloudflareConfig{
-			Propagate: CloudflarePropagation{URLScheme: scheme},
+			Propagate: CDNPropagation{URLScheme: scheme},
 		},
 	}
 }

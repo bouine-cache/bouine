@@ -9,6 +9,7 @@ func (c Config) Redacted() Config {
 	out.Admin.Token = ""
 	out.Cloudflare.APIToken = ""
 	out.Cloudflare.APITokens = nil
+	out.Fastly.APIToken = ""
 	out.TLS = TLS{}
 	out.Cluster.TLS = ClusterTLS{}
 	return out

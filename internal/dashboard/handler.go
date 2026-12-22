@@ -32,8 +32,9 @@ type Config struct {
 	// nil means pool health is not available (single-node or no pools).
 	PoolHealthFn func() map[string][]origin.TargetStatus
 	Rings        *observability.Rings
-	// CFPurgeSkippedFn returns total CF purges skipped.
-	CFPurgeSkippedFn func() int64
+	// CDNPurgeSkippedFn returns the number of invalidations the CDN providers
+	// were not told about, over every provider and reason.
+	CDNPurgeSkippedFn func() int64
 	// FetchShedFn returns total foreground origin fetches shed
 	// (queue wait exceeded fetch_wait_timeout).
 	FetchShedFn func() int64
@@ -45,11 +46,11 @@ type Config struct {
 	VaryCapHitsFn func() int64
 	// OriginHeaderAuditFn returns per-pool origin header audit stats.
 	OriginHeaderAuditFn func() map[string]observability.HeaderAuditSummary
-	// CFStatusFn returns the current Cloudflare propagation status.
-	// nil means CF is not configured.
-	CFStatusFn func() templates.CFStatusCard
-	BanFn      func(ctx context.Context, hostRegex, pathRegex string) (int, error)
-	RefreshFn  func(ctx context.Context, urlStr string) error
+	// CDNStatusFn returns the propagation status of every configured CDN
+	// provider. nil means no provider is configured.
+	CDNStatusFn func() []templates.CDNStatusCard
+	BanFn       func(ctx context.Context, hostRegex, pathRegex string) (int, error)
+	RefreshFn   func(ctx context.Context, urlStr string) error
 	// Invalidation proxies (bearer token never in HTML).
 	PurgeFn func(ctx context.Context, urlStr string) error
 	// Config viewer.
@@ -208,12 +209,36 @@ func (h *Handler) layoutProps(page, title, timeRange string) templates.LayoutPro
 	}
 }
 
-func (h *Handler) cfStatusCard() *templates.CFStatusCard {
-	if h.cfg.CFStatusFn == nil {
+// cdnStatusCards returns the status card of every configured CDN provider.
+func (h *Handler) cdnStatusCards() []templates.CDNStatusCard {
+	if h.cfg.CDNStatusFn == nil {
 		return nil
 	}
-	card := h.cfg.CFStatusFn()
-	return &card
+	return h.cfg.CDNStatusFn()
+}
+
+// cdnInsightStatus reduces the provider cards to the provider in the worst shape: the first
+// that has an error, else the one whose latest propagation took the longest.
+func cdnInsightStatus(cards []templates.CDNStatusCard) insights.CDNStatus {
+	var status insights.CDNStatus
+	for _, card := range cards {
+		if !card.Enabled {
+			continue
+		}
+		status.Enabled = true
+		if status.LastError == "" && card.LastError != "" {
+			status.LastError = card.LastError
+			status.Provider = card.Provider
+		}
+		if card.Async && card.LastLagMs > status.LastLagMs {
+			status.Async = true
+			status.LastLagMs = card.LastLagMs
+			if status.Provider == "" {
+				status.Provider = card.Provider
+			}
+		}
+	}
+	return status
 }
 
 func (h *Handler) storeStats() (hotBytes, hotEntries, hotMax, warmBytes, warmEntries, warmMax, evictions int64) {
@@ -635,7 +660,7 @@ func (h *Handler) invalidation(ctx *fasthttp.RequestCtx) {
 	h.render(ctx, templates.Invalidation(templates.InvalidationData{
 		LayoutProps: h.layoutProps("invalidation", "Invalidation", timeRange),
 		OpsLog:      opsLog,
-		CFStatus:    h.cfStatusCard(),
+		CDNStatus:   h.cdnStatusCards(),
 	}))
 }
 
@@ -910,7 +935,7 @@ func (h *Handler) insights(ctx *fasthttp.RequestCtx) {
 	rawInsights, data := h.evaluateInsights(context.Background(), merged, peers)
 	routeToPool := h.buildRouteToPool()
 	cards, highCount, medCount, lowCount := convertInsightCards(rawInsights, routeToPool)
-	nodes := h.buildArchNodes(data.PoolHealth, h.cfStatusCard(), data.StoreStats, peers)
+	nodes := h.buildArchNodes(data.PoolHealth, h.cdnStatusCards(), data.StoreStats, peers)
 
 	h.render(ctx, templates.Insights(templates.InsightsData{
 		LayoutProps: h.layoutProps("insights", "Insights", timeRange),
@@ -941,14 +966,7 @@ func (h *Handler) collectInsightData(merged observability.MetricsSummary, peers 
 	if h.cfg.VaryCapHitsFn != nil {
 		varyCapHits = h.cfg.VaryCapHitsFn()
 	}
-	cfCard := h.cfStatusCard()
-	cfStatus := insights.CFStatus{}
-	if cfCard != nil {
-		cfStatus.Enabled = cfCard.Enabled
-		cfStatus.Async = cfCard.Async
-		cfStatus.LastLagMs = cfCard.LastLagMs
-		cfStatus.LastError = cfCard.LastError
-	}
+	cdnStatus := cdnInsightStatus(h.cdnStatusCards())
 	peerInfos := make([]insights.PeerInfo, len(peers))
 	for i, p := range peers {
 		peerInfos[i] = insights.PeerInfo{Name: p.NodeName, Stale: p.Stale}
@@ -961,9 +979,9 @@ func (h *Handler) collectInsightData(merged observability.MetricsSummary, peers 
 	if h.cfg.BroadcastFailuresFn != nil {
 		broadcastFailures = h.cfg.BroadcastFailuresFn()
 	}
-	var cfPurgeSkipped int64
-	if h.cfg.CFPurgeSkippedFn != nil {
-		cfPurgeSkipped = h.cfg.CFPurgeSkippedFn()
+	var cdnPurgeSkipped int64
+	if h.cfg.CDNPurgeSkippedFn != nil {
+		cdnPurgeSkipped = h.cfg.CDNPurgeSkippedFn()
 	}
 	var fetchShed int64
 	if h.cfg.FetchShedFn != nil {
@@ -976,12 +994,12 @@ func (h *Handler) collectInsightData(merged observability.MetricsSummary, peers 
 		RequestBuckets:    merged.RequestSnap,
 		PeerResults:       peerInfos,
 		PeerHealth:        peerHealth,
-		CFStatus:          cfStatus,
+		CDNStatus:         cdnStatus,
 		PoolHealth:        poolHealth,
 		HeaderAudit:       headerAudit,
 		VaryCapHits:       varyCapHits,
 		BroadcastFailures: broadcastFailures,
-		CFPurgeSkipped:    cfPurgeSkipped,
+		CDNPurgeSkipped:   cdnPurgeSkipped,
 		FetchShed:         fetchShed,
 	}
 }
@@ -1053,17 +1071,23 @@ func (h *Handler) buildRouteToPool() map[string]string {
 }
 
 // buildArchNodes constructs the architecture flow diagram nodes from the
-// running config, live pool health, CF status, and storage stats.
+// running config, live pool health, CDN status, and storage stats.
 func (h *Handler) buildArchNodes(
 	poolHealth map[string][]origin.TargetStatus,
-	cfCard *templates.CFStatusCard,
+	cdnCards []templates.CDNStatusCard,
 	storeStats api.Stats,
 	peers []PeerResult,
 ) []templates.ArchNode {
 	var nodes []templates.ArchNode
 	nodes = append(nodes, clientNode())
-	if cfCard != nil && cfCard.Enabled {
-		nodes = append(nodes, cdnNode(cfCard))
+	var enabledCDNs []templates.CDNStatusCard
+	for _, card := range cdnCards {
+		if card.Enabled {
+			enabledCDNs = append(enabledCDNs, card)
+		}
+	}
+	if len(enabledCDNs) > 0 {
+		nodes = append(nodes, cdnNode(enabledCDNs))
 	}
 	nodes = append(nodes, h.clusterNode(peers, storeStats))
 	if h.cfg.Config != nil {
@@ -1096,17 +1120,23 @@ func clientNode() templates.ArchNode {
 	}
 }
 
-func cdnNode(cfCard *templates.CFStatusCard) templates.ArchNode {
-	detail := "zone " + cfCard.ZoneID
-	if cfCard.Async {
-		detail += " · async"
+func cdnNode(cdnCards []templates.CDNStatusCard) templates.ArchNode {
+	labels := make([]string, 0, len(cdnCards))
+	details := make([]string, 0, len(cdnCards))
+	for _, card := range cdnCards {
+		labels = append(labels, card.Provider+" CDN")
+		detail := card.ScopeLabel + " " + card.ScopeID
+		if card.Async {
+			detail += " · async"
+		}
+		details = append(details, detail)
 	}
 	return templates.ArchNode{
 		ID:     "cdn",
 		Type:   "cdn",
-		Label:  "Cloudflare CDN",
+		Label:  strings.Join(labels, " + "),
 		Status: "healthy",
-		Detail: detail,
+		Detail: strings.Join(details, " · "),
 	}
 }
 

@@ -91,17 +91,21 @@ type OverviewData struct {
 	ReqPerSec    float64
 }
 
-// CFStatusCard is the view model for the Cloudflare status card on the
-// overview page.
-type CFStatusCard struct {
-	ZoneID        string
-	LastError     string // empty when no error
-	LastSuccessAt string // RFC 3339 or empty
-	// CircuitState is the Cloudflare client circuit breaker state
-	// ("closed", "open", "half-open"), empty when batching is off.
+// CDNStatusCard is the view model of one CDN provider's status card on the
+// invalidation page.
+type CDNStatusCard struct {
+	// Provider names the CDN for the reader, "Cloudflare" or "Fastly".
+	Provider string
+	// ScopeLabel names what the provider purges, "zone" or "service".
+	ScopeLabel  string
+	ScopeID     string
+	LastError   string // empty when no error
+	LastSuccess string // RFC 3339 or empty
+	// CircuitState is the circuit breaker state of the provider's pipeline
+	// ("closed", "open", "half_open"), empty without a circuit breaker.
 	CircuitState string
 	LastLagMs    int64 // async propagation latency (0 when sync or disabled)
-	// DLQDepth is the number of failed purges queued for retry.
+	// DLQDepth is the number of purges queued for another attempt.
 	DLQDepth int
 	Enabled  bool
 	Async    bool
@@ -315,11 +319,11 @@ func (d ClusterData) WarmAvgObjSize() int64 {
 
 // InvalidationData is the view model for the invalidation page.
 type InvalidationData struct {
-	// CFStatus is the Cloudflare propagation status (nil when CF is not
-	// configured). Cache invalidation on bouine propagates to the CDN, so
-	// the CF status belongs with the invalidation controls.
-	CFStatus *CFStatusCard
-	OpsLog   []observability.OpsLogEntry
+	// CDNStatus holds the propagation status of every configured CDN provider, in
+	// configuration order. Cache invalidation on bouine propagates to the CDNs, so
+	// their status belongs with the invalidation controls.
+	CDNStatus []CDNStatusCard
+	OpsLog    []observability.OpsLogEntry
 	LayoutProps
 }
 

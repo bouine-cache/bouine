@@ -1,9 +1,6 @@
 package templates
 
-import (
-	"strconv"
-	"time"
-)
+import "time"
 
 // Invalidation renders the cache invalidation forms and the recent invalidations history.
 templ Invalidation(d InvalidationData) {
@@ -79,55 +76,15 @@ templ Invalidation(d InvalidationData) {
 				</div>
 			}
 		</div>
-		if d.CFStatus != nil {
+		if len(d.CDNStatus) == 0 {
 			<div class="bc" style="margin-top:.6rem">
-				<div class="bc-t">Cloudflare CDN propagation</div>
-				if !d.CFStatus.Enabled {
-					<div style="font-size:.72rem;color:var(--m)">Not configured — invalidations are not propagated to a CDN.</div>
-				} else {
-					<div style="font-size:.7rem;color:var(--m);line-height:1.5;margin-bottom:.5rem">Purge / ban / refresh operations are mirrored to this Cloudflare zone.</div>
-					<div class="stat-row">
-						<span class="stat-k">zone</span>
-						<span class="stat-v" style="font-family:monospace;font-size:.72rem">{ d.CFStatus.ZoneID }</span>
-					</div>
-					<div class="stat-row">
-						<span class="stat-k">mode</span>
-						if d.CFStatus.Async {
-							<span class="stat-v good">async</span>
-						} else {
-							<span class="stat-v bad">sync</span>
-						}
-					</div>
-					if d.CFStatus.LastError != "" {
-						<div class="stat-row">
-							<span class="stat-k">last error</span>
-							<span class="stat-v bad" style="font-size:.68rem">{ d.CFStatus.LastError }</span>
-						</div>
-					}
-					if d.CFStatus.LastSuccessAt != "" {
-						<div class="stat-row">
-							<span class="stat-k">last success</span>
-							<span class="stat-v" style="font-size:.68rem">{ d.CFStatus.LastSuccessAt }</span>
-						</div>
-					}
-					if d.CFStatus.CircuitState != "" {
-						<div class="stat-row">
-							<span class="stat-k" title="Circuit breaker guarding the Cloudflare purge API. 'open' means purges are failing fast and being queued in the DLQ instead of hitting the API.">circuit</span>
-							if d.CFStatus.CircuitState == "closed" {
-								<span class="stat-v good">{ d.CFStatus.CircuitState }</span>
-							} else {
-								<span class="stat-v bad">{ d.CFStatus.CircuitState }</span>
-							}
-						</div>
-					}
-					if d.CFStatus.DLQDepth > 0 {
-						<div class="stat-row">
-							<span class="stat-k" title="Failed Cloudflare purge requests queued for retry. Non-zero means the CDN is out of sync with bouine.">dlq depth</span>
-							<span class="stat-v bad">{ strconv.Itoa(d.CFStatus.DLQDepth) }</span>
-						</div>
-					}
-				}
+				<div class="bc-t">CDN propagation</div>
+				<div style="font-size:.72rem;color:var(--m)">Not configured: invalidations are not propagated to a CDN.</div>
 			</div>
+		} else {
+			for _, card := range d.CDNStatus {
+				@cdnStatusCard(card)
+			}
 		}
 	}
 }

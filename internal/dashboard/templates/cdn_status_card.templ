@@ -1,0 +1,55 @@
+package templates
+
+import "strconv"
+
+// cdnStatusCard is the propagation status of one CDN provider on the invalidation page.
+templ cdnStatusCard(card CDNStatusCard) {
+	<div class="bc" style="margin-top:.6rem">
+		<div class="bc-t">{ card.Provider } CDN propagation</div>
+		if !card.Enabled {
+			<div style="font-size:.72rem;color:var(--m)">Not configured: invalidations are not propagated to this CDN.</div>
+		} else {
+			<div style="font-size:.7rem;color:var(--m);line-height:1.5;margin-bottom:.5rem">Purge, ban and refresh operations are mirrored to this { card.ScopeLabel }.</div>
+			<div class="stat-row">
+				<span class="stat-k">{ card.ScopeLabel }</span>
+				<span class="stat-v" style="font-family:monospace;font-size:.72rem">{ card.ScopeID }</span>
+			</div>
+			<div class="stat-row">
+				<span class="stat-k">mode</span>
+				if card.Async {
+					<span class="stat-v good">async</span>
+				} else {
+					<span class="stat-v bad">sync</span>
+				}
+			</div>
+			if card.LastError != "" {
+				<div class="stat-row">
+					<span class="stat-k">last error</span>
+					<span class="stat-v bad" style="font-size:.68rem">{ card.LastError }</span>
+				</div>
+			}
+			if card.LastSuccess != "" {
+				<div class="stat-row">
+					<span class="stat-k">last success</span>
+					<span class="stat-v" style="font-size:.68rem">{ card.LastSuccess }</span>
+				</div>
+			}
+			if card.CircuitState != "" {
+				<div class="stat-row">
+					<span class="stat-k" title="Circuit breaker guarding the provider's purge API. 'open' means purges are failing fast and being queued for another attempt instead of reaching the API.">circuit</span>
+					if card.CircuitState == "closed" {
+						<span class="stat-v good">{ card.CircuitState }</span>
+					} else {
+						<span class="stat-v bad">{ card.CircuitState }</span>
+					}
+				</div>
+			}
+			if card.DLQDepth > 0 {
+				<div class="stat-row">
+					<span class="stat-k" title="Purge requests the provider refused, queued for another attempt. Non-zero means the CDN is out of sync with bouine.">queue depth</span>
+					<span class="stat-v bad">{ strconv.Itoa(card.DLQDepth) }</span>
+				</div>
+			}
+		}
+	</div>
+}

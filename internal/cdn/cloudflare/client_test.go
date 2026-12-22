@@ -11,7 +11,7 @@ import (
 	"github.com/cloudflare/cloudflare-go/v4/cache"
 	"github.com/cloudflare/cloudflare-go/v4/option"
 
-	cf "github.com/bouine-cache/bouine/internal/cloudflare"
+	cf "github.com/bouine-cache/bouine/internal/cdn/cloudflare"
 )
 
 // fakePurger records calls and returns a pre-set sequence of errors.

@@ -148,15 +148,11 @@ func NewPipeline(target Target, cfg PipelineConfig, metrics *observability.CDNPu
 	return p
 }
 
-// retryOne sends an item the provider failed to take. In batched mode the item joins a batch,
-// whose failure queues it again; a batch that refuses it has already begun its last flush.
+// retryOne sends an item the provider failed to take, on its own and outside the batcher.
+// An item handed back to a batch leaves the queue, and returns to it with its attempts
+// forgotten when the batch fails, so a provider that keeps refusing it would be asked without
+// end and would keep the circuit breaker open.
 func (p *Pipeline) retryOne(ctx context.Context, kind Kind, value string) error {
-	if p.batcher != nil {
-		if !p.batcher.Add(kind, value) {
-			return errClosing
-		}
-		return nil
-	}
 	return p.take(ctx, kind, []string{value})
 }
 

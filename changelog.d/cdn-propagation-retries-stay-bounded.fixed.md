@@ -1,0 +1,6 @@
+With batching on, a purge the CDN kept refusing was retried without end:
+each retry handed it back to a batch, and a batch that failed put it in
+the queue again as a new item. The item is now retried on its own and
+dropped once `retry.max_retries` is reached, so one refused purge no
+longer keeps the circuit breaker open. This also changes the Cloudflare
+propagation.

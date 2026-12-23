@@ -28,6 +28,12 @@ Reading the code before changing it also found defects:
 - Shutdown cancelled the context of the pipeline before flushing it,
   so every pod shutdown discarded the invalidations still pending.
 - The retry queue abandoned its items at close without counting them.
+- With batching on, a retry was handed back to a batch. The item left
+  the queue, and came back with its attempts forgotten when the batch
+  failed, so an item the CDN kept refusing was retried without end and
+  kept the circuit breaker open. A wrong Fastly token showed it on a
+  live service. A retry is now sent on its own, so `retry.max_retries`
+  holds.
 - A rotation callback of the Cloudflare token pool ran with the pool
   lock held. The callback reads the pool, so with several tokens
   configured the first rate limit deadlocked the goroutine.

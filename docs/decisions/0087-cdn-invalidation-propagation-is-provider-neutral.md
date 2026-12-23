@@ -45,8 +45,14 @@ Reading the code before changing it also found defects:
 On Fastly's side, the purge API differs from Cloudflare's in ways that
 affect the design:
 
-- A purge request carries one URL. There is no request that takes
-  several URLs, so batching cannot shorten the number of requests.
+- A URL is purged one URL at a time: no request takes several URLs,
+  so batching cannot shorten the number of requests.
+- A purge by URL can be sent two ways. The purge API answers "Cannot
+  find service" for every hostname of the service used for the
+  cluster test, whose hostnames are managed outside the service's
+  versions. A `PURGE` request sent to the URL itself at Fastly purges
+  exactly that URL, with and without the API token, and as a soft
+  purge.
 - Up to 256 surrogate keys go in one request.
 - A soft purge exists: it marks the content stale instead of removing
   it. That is what a refresh means in bouine.
@@ -66,9 +72,13 @@ affect the design:
    `internal/cdn/cloudflare`. Fastly is `internal/cdn/fastly`.
 3. The Fastly client is written in the repository on fasthttp. The
    purge API has four endpoints and the official SDK would add a
-   dependency for them. The client sends the request target with path
-   normalisation off: fasthttp would otherwise fold `//` into `/` and
-   turn the URL to purge into another one.
+   dependency for them. A URL purge is a `PURGE` request sent to the
+   URL itself at Fastly, the way that worked on a live service. A
+   surrogate key purge is a request to the purge API. The API token is
+   sent in the `Fastly-Key` header, over TLS only: Fastly takes it when
+   a service demands a token for URL purges. The request path is sent
+   with path normalisation off: fasthttp would otherwise fold `//`
+   into `/` and turn the URL to purge into another one.
 4. A pipeline refuses events once its shutdown began. Its shutdown
    waits for the calls in flight, gives every queued item and every
    pending batch one last attempt, and counts what is still not

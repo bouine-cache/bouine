@@ -2,9 +2,19 @@ package fastly
 
 import (
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/pem"
 	"errors"
+	"math/big"
 	"net"
+	"os"
+	"path/filepath"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -15,18 +25,19 @@ import (
 	"github.com/valyala/fasthttp/fasthttputil"
 )
 
-// recordedRequest is one request the fake API received.
+// recordedRequest is one request the fake Fastly received.
 type recordedRequest struct {
 	method      string
 	target      string // the request target as sent on the request line
-	token       string
-	soft        string
+	host        string // the Host header
+	tls         bool   // whether the request arrived over TLS
+	token       string // the Fastly-Key header
+	soft        string // the Fastly-Soft-Purge header
 	contentType string
 	body        string
 }
 
-// fakeAPI answers purge requests from a table: the nth request gets response n, after
-// delay.
+// fakeAPI answers purge requests from a table: the nth request gets response n, after delay.
 type fakeAPI struct {
 	mu        sync.Mutex
 	requests  []recordedRequest
@@ -40,26 +51,33 @@ type response struct {
 }
 
 func (f *fakeAPI) handle(ctx *fasthttp.RequestCtx) {
-	req := recordedRequest{
+	f.mu.Lock()
+	f.requests = append(f.requests, recordedRequest{
 		method:      string(ctx.Request.Header.Method()),
 		target:      string(ctx.Request.Header.RequestURI()),
+		host:        string(ctx.Request.Header.Host()),
+		tls:         ctx.IsTLS(),
 		token:       string(ctx.Request.Header.Peek(headerFastlyKey)),
 		soft:        string(ctx.Request.Header.Peek(headerSoftPurge)),
 		contentType: string(ctx.Request.Header.ContentType()),
 		body:        string(ctx.Request.Body()),
+	})
+	index := len(f.requests) - 1
+	delay := f.delay
+	f.mu.Unlock()
+	if delay > 0 {
+		time.Sleep(delay)
 	}
 	f.mu.Lock()
-	f.requests = append(f.requests, req)
-	index := len(f.requests) - 1
-	f.mu.Unlock()
-	if f.delay > 0 {
-		time.Sleep(f.delay)
-	}
+	var resp response
 	if index < len(f.responses) {
-		resp := f.responses[index]
-		for name, value := range resp.headers {
-			ctx.Response.Header.Set(name, value)
-		}
+		resp = f.responses[index]
+	}
+	f.mu.Unlock()
+	for name, value := range resp.headers {
+		ctx.Response.Header.Set(name, value)
+	}
+	if resp.status != 0 {
 		ctx.SetStatusCode(resp.status)
 		return
 	}
@@ -74,8 +92,8 @@ func (f *fakeAPI) recorded() []recordedRequest {
 	return append([]recordedRequest(nil), f.requests...)
 }
 
-// fakeClient builds a Client that talks to the fake API in process, without a network.
-func fakeClient(t *testing.T, api *fakeAPI, cfg Config) *Client {
+// fakeFastly serves the fake in process and returns it with the listener the client dials.
+func fakeFastly(t *testing.T, api *fakeAPI) *fasthttputil.InmemoryListener {
 	t.Helper()
 	listener := fasthttputil.NewInmemoryListener()
 	server := &fasthttp.Server{Handler: api.handle}
@@ -86,22 +104,105 @@ func fakeClient(t *testing.T, api *fakeAPI, cfg Config) *Client {
 	}()
 	t.Cleanup(func() {
 		require.NoError(t, server.Shutdown())
+		// A shutdown finds nothing to close if Serve has not taken the listener yet, which
+		// is all there is to a test that sends no request: closing it makes Serve return.
+		_ = listener.Close()
 		<-served
 	})
+	return listener
+}
+
+// fakeClient builds a Client that reaches the fake over plain HTTP, without a network.
+func fakeClient(t *testing.T, api *fakeAPI, cfg Config) *Client {
+	t.Helper()
+	listener := fakeFastly(t, api)
 	client, err := newClient(cfg, func(string) (net.Conn, error) { return listener.Dial() })
 	require.NoError(t, err)
 	client.retryDelay = time.Millisecond
 	return client
 }
 
+// fakeTLSClient builds a Client that reaches the fake over TLS, through a certificate issued
+// for the test.
+func fakeTLSClient(t *testing.T, api *fakeAPI, cfg Config, host string) *Client {
+	t.Helper()
+	listener := fasthttputil.NewInmemoryListener()
+	cert, certFile, keyFile := writeCertificate(t, host)
+	server := &fasthttp.Server{Handler: api.handle}
+	served := make(chan struct{})
+	go func() {
+		defer close(served)
+		_ = server.ServeTLS(listener, certFile, keyFile)
+	}()
+	t.Cleanup(func() {
+		require.NoError(t, server.Shutdown())
+		// A shutdown finds nothing to close if Serve has not taken the listener yet, which
+		// is all there is to a test that sends no request: closing it makes Serve return.
+		_ = listener.Close()
+		<-served
+	})
+	pool := x509.NewCertPool()
+	pool.AddCert(cert)
+	cfg.tlsRoots = pool
+	client, err := newClient(cfg, func(string) (net.Conn, error) { return listener.Dial() })
+	require.NoError(t, err)
+	client.retryDelay = time.Millisecond
+	return client
+}
+
+// testCertificate issues a self-signed certificate for host, valid for an hour around now,
+// and returns it with its PEM forms.
+func testCertificate(t *testing.T, host string) (cert *x509.Certificate, certPEM, keyPEM []byte) {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	template := &x509.Certificate{
+		SerialNumber: big.NewInt(1),
+		Subject:      pkix.Name{CommonName: host},
+		DNSNames:     []string{host},
+		NotBefore:    time.Now().Add(-time.Hour),
+		NotAfter:     time.Now().Add(time.Hour),
+		KeyUsage:     x509.KeyUsageDigitalSignature,
+		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+	}
+	der, err := x509.CreateCertificate(rand.Reader, template, template, &key.PublicKey, key)
+	require.NoError(t, err)
+	keyDER, err := x509.MarshalECPrivateKey(key)
+	require.NoError(t, err)
+	cert, err = x509.ParseCertificate(der)
+	require.NoError(t, err)
+	return cert,
+		pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}),
+		pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: keyDER})
+}
+
+// writeCertificate writes the certificate of host and its key for a test TLS server, and
+// returns the certificate and the two file names.
+func writeCertificate(t *testing.T, host string) (*x509.Certificate, string, string) {
+	t.Helper()
+	cert, certPEM, keyPEM := testCertificate(t, host)
+	dir := t.TempDir()
+	certFile, keyFile := filepath.Join(dir, "cert.pem"), filepath.Join(dir, "key.pem")
+	require.NoError(t, os.WriteFile(certFile, certPEM, 0o600))
+	require.NoError(t, os.WriteFile(keyFile, keyPEM, 0o600))
+	return cert, certFile, keyFile
+}
+
 func okConfig() Config {
 	return Config{ServiceID: "service-1", APIToken: "secret-token"}
 }
 
+// testAPIConfig points the purge API at the host a test TLS certificate is issued for.
+func testAPIConfig() Config {
+	cfg := okConfig()
+	cfg.APIHost = "fastly.test"
+	return cfg
+}
+
 func TestNew_RequiresTheServiceAndTheToken(t *testing.T) {
 	t.Parallel()
-	_, err := New(Config{})
 	var configErr *ConfigError
+	_, err := New(Config{})
 	require.ErrorAs(t, err, &configErr)
 	_, err = New(Config{ServiceID: "service-1"})
 	require.ErrorAs(t, err, &configErr)
@@ -111,43 +212,115 @@ func TestNew_RequiresTheServiceAndTheToken(t *testing.T) {
 	client, err := New(okConfig())
 	require.NoError(t, err)
 	assert.Equal(t, "service-1", client.ServiceID())
-	assert.Equal(t, defaultAPIHost, client.host)
+	assert.Equal(t, "https://"+defaultAPIHost, client.apiBase)
 	assert.Equal(t, defaultTimeout, client.timeout)
 }
 
-// TestClient_PurgeURLSendsTheURLAsTheClientRequestedIt pins the request line: the URL
-// travels inside the request target and must reach Fastly byte for byte, since that is what
-// its cache key is built from. fasthttp would otherwise fold "//" and re-encode characters.
+// TestClient_PurgeURLSendsTheURLAsTheClientRequestedIt pins the request of a URL purge: path
+// and query travel on the request line and the host in the Host header, byte for byte, because
+// Fastly keys its cache on the URL it served. fasthttp would otherwise fold "//" and re-encode
+// characters of the path. A purge is always a PURGE request to the URL itself at Fastly.
 func TestClient_PurgeURLSendsTheURLAsTheClientRequestedIt(t *testing.T) {
 	t.Parallel()
-	for _, url := range []string{
-		"https://example.com/a?x=1&y=2",
-		"https://example.com/a%20b/c?x=1",
-		"http://example.com//double/slash",
-		"https://example.com/a%2Fb",
-		"https://example.com/%C3%A9?tag=a%2Bb",
-		"https://example.com/pa%3Fth?not=a+query",
+	for _, tc := range []struct {
+		name   string
+		url    string
+		target string
+	}{
+		{"path and query", "https://example.com/a?x=1&y=2", "/a?x=1&y=2"},
+		{"encoded space", "https://example.com/a%20b/c?x=1", "/a%20b/c?x=1"},
+		{"double slash", "http://example.com//double/slash", "//double/slash"},
+		{"encoded slash", "https://example.com/a%2Fb", "/a%2Fb"},
+		{"encoded bytes and query", "https://example.com/%C3%A9?tag=a%2Bb", "/%C3%A9?tag=a%2Bb"},
+		{"encoded question mark", "https://example.com/pa%3Fth?not=a+query", "/pa%3Fth?not=a+query"},
+		{"root", "https://example.com", "/"},
+		{"path only", "https://example.com/a", "/a"},
 	} {
-		api := &fakeAPI{}
-		client := fakeClient(t, api, okConfig())
+		t.Run(tc.name, func(t *testing.T) {
+			api := &fakeAPI{}
+			host := hostOf(tc.url)
+			var client *Client
+			wantToken, wantTLS := "secret-token", true
+			if strings.HasPrefix(tc.url, "https://") {
+				client = fakeTLSClient(t, api, okConfig(), host)
+			} else {
+				wantTLS = false
+				client = fakeClient(t, api, okConfig())
+				wantToken = ""
+			}
 
-		require.NoError(t, client.PurgeURL(context.Background(), url, false), url)
+			require.NoError(t, client.PurgeURL(context.Background(), tc.url, false))
 
-		require.Len(t, api.recorded(), 1, url)
-		assert.Equal(t, recordedRequest{
-			method: "POST",
-			target: "/purge/" + url,
-			token:  "secret-token",
-		}, api.recorded()[0], url)
+			require.Len(t, api.recorded(), 1)
+			assert.Equal(t, recordedRequest{
+				method: purgeMethod,
+				target: tc.target,
+				host:   host,
+				tls:    wantTLS,
+				token:  wantToken,
+			}, api.recorded()[0])
+		})
 	}
+}
+
+// hostOf is the host of an absolute URL, without a path.
+func hostOf(url string) string {
+	rest := strings.TrimPrefix(strings.TrimPrefix(url, "https://"), "http://")
+	if end := strings.IndexAny(rest, "/?"); end >= 0 {
+		return rest[:end]
+	}
+	return rest
+}
+
+func TestClient_PurgeURLDoesNotSendTheTokenOverPlainHTTP(t *testing.T) {
+	t.Parallel()
+	api := &fakeAPI{}
+	client := fakeClient(t, api, okConfig())
+
+	require.NoError(t, client.PurgeURL(context.Background(), "http://example.com/a", false))
+
+	require.Len(t, api.recorded(), 1)
+	assert.Empty(t, api.recorded()[0].token)
+}
+
+func TestClient_PurgeURLWithoutASchemeIsRefused(t *testing.T) {
+	t.Parallel()
+	api := &fakeAPI{}
+	client := fakeClient(t, api, okConfig())
+
+	err := client.PurgeURL(context.Background(), "example.com/a", false)
+
+	require.ErrorIs(t, err, errNoScheme)
+	assert.Equal(t, ErrTypeClientError, ErrorType(err))
+	assert.Empty(t, api.recorded())
+}
+
+// TestClient_PurgeURLTravelsOverTLS pins the transport of a real purge: Fastly shows a
+// certificate that the system pool trusts, and the request must arrive over TLS with its
+// token. The fake shows a certificate issued for the test.
+func TestClient_PurgeURLTravelsOverTLS(t *testing.T) {
+	t.Parallel()
+	api := &fakeAPI{}
+	client := fakeTLSClient(t, api, okConfig(), "fastly.test")
+
+	require.NoError(t, client.PurgeURL(context.Background(), "https://fastly.test/a?x=1", false))
+
+	require.Len(t, api.recorded(), 1)
+	assert.Equal(t, recordedRequest{
+		method: purgeMethod,
+		target: "/a?x=1",
+		host:   "fastly.test",
+		tls:    true,
+		token:  "secret-token",
+	}, api.recorded()[0])
 }
 
 func TestClient_SoftPurgeSetsTheHeader(t *testing.T) {
 	t.Parallel()
 	api := &fakeAPI{}
-	client := fakeClient(t, api, okConfig())
+	client := fakeTLSClient(t, api, testAPIConfig(), "fastly.test")
 
-	require.NoError(t, client.PurgeURL(context.Background(), "https://example.com/a", true))
+	require.NoError(t, client.PurgeURL(context.Background(), "https://fastly.test/a", true))
 	require.NoError(t, client.PurgeKeys(context.Background(), []string{"k"}, true))
 
 	requests := api.recorded()
@@ -159,14 +332,16 @@ func TestClient_SoftPurgeSetsTheHeader(t *testing.T) {
 func TestClient_PurgeKeysSendsAJSONBody(t *testing.T) {
 	t.Parallel()
 	api := &fakeAPI{}
-	client := fakeClient(t, api, okConfig())
+	client := fakeTLSClient(t, api, testAPIConfig(), "fastly.test")
 
 	require.NoError(t, client.PurgeKeys(context.Background(), []string{"a b", `"quoted"`, "c"}, false))
 
 	require.Len(t, api.recorded(), 1)
 	assert.Equal(t, recordedRequest{
-		method:      "POST",
+		method:      fasthttp.MethodPost,
 		target:      "/service/service-1/purge",
+		host:        "fastly.test",
+		tls:         true,
 		token:       "secret-token",
 		contentType: "application/json",
 		body:        `{"surrogate_keys":["a b","\"quoted\"","c"]}`,
@@ -190,11 +365,13 @@ func TestClient_RetriesAServerErrorThenSucceeds(t *testing.T) {
 	api := &fakeAPI{responses: []response{{status: 503}, {status: 502}}}
 	client := fakeClient(t, api, okConfig())
 
-	require.NoError(t, client.PurgeURL(context.Background(), "https://example.com/a", false))
+	require.NoError(t, client.PurgeURL(context.Background(), "http://example.com/a", false))
 
 	assert.Len(t, api.recorded(), 3)
 }
 
+// TestClient_RateLimitWaitsForTheResetAndThenGivesUp pins the handling of a 429: the call is
+// retried after waiting for the reset the API names, and the final error carries that wait.
 func TestClient_RateLimitWaitsForTheResetAndThenGivesUp(t *testing.T) {
 	t.Parallel()
 	api := &fakeAPI{responses: []response{
@@ -202,9 +379,9 @@ func TestClient_RateLimitWaitsForTheResetAndThenGivesUp(t *testing.T) {
 		{status: 429, headers: map[string]string{headerRateLimitReset: strconv.FormatInt(time.Now().Unix()+1, 10)}},
 		{status: 429, headers: map[string]string{headerRateLimitReset: strconv.FormatInt(time.Now().Add(time.Hour).Unix(), 10)}},
 	}}
-	client := fakeClient(t, api, okConfig())
+	client := fakeTLSClient(t, api, testAPIConfig(), "fastly.test")
 
-	err := client.PurgeURL(context.Background(), "https://example.com/a", false)
+	err := client.PurgeKeys(context.Background(), []string{"k"}, false)
 
 	var rateLimit *RateLimitError
 	require.ErrorAs(t, err, &rateLimit)
@@ -212,13 +389,14 @@ func TestClient_RateLimitWaitsForTheResetAndThenGivesUp(t *testing.T) {
 	assert.Equal(t, ErrTypeRateLimit, ErrorType(err))
 	assert.Len(t, api.recorded(), 3, "the first call and two retries")
 }
+
 func TestClient_AuthErrorIsNotRetried(t *testing.T) {
 	t.Parallel()
 	for _, status := range []int{401, 403, 404, 400} {
 		api := &fakeAPI{responses: []response{{status: status}}}
 		client := fakeClient(t, api, okConfig())
 
-		err := client.PurgeURL(context.Background(), "https://example.com/a", false)
+		err := client.PurgeURL(context.Background(), "http://example.com/a", false)
 
 		assert.Len(t, api.recorded(), 1, "status %d", status)
 		var apiErr *APIError
@@ -241,25 +419,25 @@ func TestClient_NetworkErrorIsRetried(t *testing.T) {
 	require.NoError(t, err)
 	client.retryDelay = time.Millisecond
 
-	err = client.PurgeURL(context.Background(), "https://example.com/a", false)
+	err = client.PurgeURL(context.Background(), "http://example.com/a", false)
 
 	assert.Equal(t, 3, dials)
 	assert.Equal(t, ErrTypeNetwork, ErrorType(err))
 }
 
-// TestClient_CallIsCutAtItsTimeout pins the per-call timeout: an API that does not answer in
+// TestClient_CallIsCutAtItsTimeout pins the per-call timeout: a Fastly that does not answer in
 // time is a failed call, not a call that hangs.
 func TestClient_CallIsCutAtItsTimeout(t *testing.T) {
 	t.Parallel()
-	api := &fakeAPI{delay: 200 * time.Millisecond}
+	api := &fakeAPI{delay: 100 * time.Millisecond}
 	client := fakeClient(t, api, Config{ServiceID: "s", APIToken: "t", Timeout: 20 * time.Millisecond})
 
 	start := time.Now()
-	err := client.PurgeURL(context.Background(), "https://example.com/a", false)
+	err := client.PurgeURL(context.Background(), "http://example.com/a", false)
 
 	assert.Error(t, err)
 	assert.Equal(t, ErrTypeNetwork, ErrorType(err))
-	assert.Less(t, time.Since(start), 150*time.Millisecond, "three attempts of 20 ms each")
+	assert.Less(t, time.Since(start), 90*time.Millisecond, "three attempts of 20 ms each")
 	assert.Len(t, api.recorded(), 3)
 }
 
@@ -267,12 +445,10 @@ func TestClient_CallStopsWhenTheCallerGivesUp(t *testing.T) {
 	t.Parallel()
 	api := &fakeAPI{responses: []response{{status: 500}}}
 	client := fakeClient(t, api, okConfig())
-	ctx, cancel := context.WithCancel(context.Background())
 
-	err := client.PurgeURL(ctx, "https://example.com/a", false)
+	err := client.PurgeURL(context.Background(), "http://example.com/a", false)
 
 	require.NotErrorIs(t, err, context.Canceled)
-	cancel()
 }
 
 func TestErrorType(t *testing.T) {
@@ -281,15 +457,16 @@ func TestErrorType(t *testing.T) {
 		err  error
 		want string
 	}{
-		"rate limit":      {&RateLimitError{}, ErrTypeRateLimit},
-		"configuration":   {&ConfigError{}, ErrTypeService},
-		"network":         {errNetwork, ErrTypeNetwork},
-		"unauthorized":    {&APIError{StatusCode: 401}, ErrTypeAuth},
-		"forbidden":       {&APIError{StatusCode: 403}, ErrTypeAuth},
-		"bad request":     {&APIError{StatusCode: 400}, ErrTypeClientError},
-		"server error":    {&APIError{StatusCode: 503}, ErrTypeServerError},
-		"wrapped network": {errors.Join(errNetwork, errors.New("boom")), ErrTypeNetwork},
-		"other":           {errors.New("boom"), ErrTypeNetwork},
+		"rate limit":         {&RateLimitError{}, ErrTypeRateLimit},
+		"configuration":      {&ConfigError{}, ErrTypeService},
+		"network":            {errNetwork, ErrTypeNetwork},
+		"url without scheme": {errNoScheme, ErrTypeClientError},
+		"unauthorized":       {&APIError{StatusCode: 401}, ErrTypeAuth},
+		"forbidden":          {&APIError{StatusCode: 403}, ErrTypeAuth},
+		"bad request":        {&APIError{StatusCode: 400}, ErrTypeClientError},
+		"server error":       {&APIError{StatusCode: 503}, ErrTypeServerError},
+		"wrapped network":    {errors.Join(errNetwork, errors.New("boom")), ErrTypeNetwork},
+		"other":              {errors.New("boom"), ErrTypeNetwork},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {

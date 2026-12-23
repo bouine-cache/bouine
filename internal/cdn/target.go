@@ -146,10 +146,7 @@ type Target interface {
 }
 
 // Sentinel errors of calls the pipeline refused before reaching the provider.
-var (
-	errCircuitOpen = errorString("cdn: circuit breaker open")
-	errClosing     = errorString("cdn: pipeline is closing")
-)
+var errCircuitOpen = errorString("cdn: circuit breaker open")
 
 type errorString string
 

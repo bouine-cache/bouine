@@ -1220,10 +1220,11 @@ type CloudflareConfig struct {
 	// APIToken) to multiply the effective rate limit budget. Inject via
 	// CF_API_TOKENS (comma-separated).
 	APITokens []string `yaml:"api_tokens,omitempty" json:"api_tokens,omitempty"`
-	// Retry configures the dead-letter queue for failed CF purges: failed items
-	// are enqueued and retried with exponential backoff, surviving transient CF
-	// outages without losing invalidations or increasing CF API request volume
-	// (items are deduplicated and reuse the batching pipeline on retry).
+	// Retry configures the dead-letter queue for failed purges: failed items are
+	// enqueued and retried with exponential backoff, surviving transient
+	// outages without losing invalidations. An item is retried on its own,
+	// outside the batcher, so its attempts are bounded by MaxRetries and only
+	// the attempts that reached the API count.
 	Retry CDNRetryConfig `yaml:"retry,omitempty" json:"retry,omitempty"`
 	// Circuit configures the circuit breaker protecting against cascading
 	// failures during CF API outages: it opens after N consecutive failures,
@@ -1247,8 +1248,13 @@ type CDNBatchConfig struct {
 	// batching and sends every item as it comes.
 	MaxBatchSize int `yaml:"max_batch_size,omitempty" json:"max_batch_size,omitempty"`
 	// MaxWait is the max time an item waits before a flush triggers; default
-	// 500ms when 0 and batching is enabled.
+	// 500ms when 0 and batching is enabled. A bucket flushes every MaxWait, so
+	// an item waits less when it arrives just before the next flush.
 	MaxWait time.Duration `yaml:"max_wait,omitempty" json:"max_wait,omitempty"`
+	// MaxPending is the largest number of items a batch holds; an item past it
+	// is refused and counted `batch_full`, so a CDN that answers slowly bounds
+	// what piles up behind it. Default 10000 when 0.
+	MaxPending int `yaml:"max_pending,omitempty" json:"max_pending,omitempty"`
 }
 
 // CDNCircuitConfig configures the circuit breaker in front of the purge API.

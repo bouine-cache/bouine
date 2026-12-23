@@ -177,7 +177,10 @@ func (rq *RetryQueue) Close(ctx context.Context) {
 	rq.mu.Unlock()
 
 	close(rq.stop)
-	rq.wg.Wait()
+	// An attempt already sent cannot be cut short by the transport, so the join is bounded by
+	// the deadline of the drain; the loop reports a failure of that attempt as it would any
+	// other.
+	_ = waitFor(&rq.wg, ctx)
 
 	for _, item := range pending {
 		err := ctx.Err()

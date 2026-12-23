@@ -197,7 +197,9 @@ invalidation that is not delivered in time is counted twice, on
 purpose: its last attempt appears in `bouine_<cdn>_purge_total` by its
 error type, and the item appears in `bouine_<cdn>_dlq_dropped_total`
 when `retry` is on. An item whose last attempt never started, because
-the deadline passed first, is only in `bouine_<cdn>_dlq_dropped_total`.
+the deadline passed first, is in `bouine_<cdn>_dlq_dropped_total` when it
+was queued, and in `bouine_<cdn>_purge_total{status="shut_down"}` when a
+batch still held it.
 
 ## Metrics
 

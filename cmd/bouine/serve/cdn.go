@@ -86,7 +86,7 @@ func (e *engine) cloudflarePipeline(ctx context.Context) *cdn.Pipeline {
 	if block.ZoneID == "" || (token == "" && len(tokens) == 0) {
 		e.logger.Warn("cloudflare propagation disabled",
 			"reason", "the block needs zone_id and an API token (api_token or the CF_API_TOKEN environment variable)")
-		return nil
+		return cdn.NewDisabled(cloudflare.ProviderName)
 	}
 	client, err := cloudflare.New(cloudflare.Config{
 		ZoneID:    block.ZoneID,
@@ -130,7 +130,7 @@ func (e *engine) fastlyPipeline(ctx context.Context) *cdn.Pipeline {
 	if block.ServiceID == "" || token == "" {
 		e.logger.Warn("fastly propagation disabled",
 			"reason", "the block needs service_id and an API token (api_token or the FASTLY_API_TOKEN environment variable)")
-		return nil
+		return cdn.NewDisabled(fastly.ProviderName)
 	}
 	client, err := fastly.New(fastly.Config{
 		ServiceID: block.ServiceID,

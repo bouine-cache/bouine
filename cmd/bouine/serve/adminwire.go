@@ -2,6 +2,7 @@ package serve
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sort"
 
@@ -11,6 +12,7 @@ import (
 	"github.com/bouine-cache/bouine/internal/admin"
 	"github.com/bouine-cache/bouine/internal/buildinfo"
 	"github.com/bouine-cache/bouine/internal/cache"
+	"github.com/bouine-cache/bouine/internal/cdn"
 	"github.com/bouine-cache/bouine/internal/cdn/cloudflare"
 	"github.com/bouine-cache/bouine/internal/cdn/fastly"
 	"github.com/bouine-cache/bouine/internal/cluster"
@@ -23,6 +25,22 @@ import (
 	"github.com/bouine-cache/bouine/pkg/api"
 	webdash "github.com/bouine-cache/bouine/web/dashboard"
 )
+
+// legacyCloudflarePropagate is the handler of POST /v1/cloudflare/propagate: the request goes
+// to the Cloudflare pipeline alone, and the errors keep the texts the route gave before the
+// pipelines were shared.
+func legacyCloudflarePropagate(propagator *cdn.Propagator) func(context.Context, admin.CFPropagateRequest) error {
+	return func(ctx context.Context, req admin.CFPropagateRequest) error {
+		err := propagator.PropagateExternalTo(ctx, cloudflare.ProviderName, api.CDNPropagateRequest(req))
+		if errors.Is(err, cdn.ErrNotEnabled) {
+			return errors.New("cloudflare propagation is not enabled")
+		}
+		if errors.Is(err, cdn.ErrUnsupportedKind) {
+			return errors.New("invalid kind: must be one of urls, tags, prefixes, hosts")
+		}
+		return err
+	}
+}
 
 // configView is the configuration as shown to administrators: a copy with every secret
 // emptied. The running configuration still holds the tokens the daemon dials with.
@@ -76,12 +94,10 @@ func (e *engine) swapAdminHandler(ctx context.Context, rs *runState, minimalAdmi
 		CDNPropagateFn: func(ctx context.Context, req api.CDNPropagateRequest) error {
 			return rs.cdn.PropagateExternal(ctx, req)
 		},
-		CFStatusFn: func() admin.CloudflareStatus { return cloudflareStatus(rs.cdn, e.cfg.Cloudflare) },
-		CFPropagateFn: func(ctx context.Context, req admin.CFPropagateRequest) error {
-			return rs.cdn.PropagateExternalTo(ctx, cloudflare.ProviderName, api.CDNPropagateRequest(req))
-		},
-		StatsFn:  func() api.Stats { return rs.store.Stats() },
-		StatusFn: e.statusFn(rs, dash),
+		CFStatusFn:    func() admin.CloudflareStatus { return cloudflareStatus(rs.cdn, e.cfg.Cloudflare) },
+		CFPropagateFn: legacyCloudflarePropagate(rs.cdn),
+		StatsFn:       func() api.Stats { return rs.store.Stats() },
+		StatusFn:      e.statusFn(rs, dash),
 		HotKnobsFn: e.hotKnobsFn(func() []hotKnob {
 			hotKnobs := e.hotKnobList(rs)
 			return hotKnobs

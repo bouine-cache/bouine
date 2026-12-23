@@ -1341,7 +1341,6 @@ func (c CloudflareConfig) Settings() CDNSettings {
 		Retry:     c.Retry,
 		Circuit:   c.Circuit,
 		Batch:     c.Batch,
-		Timeout:   c.Timeout,
 		Propagate: c.Propagate,
 	}
 }
@@ -1383,7 +1382,6 @@ func (c FastlyConfig) Settings() CDNSettings {
 		Retry:     c.Retry,
 		Circuit:   c.Circuit,
 		Batch:     c.Batch,
-		Timeout:   c.Timeout,
 		Propagate: c.Propagate,
 	}
 }
@@ -1398,7 +1396,6 @@ type CDNSettings struct {
 	Retry     CDNRetryConfig
 	Circuit   CDNCircuitConfig
 	Batch     CDNBatchConfig
-	Timeout   time.Duration
 }
 
 // IsAsync reports whether propagation runs in the background: a nil Async and true both say so.

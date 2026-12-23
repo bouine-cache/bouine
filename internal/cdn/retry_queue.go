@@ -9,6 +9,8 @@ import (
 )
 
 // RetryQueueConfig configures the retry queue of failed purge items.
+//
+// Unstable.
 type RetryQueueConfig struct {
 	// MaxQueueSize is the largest number of items the queue holds; an item arriving when it
 	// is full is dropped. Default 1000 when 0.
@@ -40,6 +42,8 @@ type queueItem struct {
 
 // RetryQueue holds the purge items a provider failed to deliver and retries them with
 // exponential backoff. It is bounded and deduplicates on enqueue.
+//
+// Unstable.
 type RetryQueue struct {
 	items     map[string]*queueItem // keyed by itemKey
 	nowFunc   func() time.Time
@@ -49,23 +53,26 @@ type RetryQueue struct {
 	onRetry   func(kind Kind)
 	onExpire  func(kind Kind)
 	onDepth   func(depth int)
-	ctx       context.Context
-	stop      chan struct{}
-	order     []string // the keys of the queued items, in arrival order
-	wg        sync.WaitGroup
-	mu        sync.Mutex
-	cfg       RetryQueueConfig
+	// ready reports whether an attempt may be sent; nil always allows one.
+	ready func() bool
+	ctx   context.Context
+	stop  chan struct{}
+	order []string // the keys of the queued items, in arrival order
+	wg    sync.WaitGroup
+	mu    sync.Mutex
+	cfg   RetryQueueConfig
 	// closed is set under mu by Close: the items already queued get their last attempt
 	// there, and an item arriving afterwards is dropped, since nothing is left to retry it.
 	closed bool
-	// draining is set under mu while Close attempts the queued items: an item a last attempt
-	// fails to deliver is reported by Close itself, so Enqueue does not report it again.
+	// draining is set under mu while Close attempts the queued items: the items stay in the
+	// queue until the end of the drain, so the failure of an attempt reports its item once.
 	draining bool
 }
 
 // NewRetryQueue starts the retry worker. A nil error from retryFn delivers the item and
-// removes it from the queue; an error keeps it for a later attempt. Retries outlive the
-// cancellation of parent: only Close ends them.
+// removes it from the queue; an error keeps it for a later attempt. Attempts run with parent,
+// which the owner cancels when it begins to stop, so that an attempt already sent cannot hold
+// the shutdown past its deadline. Only Close ends the retries.
 func NewRetryQueue(parent context.Context, cfg RetryQueueConfig, retryFn func(ctx context.Context, kind Kind, value string) error, metrics RetryQueueMetrics) *RetryQueue {
 	if cfg.MaxQueueSize <= 0 {
 		cfg.MaxQueueSize = defaultMaxQueueSize
@@ -89,7 +96,8 @@ func NewRetryQueue(parent context.Context, cfg RetryQueueConfig, retryFn func(ct
 		onRetry:   metrics.OnRetry,
 		onExpire:  metrics.OnExpire,
 		onDepth:   metrics.OnDepth,
-		ctx:       context.WithoutCancel(parent),
+		ctx:       parent,
+		ready:     metrics.Ready,
 		stop:      make(chan struct{}),
 	}
 	rq.wg.Add(1)
@@ -106,6 +114,11 @@ type RetryQueueMetrics struct {
 	OnExpire  func(kind Kind)
 	// OnDepth reports the number of queued items after a change.
 	OnDepth func(depth int)
+	// Ready reports whether an attempt can be sent now. The attempt of an item that cannot be
+	// sent is not counted: the item waits for BaseDelay and is looked at again. A pipeline
+	// sets it from its circuit breaker, so that the items of an outage are still there when
+	// the provider answers again. nil lets every attempt through.
+	Ready func() bool
 }
 
 func itemKey(kind Kind, value string) string {
@@ -113,16 +126,17 @@ func itemKey(kind Kind, value string) string {
 }
 
 // Enqueue adds an item a provider failed to deliver. An item already queued keeps its attempt
-// count. The item is dropped when the queue is full or closed.
+// count, which also keeps an attempt of the drain from reporting its own item twice. The item
+// is dropped when the queue is full, closed, or draining the items it already holds.
 func (rq *RetryQueue) Enqueue(kind Kind, value string) {
 	key := itemKey(kind, value)
 
 	rq.mu.Lock()
-	if _, ok := rq.items[key]; ok || rq.draining {
+	if _, ok := rq.items[key]; ok {
 		rq.mu.Unlock()
 		return
 	}
-	if rq.closed || len(rq.items) >= rq.cfg.MaxQueueSize {
+	if rq.closed || rq.draining || len(rq.items) >= rq.cfg.MaxQueueSize {
 		rq.mu.Unlock()
 		if rq.onDrop != nil {
 			rq.onDrop(kind)
@@ -160,8 +174,6 @@ func (rq *RetryQueue) Close(ctx context.Context) {
 	for i, key := range rq.order {
 		pending[i] = rq.items[key]
 	}
-	rq.items = make(map[string]*queueItem)
-	rq.order = nil
 	rq.mu.Unlock()
 
 	close(rq.stop)
@@ -172,11 +184,19 @@ func (rq *RetryQueue) Close(ctx context.Context) {
 		if err == nil {
 			err = rq.retryFn(ctx, item.kind, item.value)
 		}
-		if err != nil && rq.onDrop != nil {
+		if err == nil {
+			rq.mu.Lock()
+			rq.remove(item)
+			rq.mu.Unlock()
+			continue
+		}
+		if rq.onDrop != nil {
 			rq.onDrop(item.kind)
 		}
 	}
 	rq.mu.Lock()
+	rq.items = make(map[string]*queueItem)
+	rq.order = nil
 	rq.draining = false
 	rq.mu.Unlock()
 	if rq.onDepth != nil {
@@ -201,27 +221,7 @@ func (rq *RetryQueue) retryLoop() {
 
 // processReady retries the items whose delay has elapsed and drops those out of attempts.
 func (rq *RetryQueue) processReady() {
-	var ready, expired []*queueItem
-
-	rq.mu.Lock()
-	now := rq.nowFunc()
-	for _, key := range rq.order {
-		item := rq.items[key]
-		if now.Before(item.nextRetry) {
-			continue
-		}
-		if item.attempts >= rq.cfg.MaxRetries {
-			expired = append(expired, item)
-			continue
-		}
-		item.attempts++
-		ready = append(ready, item)
-	}
-	for _, item := range expired {
-		rq.remove(item)
-	}
-	depth := len(rq.items)
-	rq.mu.Unlock()
+	ready, expired := rq.takeReady()
 
 	for _, item := range expired {
 		if rq.onExpire != nil {
@@ -229,7 +229,7 @@ func (rq *RetryQueue) processReady() {
 		}
 	}
 	if len(expired) > 0 && rq.onDepth != nil {
-		rq.onDepth(depth)
+		rq.onDepth(rq.Len())
 	}
 	for _, item := range ready {
 		if rq.onRetry != nil {
@@ -248,6 +248,34 @@ func (rq *RetryQueue) processReady() {
 			rq.onDepth(depth)
 		}
 	}
+}
+
+// takeReady takes out of the queue the items out of attempts, and counts one attempt for
+// every item whose delay has elapsed and that may be sent now. An item that may not keeps its
+// attempt and is looked at again after BaseDelay.
+func (rq *RetryQueue) takeReady() (ready, expired []*queueItem) {
+	rq.mu.Lock()
+	defer rq.mu.Unlock()
+
+	now := rq.nowFunc()
+	for _, key := range rq.order {
+		item := rq.items[key]
+		if now.Before(item.nextRetry) {
+			continue
+		}
+		if item.attempts >= rq.cfg.MaxRetries {
+			expired = append(expired, item)
+			rq.remove(item)
+			continue
+		}
+		if rq.ready != nil && !rq.ready() {
+			item.nextRetry = now.Add(rq.cfg.BaseDelay)
+			continue
+		}
+		item.attempts++
+		ready = append(ready, item)
+	}
+	return ready, expired
 }
 
 // remove takes an item out of the queue. The caller holds mu.

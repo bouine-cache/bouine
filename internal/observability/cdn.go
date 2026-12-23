@@ -8,11 +8,12 @@ import (
 )
 
 // CDNPurgeMetrics are the metrics of one CDN provider's invalidation propagation. Every
-// collector is named bouine_<provider>_purge or bouine_<provider>_dlq and is registered when a
-// propagation pipeline for the provider is configured.
+// collector is named bouine_<provider>_purge, _batch, _circuit or _dlq, and is registered when
+// a propagation pipeline for the provider is configured.
 type CDNPurgeMetrics struct {
-	// PurgeTotal counts API calls and refused calls by operation and status. The status is
-	// ok, an error type, or shut_down for a call refused during the shutdown drain.
+	// PurgeTotal counts API calls and refused calls by operation and status. The status is ok,
+	// an error type, circuit_open for a call the breaker refused, batch_full for an item a full
+	// batch refused, or shut_down for an item refused during the shutdown drain.
 	PurgeTotal *prometheus.CounterVec
 	// PurgeDuration measures the time an API call takes, by operation.
 	PurgeDuration *prometheus.HistogramVec

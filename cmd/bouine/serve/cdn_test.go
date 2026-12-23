@@ -2,6 +2,7 @@ package serve
 
 import (
 	"context"
+	"fmt"
 	"slices"
 	"sync"
 	"testing"
@@ -18,23 +19,59 @@ import (
 	"github.com/bouine-cache/bouine/pkg/api"
 )
 
-// warnLogger keeps the warnings a test engine logs.
+// warnLogger keeps the warnings a test engine logs, and every line it logs at any level when a
+// test asks for them.
 type warnLogger struct {
 	observability.NoopLogger
 	mu     sync.Mutex
 	warned []string
+	lines  []string
 }
 
 func (l *warnLogger) Warn(msg string, args ...any) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	l.warned = append(l.warned, msg)
+	l.lines = append(l.lines, msg+" "+sprintArgs(args))
+}
+
+func (l *warnLogger) Info(msg string, args ...any) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.lines = append(l.lines, msg+" "+sprintArgs(args))
+}
+
+func (l *warnLogger) Error(msg string, args ...any) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.lines = append(l.lines, msg+" "+sprintArgs(args))
+}
+
+func (l *warnLogger) Debug(msg string, args ...any) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.lines = append(l.lines, msg+" "+sprintArgs(args))
 }
 
 func (l *warnLogger) warnings() []string {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	return slices.Clone(l.warned)
+}
+
+// logged returns every line the engine logged, with the attributes it carried.
+func (l *warnLogger) logged() []string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return slices.Clone(l.lines)
+}
+
+func sprintArgs(args []any) string {
+	out := ""
+	for _, arg := range args {
+		out += fmt.Sprint(arg) + " "
+	}
+	return out
 }
 
 // cdnEngine builds an engine with its own registry and a warning log, and closes its CDN
@@ -122,7 +159,12 @@ func TestInitCDN_IncompleteCloudflareBlockIsReported(t *testing.T) {
 		Cloudflare: config.CloudflareConfig{ZoneID: "zone-without-token"},
 	})
 
-	assert.Empty(t, providerNames(propagator))
+	// The provider is listed as not enabled: an operator who wrote a block that misses a
+	// field sees it, rather than a provider that silently vanished.
+	assert.Equal(t, []string{"cloudflare"}, providerNames(propagator))
+	status := propagator.Status()
+	require.Len(t, status, 1)
+	assert.False(t, status[0].Enabled)
 	assert.Equal(t, []string{"cloudflare propagation disabled"}, logger.warnings())
 }
 
@@ -171,7 +213,10 @@ func TestInitCDN_IncompleteFastlyBlockIsReported(t *testing.T) {
 		Fastly: config.FastlyConfig{APIToken: "token-without-service"},
 	})
 
-	assert.Empty(t, providerNames(propagator))
+	assert.Equal(t, []string{"fastly"}, providerNames(propagator))
+	status := propagator.Status()
+	require.Len(t, status, 1)
+	assert.False(t, status[0].Enabled)
 	assert.Equal(t, []string{"fastly propagation disabled"}, logger.warnings())
 }
 
@@ -265,8 +310,13 @@ func TestInitCDN_NeverLogsAToken(t *testing.T) {
 	t.Cleanup(func() { _ = propagator.Close(context.Background()) })
 	statuses := propagator.Status()
 
+	require.Len(t, statuses, 2, "both providers are enabled by the environment and the file")
+	lines := logger.logged()
+	require.NotEmpty(t, lines, "the engine must have logged its providers")
+	for _, line := range lines {
+		assert.NotContains(t, line, "secret-token", "a token reached the log")
+	}
 	for _, status := range statuses {
 		assert.NotContains(t, status.ScopeID, "secret-token")
 	}
-	assert.Len(t, statuses, 2)
 }

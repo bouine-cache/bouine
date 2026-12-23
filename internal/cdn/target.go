@@ -7,6 +7,8 @@ import (
 )
 
 // Op is the bouine operation behind an invalidation. It labels metrics and logs.
+//
+// Unstable.
 type Op uint8
 
 const (
@@ -43,6 +45,8 @@ func (op Op) String() string {
 // Event is one bouine invalidation to forward to a CDN. It travels by value through the
 // Target interface on the path of every data-plane write, so the ban expression is a pointer:
 // it is set for the rare ban and surrogate refresh events only.
+//
+// Unstable.
 type Event struct {
 	// Ban is set for OpBan, and for OpRefreshSurrogate with its SurrogateKey.
 	Ban *api.BanExpr
@@ -52,6 +56,8 @@ type Event struct {
 }
 
 // Item is one value a provider purges through the batch class Kind.
+//
+// Unstable.
 type Item struct {
 	Value string
 	Kind  Kind
@@ -62,6 +68,8 @@ type Item struct {
 // One, None and Many, which keep the numbers consistent. A plan travels by value through the
 // Target interface on the path of every data-plane write, so it stays small: the skip is a
 // pointer, set only when something was skipped.
+//
+// Unstable.
 type Plan struct {
 	Skip  *Skip
 	More  []Item
@@ -96,6 +104,8 @@ func Many(items []Item, skip Skip) Plan {
 }
 
 // Skip explains the part of an Event a provider could not express.
+//
+// Unstable.
 type Skip struct {
 	// Reason is a bounded label that names the cause; it becomes a metric label value.
 	Reason string
@@ -108,6 +118,8 @@ type Skip struct {
 }
 
 // KindSpec describes one batch class of a provider.
+//
+// Unstable.
 type KindSpec struct {
 	// Name labels the class in metrics and logs.
 	Name string
@@ -122,6 +134,8 @@ type KindSpec struct {
 }
 
 // Target is a CDN provider: it maps bouine invalidations onto its purge API and sends them.
+//
+// Unstable.
 type Target interface {
 	// Name identifies the provider in the metrics, the logs and the status; it is the key of
 	// its configuration block.
@@ -133,6 +147,8 @@ type Target interface {
 	TokenCount() int
 	// Kinds lists the batch classes. A Kind is the index of its entry in this table, which
 	// stays the same for the life of the target.
+	// Kinds names the purge classes of the provider. A pipeline forwards at most sixteen of
+	// them; the rest is logged and ignored.
 	Kinds() []KindSpec
 	// Plan maps an event to the requests it becomes at the provider. It allocates nothing
 	// when the event maps to at most one request, which is every purge, refresh and write.
@@ -157,6 +173,8 @@ const (
 	statusOK          = "ok"
 	statusCircuitOpen = "circuit_open"
 	statusShutDown    = "shut_down"
+	// statusBatchFull counts an item a batch refused because it holds as many items as it may.
+	statusBatchFull = "batch_full"
 )
 
 // Skip reason of an external request a provider cannot purge by.

@@ -31,6 +31,8 @@ func (s CircuitState) String() string {
 }
 
 // CircuitConfig configures the circuit breaker behavior.
+//
+// Unstable.
 type CircuitConfig struct {
 	// FailureThreshold is the number of consecutive failures before the
 	// circuit opens. Default 5 when 0.
@@ -55,6 +57,8 @@ const (
 // probing with a limited number of calls in half-open state.
 //
 // The circuit breaker is safe for concurrent use.
+//
+// Unstable.
 type CircuitBreaker struct {
 	openedAt time.Time
 	// nowFunc returns the current time. Defaults to time.Now.
@@ -185,6 +189,15 @@ func (cb *CircuitBreaker) State() CircuitState {
 	cb.mu.Lock()
 	defer cb.mu.Unlock()
 	return cb.state
+}
+
+// Blocks reports whether the breaker refuses a call at the moment for an open timeout that has
+// not run yet. Unlike Allow it changes nothing: Allow spends a probe when the half-open state
+// begins, so a caller that only asks whether the time has come must not call it.
+func (cb *CircuitBreaker) Blocks() bool {
+	cb.mu.Lock()
+	defer cb.mu.Unlock()
+	return cb.state == CircuitOpen && cb.nowFunc().Sub(cb.openedAt) < cb.cfg.OpenTimeout
 }
 
 // Failures returns the current consecutive failure count.

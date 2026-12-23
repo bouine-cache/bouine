@@ -109,6 +109,27 @@ func TestPropagator_StatusListsEveryProviderInOrder(t *testing.T) {
 	}
 }
 
+// TestPropagator_ReportsAProviderWhoseBlockIsIncomplete pins the status of a configured but
+// incomplete block: the provider is listed with enabled false, and nothing is forwarded to it.
+func TestPropagator_ReportsAProviderWhoseBlockIsIncomplete(t *testing.T) {
+	t.Parallel()
+	propagator := cdn.NewPropagator(cdn.NewDisabled("fastly"))
+
+	assert.Equal(t, []string{"fastly"}, propagator.Providers())
+	statuses := propagator.Status()
+	require.Len(t, statuses, 1)
+	assert.Equal(t, "fastly", statuses[0].Provider)
+	assert.False(t, statuses[0].Enabled)
+	assert.Empty(t, statuses[0].CircuitState)
+
+	propagator.PropagateForPurge(context.Background(), "https://example.com/p")
+	require.ErrorIs(t, propagator.PropagateExternal(context.Background(), api.CDNPropagateRequest{
+		Kind: "urls", Items: []string{"https://example.com/q"},
+	}), cdn.ErrNotEnabled)
+	require.NoError(t, propagator.Close(context.Background()))
+	assert.Zero(t, propagator.SkippedTotal())
+}
+
 func TestPropagator_SkippedTotalSumsEveryProvider(t *testing.T) {
 	t.Parallel()
 	propagator, harnesses := fanout(t, "one", "two")

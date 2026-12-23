@@ -18,6 +18,8 @@ import (
 var ErrUnsupportedKind = errors.New("cdn: unsupported kind")
 
 // PipelineConfig is what a pipeline needs to know besides its target.
+//
+// Unstable.
 type PipelineConfig struct {
 	// Circuit configures the circuit breaker; nil has none.
 	Circuit *CircuitConfig
@@ -60,30 +62,47 @@ func (c PipelineConfig) forwards(op Op) bool {
 const maxKinds = 16
 
 // Pipeline forwards bouine invalidations to one CDN provider.
+//
+// Unstable.
 type Pipeline struct {
-	target      Target
-	metrics     *observability.CDNPurgeMetrics
-	logger      observability.Logger
-	kinds       []KindSpec
-	batcher     *Batcher
-	circuit     *CircuitBreaker
-	dlq         *RetryQueue
-	ctx         context.Context
-	cancel      context.CancelFunc
+	target  Target
+	metrics *observability.CDNPurgeMetrics
+	logger  observability.Logger
+	kinds   []KindSpec
+	batcher *Batcher
+	circuit *CircuitBreaker
+	dlq     *RetryQueue
+	ctx     context.Context
+	cancel  context.CancelFunc
+	// bg carries the flushes a batch starts on its own and the attempts of the retry queue.
+	// Close cancels it first, so that a call already sent on its own cannot hold the drain
+	// past its deadline.
+	bg          context.Context
+	bgCancel    context.CancelFunc
 	lastErr     atomic.Pointer[string]
 	lastSuccess atomic.Pointer[time.Time]
 	closeErr    error
 	skipWarned  map[string]bool
-	cfg         PipelineConfig
-	wg          sync.WaitGroup
-	lastLagMs   atomic.Int64
-	// mu admits an asynchronous send until Close closes the pipeline, so nothing is
-	// counted in wg after the drain has started. The batcher guards its own admission.
-	mu        sync.Mutex
+	// disabled is the provider name of a pipeline built for a block that is incomplete: it
+	// forwards nothing but answers the status, so an operator sees what was configured.
+	disabled  string
+	cfg       PipelineConfig
+	wg        sync.WaitGroup
+	lastLagMs atomic.Int64
 	closing   atomic.Bool
 	closeOnce sync.Once
+	// mu admits an asynchronous send until Close closes the pipeline, so nothing is
+	// counted in wg after the drain has started. The batcher guards its own admission.
+	mu sync.Mutex
 	// skipMu guards skipWarned.
 	skipMu sync.Mutex
+}
+
+// NewDisabled creates the pipeline of a provider whose configuration block is incomplete. It
+// forwards nothing, and the status lists it with enabled false: an operator who wrote a block
+// that misses a field sees it, rather than a provider that silently vanished.
+func NewDisabled(provider string) *Pipeline {
+	return &Pipeline{disabled: provider}
 }
 
 // NewPipeline creates the pipeline of a provider. A nil target gives a pipeline that forwards
@@ -91,19 +110,28 @@ type Pipeline struct {
 // cancellation of parent: only Close ends them.
 func NewPipeline(target Target, cfg PipelineConfig, metrics *observability.CDNPurgeMetrics, logger observability.Logger, parent context.Context) *Pipeline {
 	ctx, cancel := context.WithCancel(context.WithoutCancel(parent))
+	bg, bgCancel := context.WithCancel(context.WithoutCancel(parent))
 	p := &Pipeline{
-		target:  target,
-		cfg:     cfg,
-		metrics: metrics,
-		logger:  logger,
-		ctx:     ctx,
-		cancel:  cancel,
+		target:   target,
+		cfg:      cfg,
+		metrics:  metrics,
+		logger:   logger,
+		ctx:      ctx,
+		cancel:   cancel,
+		bg:       bg,
+		bgCancel: bgCancel,
 	}
 	if target == nil {
+		bgCancel()
 		return p
 	}
-	p.kinds = target.Kinds()
 	name := target.Name()
+	p.kinds = target.Kinds()
+	if len(p.kinds) > maxKinds {
+		logger.Warn(name+" declares more purge kinds than a pipeline forwards",
+			"declared", len(p.kinds), "forwarded", maxKinds)
+		p.kinds = p.kinds[:maxKinds]
+	}
 
 	if cfg.Circuit != nil {
 		p.circuit = NewCircuitBreaker(*cfg.Circuit)
@@ -116,12 +144,14 @@ func NewPipeline(target Target, cfg PipelineConfig, metrics *observability.CDNPu
 	}
 
 	if cfg.Retry != nil {
-		p.dlq = NewRetryQueue(parent, *cfg.Retry, p.retryOne, RetryQueueMetrics{
+		//nolint:contextcheck // the queue runs on bg, a child of parent that outlives its cancellation
+		p.dlq = NewRetryQueue(p.bg, *cfg.Retry, p.retryOne, RetryQueueMetrics{
 			OnEnqueue: func(kind Kind) { metrics.DLQEnqueued.WithLabelValues(p.kindName(kind)).Inc() },
 			OnDrop:    func(kind Kind) { metrics.DLQDropped.WithLabelValues(p.kindName(kind)).Inc() },
 			OnRetry:   func(kind Kind) { metrics.DLQRetried.WithLabelValues(p.kindName(kind)).Inc() },
 			OnExpire:  func(kind Kind) { metrics.DLQExpired.WithLabelValues(p.kindName(kind)).Inc() },
 			OnDepth:   func(depth int) { metrics.DLQDepth.Set(float64(depth)) },
+			Ready:     func() bool { return p.circuit == nil || !p.circuit.Blocks() },
 		})
 	}
 
@@ -137,7 +167,8 @@ func NewPipeline(target Target, cfg PipelineConfig, metrics *observability.CDNPu
 				},
 			}
 		}
-		p.batcher = NewBatcher(parent, cfg.Batch, specs, BatchMetrics{
+		//nolint:contextcheck // the flushes run on bg, a child of parent that outlives its cancellation
+		p.batcher = NewBatcher(p.bg, cfg.Batch, specs, BatchMetrics{
 			OnFlush: func(kind Kind, count int) { metrics.BatchFlushed.WithLabelValues(p.kindName(kind)).Add(float64(count)) },
 			OnDedup: func(kind Kind) { metrics.BatchDeduped.WithLabelValues(p.kindName(kind)).Inc() },
 			OnFlushErr: func(kind Kind, err error) {
@@ -148,32 +179,37 @@ func NewPipeline(target Target, cfg PipelineConfig, metrics *observability.CDNPu
 	return p
 }
 
-// retryOne sends an item the provider failed to take, on its own and outside the batcher.
-// An item handed back to a batch leaves the queue, and returns to it with its attempts
-// forgotten when the batch fails, so a provider that keeps refusing it would be asked without
-// end and would keep the circuit breaker open.
+// retryOne sends an item the provider failed to take, on its own and outside the batcher,
+// and records the attempt like any other call. An item handed back to a batch leaves the
+// queue, and returns to it with its attempts forgotten when the batch fails, so a provider
+// that keeps refusing it would be asked without end and would keep the circuit breaker open.
 func (p *Pipeline) retryOne(ctx context.Context, kind Kind, value string) error {
-	return p.take(ctx, kind, []string{value})
+	return p.deliver(ctx, p.flushOp(kind), kind, []string{value}, time.Now())
+}
+
+// flushOp is the operation a flush of a kind is counted under.
+func (p *Pipeline) flushOp(kind Kind) Op {
+	if int(kind) < len(p.kinds) {
+		return p.kinds[kind].FlushOp
+	}
+	return OpBan
 }
 
 // flushBatch is the flush function of the batcher: one chunk of one kind. The items a failed
 // chunk did not deliver are already queued for another attempt, so only the error is passed
 // on, for the batcher to count it.
 func (p *Pipeline) flushBatch(ctx context.Context, kind Kind, items []string) ([]string, error) {
-	op := OpBan
-	if int(kind) < len(p.kinds) {
-		op = p.kinds[kind].FlushOp
-	}
-	return nil, p.deliver(ctx, op, kind, items, time.Now())
+	return nil, p.deliver(ctx, p.flushOp(kind), kind, items, time.Now())
 }
 
 // Enabled reports whether the pipeline forwards invalidations to a provider.
 func (p *Pipeline) Enabled() bool { return p.target != nil }
 
-// Name returns the provider the pipeline forwards to, or an empty string when disabled.
+// Name returns the provider the pipeline forwards to, or the provider of a block that is
+// incomplete.
 func (p *Pipeline) Name() string {
 	if p.target == nil {
-		return ""
+		return p.disabled
 	}
 	return p.target.Name()
 }
@@ -221,13 +257,13 @@ func (p *Pipeline) handle(ctx context.Context, ev Event) {
 		return
 	}
 	if p.batcher != nil {
-		if !p.batcher.Add(plan.First.Kind, plan.First.Value) {
-			p.countShutDown(ev.Op)
+		if p.closing.Load() || !p.batcher.Add(plan.First.Kind, plan.First.Value) {
+			p.countRefused(ev.Op)
 			return
 		}
 		for _, item := range plan.More {
 			if !p.batcher.Add(item.Kind, item.Value) {
-				p.countShutDown(ev.Op)
+				p.countRefused(ev.Op)
 				return
 			}
 		}
@@ -295,7 +331,7 @@ func (p *Pipeline) PropagateExternal(ctx context.Context, kindName string, items
 		}
 		for _, value := range values {
 			if !p.batcher.Add(kind, value) {
-				p.countShutDown(p.kinds[kind].FlushOp)
+				p.countRefused(p.kinds[kind].FlushOp)
 				return nil
 			}
 		}
@@ -330,15 +366,18 @@ func (p *Pipeline) Status() api.CDNStatus {
 	return status
 }
 
-// Close stops admitting events, waits for the calls already sent, gives the queued items and
-// the pending batches one last attempt each, and stops. ctx bounds the whole drain; an item
-// that is still not delivered when its deadline passes is counted as dropped. An event that
-// arrives after Close began is counted and not forwarded.
+// Close stops admitting events, waits for the calls already sent, gives the queued items
+// and the pending batches one last attempt each, and stops. ctx bounds the whole drain; an
+// item that is still not delivered when its deadline passes is counted as dropped. An event
+// that arrives after Close began is counted and not forwarded.
 func (p *Pipeline) Close(ctx context.Context) error {
 	p.closeOnce.Do(func() {
 		p.mu.Lock()
 		p.closing.Store(true)
 		p.mu.Unlock()
+		if p.bgCancel != nil {
+			p.bgCancel()
+		}
 
 		if p.target != nil {
 			p.closeErr = waitFor(&p.wg, ctx)
@@ -349,7 +388,9 @@ func (p *Pipeline) Close(ctx context.Context) error {
 				p.batcher.Close(ctx)
 			}
 		}
-		p.cancel()
+		if p.cancel != nil {
+			p.cancel()
+		}
 	})
 	return p.closeErr
 }
@@ -389,6 +430,12 @@ func (p *Pipeline) deliver(ctx context.Context, op Op, kind Kind, items []string
 		// The drain is over: this call was cut by the deadline of Close, which counts
 		// what it could not deliver.
 		p.metrics.PurgeTotal.WithLabelValues(op.String(), statusShutDown).Inc()
+		return err
+	}
+	if err != nil && errors.Is(err, errCircuitOpen) {
+		// Refused before any request: the error that opened the breaker stays the last
+		// error, and the breaker already logged its change of state.
+		p.metrics.PurgeTotal.WithLabelValues(op.String(), statusCircuitOpen).Inc()
 		return err
 	}
 	if err != nil {
@@ -478,6 +525,16 @@ func (p *Pipeline) firstSkip(op Op, reason string) bool {
 
 func (p *Pipeline) countShutDown(op Op) {
 	p.metrics.PurgeTotal.WithLabelValues(op.String(), statusShutDown).Inc()
+}
+
+// countRefused counts an item the batcher did not take: the pipeline is closing, or the
+// batch of that kind holds as many items as it may.
+func (p *Pipeline) countRefused(op Op) {
+	if p.closing.Load() {
+		p.countShutDown(op)
+		return
+	}
+	p.metrics.PurgeTotal.WithLabelValues(op.String(), statusBatchFull).Inc()
 }
 
 // groupByKind collects the values of a plan per kind: a provider takes the items of one

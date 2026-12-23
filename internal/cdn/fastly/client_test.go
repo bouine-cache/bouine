@@ -459,11 +459,12 @@ func TestClient_CallIsCutAtItsTimeout(t *testing.T) {
 
 // TestClient_CallStopsWhenTheCallerGivesUp pins what a caller that gives up gets: the call
 // ends when the attempt in flight reaches its timeout (the transport honours a deadline, not
-// a cancellation), it reports the cancellation, and it is not retried.
+// a cancellation), it reports the cancellation, and it is not retried. The client timeout is
+// ten times the wait before the cancel, so the attempt cannot end on its own first.
 func TestClient_CallStopsWhenTheCallerGivesUp(t *testing.T) {
 	t.Parallel()
 	api := &fakeAPI{delay: 2 * time.Second}
-	config := Config{ServiceID: "service-1", APIToken: "secret-token", Timeout: 50 * time.Millisecond}
+	config := Config{ServiceID: "service-1", APIToken: "secret-token", Timeout: 500 * time.Millisecond}
 	client := fakeTLSClient(t, api, config, "example.com")
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()

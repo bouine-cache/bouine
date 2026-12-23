@@ -192,9 +192,10 @@ then sends what it still holds: the calls in flight, the queue, and the
 batches, all within the budget. The step is `drain-cdn` in the startup
 and shutdown log and has a budget of five seconds; the pipelines drain
 at the same time, so one CDN that hangs holds back none of the others.
-An invalidation that is not delivered in time is counted as dropped in
-`bouine_<cdn>_dlq_dropped_total` when `retry` is on, and by its error
-type in `bouine_<cdn>_purge_total` otherwise.
+An invalidation that is not delivered in time is counted twice, on
+purpose: its last attempt appears in `bouine_<cdn>_purge_total` by its
+error type, and the item appears in `bouine_<cdn>_dlq_dropped_total`
+when `retry` is on.
 
 ## Metrics
 

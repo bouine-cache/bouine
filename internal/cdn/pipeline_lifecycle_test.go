@@ -118,10 +118,12 @@ func TestPipeline_CloseFlushesTheQueuedItemsWithThePendingBatch(t *testing.T) {
 
 	require.NoError(t, h.pipeline.Close(context.Background()))
 
-	// Both items were attempted once in the drain: the queued one and the pending one.
+	// The drain sends the pending batch, then gives the queue one last attempt: the queued
+	// item is attempted again, and the pending one joins the queue when its batch fails.
 	assert.Equal(t, []string{"queued", "queued"}, target.recordedValues(kindTags))
-	assert.Len(t, target.recordedValues(kindURLs), 1)
+	assert.Equal(t, []string{"https://example.com/pending", "https://example.com/pending"}, target.recordedValues(kindURLs))
 	assert.Equal(t, 1.0, counterValue(t, h.metrics.DLQDropped.WithLabelValues("tags")))
+	assert.Equal(t, 1.0, counterValue(t, h.metrics.DLQDropped.WithLabelValues("urls")))
 }
 
 // TestPipeline_EventAfterCloseIsCountedNotForwarded pins the admission gate: once the drain
@@ -182,6 +184,24 @@ func TestPipeline_BatchedFlushesCoalesceAndDedup(t *testing.T) {
 	assert.Equal(t, 3.0, counterValue(t, h.metrics.BatchFlushed.WithLabelValues("urls")))
 	assert.Equal(t, 2.0, counterValue(t, h.metrics.BatchDeduped.WithLabelValues("urls")))
 	assert.True(t, h.pipeline.Status().BatchEnabled)
+}
+
+// TestPipeline_BatchRefusesItemsPastItsBound pins the size bound of a batch: a provider that
+// answers slower than invalidations arrive cannot make what piles up behind it unbounded.
+func TestPipeline_BatchRefusesItemsPastItsBound(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t, cdn.PipelineConfig{
+		Purge: true,
+		Batch: cdn.BatchConfig{MaxBatchSize: 10, MaxWait: time.Hour, MaxPending: 2},
+	}, newFakeTarget())
+	for _, url := range []string{"a", "b", "c"} {
+		h.pipeline.PropagateForPurge(context.Background(), url)
+	}
+
+	require.NoError(t, h.pipeline.Close(context.Background()))
+
+	assert.ElementsMatch(t, []string{"a", "b"}, h.target.recordedValues(kindURLs))
+	assert.Equal(t, 1.0, counterValue(t, h.metrics.PurgeTotal.WithLabelValues("purge", "batch_full")))
 }
 
 func TestPipeline_BatchedFlushIsLabelledByTheKindOfCall(t *testing.T) {

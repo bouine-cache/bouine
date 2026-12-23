@@ -33,9 +33,8 @@ func TestRetryQueue_EnqueueAndRetry(t *testing.T) {
 	rq.Enqueue(kindURLs, "https://example.com/a")
 	require.Equal(t, 1, rq.Len())
 
-	time.Sleep(300 * time.Millisecond)
-	require.GreaterOrEqual(t, int(retried.Load()), 1, "should retry the item")
-	require.Equal(t, 0, rq.Len(), "item should be removed after successful retry")
+	require.Eventually(t, func() bool { return retried.Load() >= 1 && rq.Len() == 0 },
+		5*time.Second, time.Millisecond, "the item is retried and leaves the queue once delivered")
 }
 
 func TestRetryQueue_DedupOnEnqueue(t *testing.T) {
@@ -114,9 +113,9 @@ func TestRetryQueue_ExpireAfterMaxRetries(t *testing.T) {
 	defer rq.Close(context.Background())
 
 	rq.Enqueue(kindURLs, "https://example.com/a")
-	time.Sleep(500 * time.Millisecond)
 
-	require.Equal(t, int64(1), expired.Load(), "item should expire after max retries")
+	require.Eventually(t, func() bool { return expired.Load() == 1 },
+		5*time.Second, time.Millisecond, "the item expires after its retries")
 	require.GreaterOrEqual(t, int(retries.Load()), 1)
 }
 
@@ -149,8 +148,9 @@ func TestRetryQueue_OnRetryMetric(t *testing.T) {
 	defer rq.Close(context.Background())
 
 	rq.Enqueue(kindURLs, "https://example.com/a")
-	time.Sleep(300 * time.Millisecond)
-	require.GreaterOrEqual(t, int(retries.Load()), 1)
+
+	require.Eventually(t, func() bool { return retries.Load() >= 1 },
+		5*time.Second, time.Millisecond, "the retry is attempted")
 }
 
 func TestRetryQueue_CloseStopsGoroutine(t *testing.T) {
@@ -209,9 +209,9 @@ func TestRetryQueue_RetryFailureStaysInQueue(t *testing.T) {
 	defer rq.Close(context.Background())
 
 	rq.Enqueue(kindURLs, "https://example.com/a")
-	time.Sleep(200 * time.Millisecond)
 
-	require.Equal(t, 1, rq.Len(), "item should stay in queue after failed retry")
+	require.Never(t, func() bool { return rq.Len() == 0 },
+		200*time.Millisecond, time.Millisecond, "a failed attempt keeps the item in the queue")
 }
 
 // TestRetryQueue_CloseAttemptsEachQueuedItemOnce pins the last pass of a shutdown: an item

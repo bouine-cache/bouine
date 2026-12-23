@@ -232,7 +232,10 @@ func (b *Batcher) Close(ctx context.Context) {
 	for range b.workers {
 		b.stop <- ctx
 	}
-	b.wg.Wait()
+	// Each loop flushes what is left with the context of the drain, so the join is bounded by
+	// the same deadline: a flush the transport cannot cut short cannot hold the shutdown past
+	// it, and what it did not take has already reached the queue.
+	_ = waitFor(&b.wg, ctx)
 }
 
 func (b *Batcher) flushLoop(k *batchKind) {

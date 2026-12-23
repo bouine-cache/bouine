@@ -41,6 +41,7 @@ func (e *engine) providerPipeline(ctx context.Context, target cdn.Target, settin
 		Batch: cdn.BatchConfig{
 			MaxBatchSize: settings.Batch.MaxBatchSize,
 			MaxWait:      settings.Batch.MaxWait,
+			MaxPending:   settings.Batch.MaxPending,
 		},
 	}
 	if settings.Retry.Enabled {

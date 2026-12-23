@@ -42,6 +42,8 @@ const (
 )
 
 // Config carries the credentials and the timeout of a Client.
+//
+// Unstable.
 type Config struct {
 	// tlsRoots is the pool the certificate shown by Fastly is checked against. nil selects
 	// the system pool; a test that speaks TLS in process sets its own certificate here.
@@ -58,6 +60,8 @@ type Config struct {
 }
 
 // ConfigError reports a client that cannot be built from its configuration.
+//
+// Unstable.
 type ConfigError struct {
 	Msg string
 }
@@ -65,6 +69,8 @@ type ConfigError struct {
 func (e *ConfigError) Error() string { return e.Msg }
 
 // RateLimitError reports a purge the API refused for rate limiting after every retry.
+//
+// Unstable.
 type RateLimitError struct {
 	// RetryAfter is how long the API asked to wait, when it said.
 	RetryAfter time.Duration
@@ -78,6 +84,8 @@ func (e *RateLimitError) Error() string {
 }
 
 // APIError reports a purge Fastly refused with an HTTP status.
+//
+// Unstable.
 type APIError struct {
 	StatusCode int
 }
@@ -89,13 +97,19 @@ func (e *APIError) Error() string {
 // errNetwork is the class of a request that never got an answer.
 var errNetwork = errors.New("fastly: network error")
 
-// errNoScheme is the error of a URL to purge that carries neither http nor https.
-var errNoScheme = errors.New("fastly: a URL to purge must start with http:// or https://")
+// errNotHTTPS is the error of a URL purge that is not an https URL. Fastly purges nothing over
+// plain HTTP on a service that forces HTTPS, and can answer such a request with the object
+// itself, which a caller could not tell from a purge.
+var errNotHTTPS = errors.New("fastly: a URL to purge must start with https://")
 
 // Client sends purges to Fastly: a surrogate key purge goes to the purge API, and a URL purge
 // is a PURGE request sent to that URL at Fastly. It retries a request on the spot
 // cdn.MaxInCallRetries times when the transport fails, Fastly answers 429 or it answers 5xx.
+//
+// Unstable.
 type Client struct {
+	// sleep waits between two attempts of a call; a test replaces it to observe the waits.
+	sleep      func(ctx context.Context, d time.Duration) error
 	client     *transport.Client
 	serviceID  string
 	token      string
@@ -131,15 +145,19 @@ func newClient(cfg Config, dial fasthttp.DialFunc) (*Client, error) {
 		apiBase:    "https://" + apiHost,
 		timeout:    timeout,
 		retryDelay: defaultRetryDelay,
+		sleep:      wait,
 		// DisablePathNormalizing keeps the path of a URL purge as given: Fastly
 		// keys its cache on the URL it served, and fasthttp would otherwise fold
 		// "//" into "/" and re-encode characters.
 		client: transport.NewClient(&fasthttp.Client{
 			DisablePathNormalizing: true,
 			MaxConnsPerHost:        maxConnsPerHost,
-			MaxIdleConnDuration:    60 * time.Second,
-			Dial:                   dial,
-			TLSConfig:              &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: cfg.tlsRoots},
+			// A request past the connection limit waits for one, within its own timeout,
+			// instead of failing at once.
+			MaxConnWaitTimeout:  timeout,
+			MaxIdleConnDuration: 60 * time.Second,
+			Dial:                dial,
+			TLSConfig:           &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: cfg.tlsRoots},
 		}),
 	}, nil
 }
@@ -152,12 +170,16 @@ func (c *Client) ServiceID() string { return c.serviceID }
 // The purge is a PURGE request sent to the URL itself at Fastly, the second of the two ways
 // Fastly documents for a URL purge. The first, a request to the purge API, answers "Cannot
 // find service" on a service whose hostnames are managed outside its versions, which was
-// observed on a live service.
+// observed on a live service. The request carries no token: its host is whatever the URL
+// names, and the purge was verified to work without one.
 func (c *Client) PurgeURL(ctx context.Context, url string, soft bool) error {
-	if !strings.HasPrefix(url, "http://") && !strings.HasPrefix(url, "https://") {
-		return errNoScheme
+	if !strings.HasPrefix(url, "https://") {
+		return errNotHTTPS
 	}
-	return c.call(ctx, purgeMethod, url, nil, soft)
+	if authority := url[len("https://"):]; authority == "" || authority[0] == '/' || authority[0] == '?' || authority[0] == '#' {
+		return errNotHTTPS
+	}
+	return c.call(ctx, purgeMethod, url, nil, soft, false)
 }
 
 // PurgeKeys purges surrogate keys in one request, at most maxKeysPerCall of them. With soft,
@@ -173,24 +195,26 @@ func (c *Client) PurgeKeys(ctx context.Context, keys []string, soft bool) error 
 	if err != nil {
 		return err
 	}
-	return c.call(ctx, fasthttp.MethodPost, c.apiBase+"/service/"+c.serviceID+"/purge", body, soft)
+	return c.call(ctx, fasthttp.MethodPost, c.apiBase+"/service/"+c.serviceID+"/purge", body, soft, true)
 }
 
 type surrogateKeysRequest struct {
 	SurrogateKeys []string `json:"surrogate_keys"`
 }
 
-// call sends one request and repeats it while the failure is worth another attempt.
-func (c *Client) call(ctx context.Context, method, target string, body []byte, soft bool) error {
+// call sends one request and repeats it while the failure is worth another attempt. A wait
+// the API asked for applies to the attempt that follows it alone.
+func (c *Client) call(ctx context.Context, method, target string, body []byte, soft, key bool) error {
 	delay := c.retryDelay
 	for attempt := 0; ; attempt++ {
 		if attempt > 0 {
-			if err := wait(ctx, cdn.Jitter(delay)); err != nil {
+			if err := c.sleep(ctx, cdn.Jitter(delay)); err != nil {
 				return err
 			}
+			delay = c.retryDelay
 		}
 		callCtx, cancel := context.WithTimeout(ctx, c.timeout)
-		status, retryAfter, err := c.send(callCtx, method, target, body, soft)
+		status, retryAfter, err := c.send(callCtx, method, target, body, soft, key)
 		cancel()
 		if err == nil {
 			return nil
@@ -207,10 +231,11 @@ func (c *Client) call(ctx context.Context, method, target string, body []byte, s
 	}
 }
 
-// send performs one request to the absolute URL target. It returns the status and the wait
-// the API asked for when it answered, and errNetwork when the transport failed or the status
-// is not 2xx.
-func (c *Client) send(ctx context.Context, method, target string, body []byte, soft bool) (int, time.Duration, error) {
+// send performs one request to the absolute URL target. The API token is set only on a request
+// to the purge API: a URL purge goes to the host its URL names, which is not Fastly's to see.
+// It returns the status and the wait the API asked for when it answered, and errNetwork when
+// the transport failed or the status is not 2xx.
+func (c *Client) send(ctx context.Context, method, target string, body []byte, soft, key bool) (int, time.Duration, error) {
 	req := fasthttp.AcquireRequest()
 	resp := fasthttp.AcquireResponse()
 	defer fasthttp.ReleaseRequest(req)
@@ -218,10 +243,7 @@ func (c *Client) send(ctx context.Context, method, target string, body []byte, s
 
 	req.Header.SetMethod(method)
 	req.SetRequestURI(target)
-	if strings.HasPrefix(target, "https://") {
-		// The token travels over TLS only: a purge of an http URL goes without it. Fastly
-		// purges nothing over plain HTTP on a service that forces HTTPS, and answers it
-		// with a status that reports the purge as failed.
+	if key {
 		req.Header.Set(headerFastlyKey, c.token)
 	}
 	if soft {
@@ -293,7 +315,7 @@ func ErrorType(err error) string {
 	if errors.As(err, &config) {
 		return ErrTypeService
 	}
-	if errors.Is(err, errNoScheme) {
+	if errors.Is(err, errNotHTTPS) {
 		return ErrTypeClientError
 	}
 	if errors.Is(err, errNetwork) {

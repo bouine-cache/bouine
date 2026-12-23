@@ -123,6 +123,15 @@ func (b *batchBucket) requeue(values []string) (refused int) {
 	return refused
 }
 
+// empty drops what the bucket holds and returns how many items it held.
+func (b *batchBucket) empty() int {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	left := len(b.items)
+	b.items = make(map[string]struct{})
+	return left
+}
+
 // drain returns the pending items in chunks of at most max and empties the bucket.
 func (b *batchBucket) drain(max int) [][]string {
 	b.mu.Lock()
@@ -255,8 +264,14 @@ func (b *Batcher) Close(ctx context.Context) {
 	// it.
 	_ = waitFor(&b.wg, ctx)
 	for _, k := range b.kinds {
-		if k != nil {
-			k.bucket.close()
+		if k == nil {
+			continue
+		}
+		k.bucket.close()
+		// An item that reached the bucket after the last flush, or one the flush goroutine
+		// could not start, is counted: nothing is dropped without a trace.
+		if left := k.bucket.empty(); left > 0 && b.onRefused != nil {
+			b.onRefused(k.spec.Kind, left)
 		}
 	}
 }

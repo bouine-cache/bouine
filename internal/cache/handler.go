@@ -46,6 +46,10 @@ var ErrFetchShed = errors.New("origin fetch queue wait timeout")
 // own — an unbuffered stream is per-connection by design (ADR-0042).
 var ErrStreamUnshareable = errors.New("streaming response not shareable")
 
+// ErrNoFastClient is returned when neither a FastClient nor an Upstream handler is configured.
+// Sentinel instead of fmt.Errorf: avoids the allocation on this (cold) misconfiguration path.
+var ErrNoFastClient = errors.New("no fast client configured")
+
 // StripRequestURI removes prefix from uri on a path boundary (mid-segment matches pass
 // through unchanged; nil/empty prefix returns uri). The single strip-prefix definition for the
 // whole binary: origin-bound URIs only — keys, bans, purges, and client surfaces keep the
@@ -2312,7 +2316,7 @@ func (h *Handler) doFetchBg(ctx context.Context, req *fasthttp.Request) (res fet
 			// complete upstream-bound request shape — replay it verbatim into the scratch ctx.
 			return h.fetchViaUpstreamRequest(req)
 		}
-		return fetchResult{Err: fmt.Errorf("no fast client configured")}
+		return fetchResult{Err: ErrNoFastClient}
 	}
 	// The caller starts the bouine.origin span and passes only its context; the span's owner
 	// ends it and records errors from the result. Deadline-based timeout: ctx.Deadline() maps to
@@ -3749,7 +3753,7 @@ func (h *Handler) doFetchFast(ctx *fasthttp.RequestCtx) (res fetchResult) {
 			// RequestCtx, then convert to a fetchResult. Miss-path only; off the hit path.
 			return h.fetchViaUpstream(ctx)
 		}
-		return fetchResult{Err: fmt.Errorf("no fast client configured")}
+		return fetchResult{Err: ErrNoFastClient}
 	}
 	// Span context stored by the middleware, never the RequestCtx (whose
 	// lifetime ends at handler return).

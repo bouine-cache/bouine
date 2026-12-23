@@ -2,6 +2,7 @@ package fastly
 
 import (
 	"context"
+	"strconv"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -44,12 +45,12 @@ func TestTarget_Plan(t *testing.T) {
 func TestTarget_FlushSendsOneRequestPerURL(t *testing.T) {
 	t.Parallel()
 	api := &fakeAPI{responses: []response{{status: 200}, {status: 404}}}
-	target := NewTarget(fakeClient(t, api, okConfig()))
+	target := NewTarget(fakeTLSClient(t, api, testAPIConfig(), "fastly.test"))
 
-	failed, err := target.Flush(context.Background(), KindURLs, []string{"https://example.com/a", "https://example.com/b", "https://example.com/c"})
+	failed, err := target.Flush(context.Background(), KindURLs, []string{"https://fastly.test/a", "https://fastly.test/b", "https://fastly.test/c"})
 
 	require.Len(t, api.recorded(), 3, "the third URL is still sent after the second fails")
-	assert.Equal(t, []string{"https://example.com/b"}, failed, "only the URL that was not purged is reported")
+	assert.Equal(t, []string{"https://fastly.test/b"}, failed, "only the URL that was not purged is reported")
 	require.Error(t, err)
 	assert.Equal(t, ErrTypeClientError, target.Classify(err))
 }
@@ -57,7 +58,7 @@ func TestTarget_FlushSendsOneRequestPerURL(t *testing.T) {
 func TestTarget_FlushChunksKeysPerRequest(t *testing.T) {
 	t.Parallel()
 	api := &fakeAPI{responses: []response{{status: 200}, {status: 200}}}
-	target := NewTarget(fakeClient(t, api, okConfig()))
+	target := NewTarget(fakeTLSClient(t, api, testAPIConfig(), "fastly.test"))
 	keys := make([]string, maxKeysPerCall+10)
 	for i := range keys {
 		keys[i] = "key-" + string(rune('a'+i%26)) + string(rune('a'+i/26))
@@ -76,10 +77,10 @@ func TestTarget_FlushReportsTheKeysOfAFailedRequest(t *testing.T) {
 	api := &fakeAPI{responses: []response{
 		{status: 500}, {status: 500}, {status: 500},
 	}}
-	target := NewTarget(fakeClient(t, api, okConfig()))
+	target := NewTarget(fakeTLSClient(t, api, testAPIConfig(), "fastly.test"))
 	keys := make([]string, maxKeysPerCall+2)
 	for i := range keys {
-		keys[i] = "k" + string(rune('0'+i%10))
+		keys[i] = "key-" + strconv.Itoa(i)
 	}
 
 	failed, err := target.Flush(context.Background(), KindKeys, keys)

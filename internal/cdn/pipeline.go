@@ -285,12 +285,12 @@ func (p *Pipeline) handle(ctx context.Context, ev Event) {
 	}
 	if p.batcher != nil {
 		if p.closing.Load() || !p.batcher.Add(plan.First.Kind, plan.First.Value) {
-			p.countRefused(ev.Op)
+			p.countRefused(ev.Op, 1+len(plan.More))
 			return
 		}
-		for _, item := range plan.More {
+		for i, item := range plan.More {
 			if !p.batcher.Add(item.Kind, item.Value) {
-				p.countRefused(ev.Op)
+				p.countRefused(ev.Op, len(plan.More)-i)
 				return
 			}
 		}
@@ -361,9 +361,9 @@ func (p *Pipeline) PropagateExternal(ctx context.Context, kindName string, items
 			p.send(ctx, p.kinds[kind].FlushOp, kind, values)
 			continue
 		}
-		for _, value := range values {
+		for i, value := range values {
 			if p.closing.Load() || !p.batcher.Add(kind, value) {
-				p.countRefused(p.kinds[kind].FlushOp)
+				p.countRefused(p.kinds[kind].FlushOp, len(items)-start-i)
 				return nil
 			}
 		}
@@ -576,14 +576,18 @@ func (p *Pipeline) countShutDown(op Op) {
 	p.metrics.PurgeTotal.WithLabelValues(op.String(), statusShutDown).Inc()
 }
 
-// countRefused counts an item the batcher did not take: the pipeline is closing, or the
-// batch of that kind holds as many items as it may.
-func (p *Pipeline) countRefused(op Op) {
+// countRefused counts the items a batcher did not take: the pipeline is closing, or the batch
+// of that kind holds as many items as it may.
+func (p *Pipeline) countRefused(op Op, count int) {
 	if p.closing.Load() {
-		p.countShutDown(op)
+		for range count {
+			p.countShutDown(op)
+		}
 		return
 	}
-	p.metrics.PurgeTotal.WithLabelValues(op.String(), statusBatchFull).Inc()
+	for range count {
+		p.metrics.PurgeTotal.WithLabelValues(op.String(), statusBatchFull).Inc()
+	}
 }
 
 // groupByKind collects the values of a plan per kind: a provider takes the items of one

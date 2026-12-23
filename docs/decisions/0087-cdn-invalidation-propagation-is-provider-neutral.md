@@ -82,10 +82,13 @@ affect the design:
    fasthttp would otherwise fold `//` into `/` and turn the URL to
    purge into another one.
 4. A pipeline refuses events once its shutdown began. Its shutdown
-   waits for the calls in flight, gives every queued item and every
-   pending batch one last attempt, and counts what is still not
-   delivered as dropped. Each item is attempted once. The engine no
-   longer cancels the pipeline first.
+   waits for the calls in flight, sends the pending batches, then gives
+   every queued item one last attempt, and counts what is still not
+   delivered as dropped. An item is therefore attempted at most twice
+   during the drain: once in the last flush of its batch, and once in
+   the queue. The batches and the queue share what the deadline leaves,
+   so a flush that takes its whole share cannot leave the queue without
+   an attempt. The engine no longer cancels the pipeline first.
 5. The configuration gains a `fastly:` block with the same settings as
    `cloudflare:`. Its token is read from `FASTLY_API_TOKEN` when the
    file does not hold one. The shared sub-settings keep neutral Go type

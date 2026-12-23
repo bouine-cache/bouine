@@ -101,6 +101,17 @@ type Pipeline struct {
 	skipMu sync.Mutex
 }
 
+// splitDeadline returns a context that expires after half of what ctx has left, for two phases
+// of one drain to share the budget. Without a deadline it returns ctx and a cancel that does
+// nothing.
+func splitDeadline(ctx context.Context) (context.Context, context.CancelFunc) {
+	deadline, ok := ctx.Deadline()
+	if !ok {
+		return ctx, func() {}
+	}
+	return context.WithTimeout(ctx, max(time.Until(deadline)/2, 0))
+}
+
 // NewDisabled creates the pipeline of a provider whose configuration block is incomplete. It
 // forwards nothing, and the status lists it with enabled false: an operator who wrote a block
 // that misses a field sees it, rather than a provider that silently vanished.
@@ -177,6 +188,11 @@ func NewPipeline(target Target, cfg PipelineConfig, metrics *observability.CDNPu
 			OnFlushErr: func(kind Kind, err error) {
 				metrics.BatchFlushErr.WithLabelValues(p.kindName(kind), p.statusOf(err)).Inc()
 			},
+			OnRefused: func(kind Kind, count int) {
+				for range count {
+					p.countShutDown(p.flushOp(kind))
+				}
+			},
 		})
 	}
 	return p
@@ -187,7 +203,8 @@ func NewPipeline(target Target, cfg PipelineConfig, metrics *observability.CDNPu
 // queue, and returns to it with its attempts forgotten when the batch fails, so a provider
 // that keeps refusing it would be asked without end and would keep the circuit breaker open.
 func (p *Pipeline) retryOne(ctx context.Context, kind Kind, value string) error {
-	return p.deliver(ctx, p.flushOp(kind), kind, []string{value}, time.Now())
+	_, err := p.deliver(ctx, p.flushOp(kind), kind, []string{value}, time.Now())
+	return err
 }
 
 // flushOp is the operation a flush of a kind is counted under.
@@ -202,7 +219,7 @@ func (p *Pipeline) flushOp(kind Kind) Op {
 // chunk did not deliver are already queued for another attempt, so only the error is passed
 // on, for the batcher to count it.
 func (p *Pipeline) flushBatch(ctx context.Context, kind Kind, items []string) ([]string, error) {
-	return nil, p.deliver(ctx, p.flushOp(kind), kind, items, time.Now())
+	return p.deliver(ctx, p.flushOp(kind), kind, items, time.Now())
 }
 
 // Enabled reports whether the pipeline forwards invalidations to a provider.
@@ -301,7 +318,7 @@ func (p *Pipeline) send(ctx context.Context, op Op, kind Kind, values []string) 
 		p.swg.Add(1)
 		p.mu.Unlock()
 		defer p.swg.Done()
-		_ = p.deliver(ctx, op, kind, values, requestStart)
+		_, _ = p.deliver(ctx, op, kind, values, requestStart)
 		return
 	}
 	p.mu.Lock()
@@ -311,7 +328,7 @@ func (p *Pipeline) send(ctx context.Context, op Op, kind Kind, values []string) 
 		return
 	}
 	p.wg.Go(func() {
-		_ = p.deliver(p.ctx, op, kind, values, requestStart)
+		_, _ = p.deliver(p.ctx, op, kind, values, requestStart)
 	})
 	p.mu.Unlock()
 }
@@ -396,7 +413,11 @@ func (p *Pipeline) Close(ctx context.Context) error {
 				p.closeErr = err
 			}
 			if p.batcher != nil {
-				p.batcher.Close(ctx)
+				// The batches and the queue share what the deadline leaves, so a flush that
+				// takes its whole share cannot leave the queue without an attempt.
+				batchCtx, cancelBatch := splitDeadline(ctx)
+				p.batcher.Close(batchCtx)
+				cancelBatch()
 			}
 			if p.dlq != nil {
 				p.dlq.Close(ctx)
@@ -410,13 +431,15 @@ func (p *Pipeline) Close(ctx context.Context) error {
 }
 
 // take sends one call to the provider: the circuit breaker gates it and the retry queue
-// receives what the provider did not take.
-func (p *Pipeline) take(ctx context.Context, kind Kind, items []string) error {
+// receives what the provider did not take. Without a queue it hands those items back, so that
+// a caller that can still try them, such as the last flush of a batch, does so.
+func (p *Pipeline) take(ctx context.Context, kind Kind, items []string) ([]string, error) {
 	if p.circuit != nil && !p.circuit.Allow() {
-		if p.dlq != nil {
-			p.queue(kind, items)
+		if p.dlq == nil {
+			return items, errCircuitOpen
 		}
-		return errCircuitOpen
+		p.queue(kind, items)
+		return nil, errCircuitOpen
 	}
 	failed, err := p.target.Flush(ctx, kind, items)
 	if p.circuit != nil {
@@ -426,31 +449,36 @@ func (p *Pipeline) take(ctx context.Context, kind Kind, items []string) error {
 			p.circuit.RecordSuccess()
 		}
 	}
-	if err != nil && p.dlq != nil {
-		if len(failed) == 0 {
-			failed = items
-		}
-		p.queue(kind, failed)
+	if err == nil && len(failed) == 0 {
+		return nil, nil
 	}
-	return err
+	if len(failed) == 0 {
+		failed = items
+	}
+	if p.dlq == nil {
+		return failed, err
+	}
+	p.queue(kind, failed)
+	return nil, err
 }
 
-// deliver calls the provider and records the outcome.
-func (p *Pipeline) deliver(ctx context.Context, op Op, kind Kind, items []string, requestStart time.Time) error {
+// deliver calls the provider and records the outcome. It returns the items it could not hand
+// over and did not queue, for a caller that can still try them.
+func (p *Pipeline) deliver(ctx context.Context, op Op, kind Kind, items []string, requestStart time.Time) ([]string, error) {
 	start := time.Now()
-	err := p.take(ctx, kind, items)
+	pending, err := p.take(ctx, kind, items)
 	p.metrics.PurgeDuration.WithLabelValues(op.String()).Observe(time.Since(start).Seconds())
 	if err != nil && p.closing.Load() && ctx.Err() != nil {
 		// The drain is over: this call was cut by the deadline of Close, which counts
 		// what it could not deliver.
 		p.metrics.PurgeTotal.WithLabelValues(op.String(), statusShutDown).Inc()
-		return err
+		return pending, err
 	}
 	if err != nil && errors.Is(err, errCircuitOpen) {
 		// Refused before any request: the error that opened the breaker stays the last
 		// error, and the breaker already logged its change of state.
 		p.metrics.PurgeTotal.WithLabelValues(op.String(), statusCircuitOpen).Inc()
-		return err
+		return pending, err
 	}
 	if err != nil {
 		message := err.Error()
@@ -463,13 +491,13 @@ func (p *Pipeline) deliver(ctx context.Context, op Op, kind Kind, items []string
 			"error", err,
 			"error_type", p.statusOf(err),
 			"duration_ms", time.Since(start).Milliseconds())
-		return err
+		return pending, err
 	}
 	now := time.Now()
 	p.lastSuccess.Store(&now)
 	p.lastLagMs.Store(now.Sub(requestStart).Milliseconds())
 	p.metrics.PurgeTotal.WithLabelValues(op.String(), statusOK).Inc()
-	return nil
+	return nil, nil
 }
 
 // statusOf names why a call did not succeed.

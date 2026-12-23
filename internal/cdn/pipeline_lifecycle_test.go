@@ -47,6 +47,61 @@ func TestPipeline_CloseDrainsThePendingBatchWithALiveContext(t *testing.T) {
 	assert.Equal(t, 1.0, counterValue(t, h.metrics.PurgeTotal.WithLabelValues("purge", "ok")))
 }
 
+// TestPipeline_CloseKeepsTheItemsOfAFlushItCut pins the drain of a pipeline without a retry
+// queue: a flush a batch had started is cut, hands its items back to the bucket, and the last
+// flush of the same goroutine sends them again. Without that, the items of a cut flush were
+// lost while most of the budget was left.
+func TestPipeline_CloseKeepsTheItemsOfAFlushItCut(t *testing.T) {
+	t.Parallel()
+	target := newFakeTarget()
+	target.block = make(chan struct{})
+	h := newHarness(t, cdn.PipelineConfig{
+		Purge: true,
+		Batch: cdn.BatchConfig{MaxBatchSize: 10, MaxWait: 20 * time.Millisecond},
+	}, target)
+	h.pipeline.PropagateForPurge(context.Background(), "https://example.com/a")
+	target.waitForCalls(t, 1)
+
+	closed := make(chan error, 1)
+	go func() { closed <- h.pipeline.Close(context.Background()) }()
+	require.Eventually(t, func() bool { return len(target.recorded()) == 2 },
+		5*time.Second, time.Millisecond, "the drain sends the item the cut flush returned")
+	close(target.block)
+
+	require.NoError(t, <-closed)
+	assert.Equal(t, []string{"https://example.com/a", "https://example.com/a"}, target.recordedValues(kindURLs),
+		"the cut flush and the last flush of the drain")
+	assert.Equal(t, 1.0, counterValue(t, h.metrics.PurgeTotal.WithLabelValues("purge", "shut_down")))
+	assert.Equal(t, 1.0, counterValue(t, h.metrics.PurgeTotal.WithLabelValues("purge", "ok")))
+	assert.Equal(t, 0.0, gaugeValue(t, h.metrics.DLQDepth))
+}
+
+// TestPipeline_CloseWaitsForASynchronousCallInFlight pins that the drain joins a call the
+// caller waits for: the queue it may reach must still be open.
+func TestPipeline_CloseWaitsForASynchronousCallInFlight(t *testing.T) {
+	t.Parallel()
+	target := newFakeTarget()
+	target.block = make(chan struct{})
+	h := newHarness(t, cdn.PipelineConfig{
+		Async: false, Purge: true,
+		Retry: &cdn.RetryQueueConfig{BaseDelay: time.Hour},
+	}, target)
+	go h.pipeline.PropagateForPurge(context.Background(), "https://example.com/a")
+	target.waitForCalls(t, 1)
+
+	closed := make(chan error, 1)
+	go func() { closed <- h.pipeline.Close(context.Background()) }()
+	select {
+	case <-closed:
+		t.Fatal("Close returned while a synchronous call was in flight")
+	case <-time.After(50 * time.Millisecond):
+	}
+	close(target.block)
+
+	require.NoError(t, <-closed)
+	assert.Len(t, target.recorded(), 1)
+}
+
 // TestPipeline_CloseIsBoundedByItsDeadline pins that a call the provider has not answered when
 // the deadline passes is reported, not waited for.
 func TestPipeline_CloseIsBoundedByItsDeadline(t *testing.T) {

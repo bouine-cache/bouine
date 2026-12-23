@@ -188,14 +188,16 @@ copy of a page that bouine holds is not the one the public URL names.
 ## Shutdown
 
 A pipeline stops accepting invalidations when bouine begins to stop,
-then sends what it still holds: the calls in flight, the queue, and the
-batches, all within the budget. The step is `drain-cdn` in the startup
+then sends what it still holds: the calls in flight, the batches, then
+the queue, all within the budget. The step is `drain-cdn` in the startup
 and shutdown log and has a budget of five seconds; the pipelines drain
-at the same time, so one CDN that hangs holds back none of the others.
-An invalidation that is not delivered in time is counted twice, on
+at the same time, so one CDN that hangs holds back none of the others,
+and the batches and the queue share what the deadline leaves. An
+invalidation that is not delivered in time is counted twice, on
 purpose: its last attempt appears in `bouine_<cdn>_purge_total` by its
 error type, and the item appears in `bouine_<cdn>_dlq_dropped_total`
-when `retry` is on.
+when `retry` is on. An item whose last attempt never started, because
+the deadline passed first, is only in `bouine_<cdn>_dlq_dropped_total`.
 
 ## Metrics
 

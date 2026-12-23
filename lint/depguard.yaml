@@ -256,7 +256,8 @@ rules:
       - github.com/bouine-cache/bouine/internal/observability/tracing
       - github.com/bouine-cache/bouine/pkg/api
       - github.com/bouine-cache/bouine/pkg/header
-  # The Fastly provider speaks the purge API itself, over fasthttp.
+  # The Fastly provider speaks the purge API itself, over fasthttp, and sends the URL
+  # purges of one batch through a bounded group.
   cdn-provider-fastly:
     list-mode: strict
     files: ["**/internal/cdn/fastly/**"]
@@ -266,6 +267,7 @@ rules:
       - github.com/bouine-cache/bouine/internal/cdn/fastly
       - github.com/bouine-cache/bouine/internal/transport
       - github.com/valyala/fasthttp
+      - golang.org/x/sync/errgroup
 
   # No daemon package under internal/ imports the CLI support package, so its
   # CLI-only dependencies never reach the daemon layers (ADR-0085). Test support

@@ -2,6 +2,9 @@ package fastly
 
 import (
 	"context"
+	"sync"
+
+	"golang.org/x/sync/errgroup"
 
 	"github.com/bouine-cache/bouine/internal/cdn"
 )
@@ -31,6 +34,8 @@ var kindTable = []cdn.KindSpec{
 }
 
 // Target maps bouine invalidations onto the Fastly purge API.
+//
+// Unstable.
 type Target struct {
 	client *Client
 }
@@ -92,18 +97,34 @@ func (t *Target) Flush(ctx context.Context, kind cdn.Kind, items []string) ([]st
 	}
 }
 
-// purgeURLs sends one request per URL and names the URLs a request did not purge.
+// purgeWorkers bounds the URL purges in flight: Fastly takes one request per URL, and the
+// client keeps maxConnsPerHost connections to a host.
+const purgeWorkers = maxConnsPerHost
+
+// purgeURLs sends one request per URL, at most purgeWorkers at a time, and names the URLs a
+// request did not purge.
 func (t *Target) purgeURLs(ctx context.Context, urls []string, soft bool) ([]string, error) {
-	var failed []string
-	var firstErr error
+	var (
+		failed   []string
+		firstErr error
+		mu       sync.Mutex
+	)
+	group := &errgroup.Group{}
+	group.SetLimit(purgeWorkers)
 	for _, url := range urls {
-		if err := t.client.PurgeURL(ctx, url, soft); err != nil {
-			failed = append(failed, url)
-			if firstErr == nil {
-				firstErr = err
+		group.Go(func() error {
+			if err := t.client.PurgeURL(ctx, url, soft); err != nil {
+				mu.Lock()
+				failed = append(failed, url)
+				if firstErr == nil {
+					firstErr = err
+				}
+				mu.Unlock()
 			}
-		}
+			return nil
+		})
 	}
+	_ = group.Wait()
 	return failed, firstErr
 }
 

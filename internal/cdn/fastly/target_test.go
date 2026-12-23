@@ -4,6 +4,7 @@ import (
 	"context"
 	"strconv"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -44,15 +45,35 @@ func TestTarget_Plan(t *testing.T) {
 
 func TestTarget_FlushSendsOneRequestPerURL(t *testing.T) {
 	t.Parallel()
-	api := &fakeAPI{responses: []response{{status: 200}, {status: 404}}}
+	api := &fakeAPI{byTarget: map[string]response{"/b": {status: 404}}}
 	target := NewTarget(fakeTLSClient(t, api, testAPIConfig(), "fastly.test"))
 
 	failed, err := target.Flush(context.Background(), KindURLs, []string{"https://fastly.test/a", "https://fastly.test/b", "https://fastly.test/c"})
 
-	require.Len(t, api.recorded(), 3, "the third URL is still sent after the second fails")
+	require.Len(t, api.recorded(), 3, "every URL is sent although one of them fails")
 	assert.Equal(t, []string{"https://fastly.test/b"}, failed, "only the URL that was not purged is reported")
 	require.Error(t, err)
 	assert.Equal(t, ErrTypeClientError, target.Classify(err))
+}
+
+// TestTarget_URLPurgesStayWithinTheConnectionLimit pins the width of a batch of URL purges:
+// several are in flight at once, never more than the connections the client keeps to a host.
+func TestTarget_URLPurgesStayWithinTheConnectionLimit(t *testing.T) {
+	t.Parallel()
+	api := &fakeAPI{delay: 5 * time.Millisecond}
+	target := NewTarget(fakeTLSClient(t, api, testAPIConfig(), "fastly.test"))
+	urls := make([]string, 4*purgeWorkers)
+	for i := range urls {
+		urls[i] = "https://fastly.test/" + strconv.Itoa(i)
+	}
+
+	failed, err := target.Flush(context.Background(), KindURLs, urls)
+
+	require.NoError(t, err)
+	assert.Empty(t, failed)
+	assert.Len(t, api.recorded(), len(urls))
+	assert.LessOrEqual(t, api.peak.Load(), int64(purgeWorkers))
+	assert.Greater(t, api.peak.Load(), int64(1), "the purges overlap")
 }
 
 func TestTarget_FlushChunksKeysPerRequest(t *testing.T) {

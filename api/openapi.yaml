@@ -294,15 +294,16 @@ paths:
       summary: CDN propagation status of every configured provider
       responses:
         '200':
-          description: One entry per configured CDN provider
+          description: >-
+            One entry per configured CDN provider, in configuration order. A
+            provider whose block is incomplete is listed with `enabled` false;
+            the list is empty when no block is configured.
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/CDNStatusResponse'
         '401':
           description: Invalid or missing token
-        '404':
-          description: No CDN provider is configured
   /v1/cdn/propagate:
     post:
       tags: [CDN]

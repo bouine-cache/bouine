@@ -156,6 +156,39 @@ experimental:
 	}
 }
 
+// TestReloadFn_NeverAnswersASecret pins the answer of a reload: a secret that changed is
+// reported by its path alone, since the answer goes to whoever holds the admin token.
+func TestReloadFn_NeverAnswersASecret(t *testing.T) {
+	t.Parallel()
+	e, rs, dir := reloadFixture(t, reloadBootYAML+`admin:
+  token: boot-admin-secret
+fastly:
+  service_id: service-1
+  api_token: boot-fastly-secret
+`)
+	changed := reloadBootYAML + `admin:
+  token: filed-admin-secret
+fastly:
+  service_id: service-1
+  api_token: filed-fastly-secret
+`
+	writeReloadFile(t, dir, changed)
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "boot.yaml"), []byte(changed), 0o600))
+
+	res, err := e.reloadFn(rs, testReloadCounter())(t.Context(), admin.ConfigReloadRequest{})
+
+	require.NoError(t, err)
+	require.Len(t, res.NeedsRestart, 2, "needs_restart: %v", res.NeedsRestart)
+	assert.Contains(t, res.NeedsRestart, "admin.token: <redacted> -> <redacted>")
+	assert.Contains(t, res.NeedsRestart, "fastly.api_token: <redacted> -> <redacted>")
+	for _, line := range res.NeedsRestart {
+		assert.NotContains(t, line, "secret")
+	}
+	for _, change := range res.Applied {
+		assert.NotContains(t, change.Old+change.New, "secret")
+	}
+}
+
 func TestReloadFn_ParseFailureLeavesEverythingUntouched(t *testing.T) {
 	t.Parallel()
 	e, rs, dir := reloadFixture(t, reloadBootYAML)

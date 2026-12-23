@@ -264,6 +264,59 @@ func TestPipeline_FailedBatchIsCounted(t *testing.T) {
 	}, 5*time.Second, 5*time.Millisecond)
 }
 
+// TestPipeline_BatchedRetriesStayBounded is the regression test for the retry that never
+// ended: with batching on, an item the provider kept refusing was handed back to a batch
+// after each retry and returned to the queue with its attempts forgotten, so it was retried
+// and counted against the circuit breaker until the process stopped. Observed on a live
+// Fastly service holding a wrong token. Past MaxRetries the item must be dropped.
+func TestPipeline_BatchedRetriesStayBounded(t *testing.T) {
+	t.Parallel()
+	target := newFakeTarget()
+	target.setFail(failAll)
+	const maxRetries = 2
+	h := newHarness(t, cdn.PipelineConfig{
+		Purge: true,
+		Batch: cdn.BatchConfig{MaxBatchSize: 10, MaxWait: 20 * time.Millisecond},
+		Retry: &cdn.RetryQueueConfig{MaxRetries: maxRetries, BaseDelay: 10 * time.Millisecond, MaxDelay: 10 * time.Millisecond},
+	}, target)
+
+	h.pipeline.PropagateForPurge(context.Background(), "https://example.com/a")
+
+	require.Eventually(t, func() bool {
+		return counterValue(t, h.metrics.DLQExpired.WithLabelValues("urls")) == 1
+	}, 5*time.Second, 5*time.Millisecond)
+	callsAtExpiry := len(target.recorded())
+	assert.Equal(t, 1+maxRetries, callsAtExpiry, "one flush and one call per retry")
+	assert.Never(t, func() bool { return len(target.recorded()) != callsAtExpiry },
+		300*time.Millisecond, 10*time.Millisecond, "nothing is sent once the item is dropped")
+	assert.Equal(t, float64(maxRetries), counterValue(t, h.metrics.DLQRetried.WithLabelValues("urls")))
+	assert.Equal(t, 0, h.pipeline.Status().DLQDepth)
+}
+
+// TestPipeline_RetriesRejectedByAnOpenCircuitStillExpire pins that a retry the circuit breaker
+// refuses is one attempt of its item: the item is dropped past MaxRetries although none of its
+// retries reached the provider.
+func TestPipeline_RetriesRejectedByAnOpenCircuitStillExpire(t *testing.T) {
+	t.Parallel()
+	target := newFakeTarget()
+	target.setFail(failAll)
+	const maxRetries = 2
+	h := newHarness(t, cdn.PipelineConfig{
+		Async: false, Purge: true,
+		Retry:   &cdn.RetryQueueConfig{MaxRetries: maxRetries, BaseDelay: 10 * time.Millisecond, MaxDelay: 10 * time.Millisecond},
+		Circuit: &cdn.CircuitConfig{FailureThreshold: 1, OpenTimeout: time.Hour},
+	}, target)
+
+	h.pipeline.PropagateForPurge(context.Background(), "https://example.com/a")
+
+	require.Eventually(t, func() bool {
+		return counterValue(t, h.metrics.DLQExpired.WithLabelValues("urls")) == 1
+	}, 5*time.Second, 5*time.Millisecond)
+	assert.Len(t, target.recorded(), 1, "the first failure opens the circuit, no retry reaches the provider")
+	assert.Equal(t, float64(maxRetries), counterValue(t, h.metrics.CircuitRejected))
+	assert.Equal(t, 0, h.pipeline.Status().DLQDepth)
+}
+
 // TestPipeline_CallCutByTheDrainDeadlineIsNotAFailure pins what a call still running when the
 // drain deadline passes becomes: a call bouine gave up on, not a provider failure.
 func TestPipeline_CallCutByTheDrainDeadlineIsNotAFailure(t *testing.T) {

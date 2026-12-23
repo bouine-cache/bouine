@@ -100,7 +100,7 @@ answers `ok` when it found nothing to purge.
 | `..._purge_skipped_total{reason="path_regex_metacharacters"}` (Cloudflare) | The path pattern has `.*`, a character class or another construct a prefix purge cannot stand for | Purge by URL or by surrogate key instead, or use a literal prefix. |
 | `..._purge_total{status="auth_error"}` (Fastly) or `zone_config` (Cloudflare) | The token is wrong, expired or not allowed to purge | Check the token and its scope. The last error is in the status. |
 | `..._purge_total{status="rate_limit"}` grows | The purge quota is used up | Lower the rate: turn off `propagate.writes` or route less traffic through purges. At Fastly the quota is counted over an hour; to wait it out raise `retry.max_retries` and `retry.max_delay`. Purges dropped after their retries are counted as `..._dlq_expired_total` or `..._dlq_dropped_total`: the CDN stays stale until its TTL ends. |
-| `..._dlq_depth` stays above zero | The purge API keeps failing | Read `last_error`. A `5xx` that persists is the CDN's outage: the queue retries and the circuit breaker protects the daemon. |
+| `..._dlq_depth` stays above zero | The purge API keeps failing | Read `last_error`. A `5xx` that persists is the CDN's outage: the queue retries each item `retry.max_retries` times, then drops it and counts it in `..._dlq_expired_total`. The circuit breaker protects the daemon meanwhile. |
 | A purge succeeds and the CDN stays stale | The URL purged is not the URL the CDN cached | See the two cases below. |
 
 ### The CDN rewrites `Host`

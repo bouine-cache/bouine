@@ -219,7 +219,14 @@ func (p *Pipeline) flushOp(kind Kind) Op {
 // chunk did not deliver are already queued for another attempt, so only the error is passed
 // on, for the batcher to count it.
 func (p *Pipeline) flushBatch(ctx context.Context, kind Kind, items []string) ([]string, error) {
-	return p.deliver(ctx, p.flushOp(kind), kind, items, time.Now())
+	pending, err := p.deliver(ctx, p.flushOp(kind), kind, items, time.Now())
+	if err != nil && p.closing.Load() && ctx.Err() != nil {
+		// The drain cut this flush: hand its items back, so that the last flush of the drain
+		// sends them. Outside the drain a batch that failed is not asked again: the items are
+		// dropped and counted, since nothing bounds a retry loop without a retry queue.
+		return pending, err
+	}
+	return nil, err
 }
 
 // Enabled reports whether the pipeline forwards invalidations to a provider.
@@ -355,7 +362,7 @@ func (p *Pipeline) PropagateExternal(ctx context.Context, kindName string, items
 			continue
 		}
 		for _, value := range values {
-			if !p.batcher.Add(kind, value) {
+			if p.closing.Load() || !p.batcher.Add(kind, value) {
 				p.countRefused(p.kinds[kind].FlushOp)
 				return nil
 			}

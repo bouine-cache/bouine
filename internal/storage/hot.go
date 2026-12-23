@@ -58,9 +58,8 @@ type HotStore struct {
 	shards []shard
 	// bans is the lazy ban list state; objects stored AFTER a ban's CreatedAt are exempt
 	// (RFC 9111 §4.4) and the TTL reaper prunes expired bans each tick.
-	bans  banListState
-	stats hotStats
-	wg    sync.WaitGroup
+	bans banListState
+	wg   sync.WaitGroup
 
 	// lastBanScan is when the last eager ban scan completed (UnixNano, atomic so Ban stays
 	// lock-free); Ban coalesces scans within banScanCoalesceWindow so a storm costs one scan.
@@ -139,12 +138,33 @@ const banListCap = 4096
 // window a prior scan suffices; missed entries are caught lazily or by the reaper.
 const banScanCoalesceWindow = 50 * time.Millisecond
 
+// shard is one partition of the hot tier. The struct is padded to 128 bytes
+// (two 64-byte cache lines) so that per-shard atomic counters on adjacent
+// shards never share a cache line — false sharing between shards would
+// reintroduce the same contention the per-shard counters exist to eliminate.
+// The first cache line holds the lock and map state; the second holds the
+// statistics counters, keeping lock acquisition and stats increments on
+// separate lines.
 type shard struct {
 	entries     map[api.Key]*hotEntry
 	evict       evictor.List[api.Key]
 	bytes       int64
 	backedCount int64 // entries with a backup (cheap to evict)
 	mu          sync.RWMutex
+
+	// Per-shard statistics. These were previously global atomics on HotStore,
+	// causing every core to contend on the same cache line on every Get.
+	// Moving them here means goroutines operating on different shards never
+	// share a cache line for stats updates.
+	hits       atomic.Int64
+	misses     atomic.Int64
+	evictions  atomic.Int64
+	graceHolds atomic.Int64
+	graceSkips atomic.Int64
+
+	// Pad to 128 bytes (2 cache lines). The fields above total 104 bytes;
+	// 24 bytes of padding ensure the next shard starts on a fresh cache line.
+	_ [24]byte
 }
 
 type hotEntry struct {
@@ -208,14 +228,6 @@ func recordEviction(logs *[]evictionLog, key api.Key, entry *hotEntry, reason st
 		size:    objSize(entry.obj),
 		varyKey: entry.obj.VaryKey,
 	})
-}
-
-type hotStats struct {
-	hits       atomic.Int64
-	misses     atomic.Int64
-	evictions  atomic.Int64
-	graceHolds atomic.Int64
-	graceSkips atomic.Int64
 }
 
 // evictReason classifies notifyEvict callers; OnEvict is suppressed for SIEVE paths (Fix A, #484).
@@ -366,16 +378,16 @@ func (h *HotStore) Get(_ context.Context, key api.Key) (*api.Object, api.Source,
 		s.mu.RUnlock()
 		if h.matchesActiveBan(ret) {
 			h.evictBanned(s, key, stored)
-			h.stats.misses.Add(1)
+			s.misses.Add(1)
 			return nil, "", nil
 		}
-		h.stats.hits.Add(1)
+		s.hits.Add(1)
 		return ret, api.SourceHot, nil
 	}
 	s.mu.RUnlock()
 
 	if e == nil {
-		h.stats.misses.Add(1)
+		s.misses.Add(1)
 		return nil, "", nil
 	}
 
@@ -400,15 +412,15 @@ func (h *HotStore) Get(_ context.Context, key api.Key) (*api.Object, api.Source,
 	s.mu.Unlock()
 
 	if ret == nil {
-		h.stats.misses.Add(1)
+		s.misses.Add(1)
 		return nil, "", nil
 	}
 	if h.matchesActiveBan(ret) {
 		h.evictBanned(s, key, stored)
-		h.stats.misses.Add(1)
+		s.misses.Add(1)
 		return nil, "", nil
 	}
-	h.stats.hits.Add(1)
+	s.hits.Add(1)
 	return ret, api.SourceHot, nil
 }
 
@@ -438,10 +450,10 @@ func (h *HotStore) GetWithBody(ctx context.Context, key api.Key) (obj *api.Objec
 	s.mu.RUnlock()
 	if h.matchesActiveBan(stored) {
 		h.evictBanned(s, key, stored)
-		h.stats.misses.Add(1)
+		s.misses.Add(1)
 		return nil, nil, "", nil
 	}
-	h.stats.hits.Add(1)
+	s.hits.Add(1)
 	return stored, body, api.SourceHot, nil
 }
 
@@ -518,7 +530,7 @@ func (h *HotStore) evictBanned(s *shard, key api.Key, obj *api.Object) {
 		s.bytes -= objSize(obj)
 		s.evict.Remove(cur.entry)
 		delete(s.entries, key)
-		h.stats.evictions.Add(1)
+		s.evictions.Add(1)
 		cur.obj = nil
 		cur.entry = nil
 		cur.hasBackup = false
@@ -579,7 +591,7 @@ func (h *HotStore) putStored(key api.Key, stored *api.Object, bodySlab bool) err
 		if s.bytes+size <= perShardMax || s.evict.Len() == 0 {
 			break
 		}
-		evKey, ok := s.evictPreferBacked(&h.stats)
+		evKey, ok := s.evictPreferBacked()
 		if !ok {
 			break
 		}
@@ -588,7 +600,7 @@ func (h *HotStore) putStored(key api.Key, stored *api.Object, bodySlab bool) err
 			h.notifyEvict(evKey, old, &slabFrees, evictReasonSIEVE)
 			s.bytes -= objSize(old.obj)
 			delete(s.entries, evKey)
-			h.stats.evictions.Add(1)
+			s.evictions.Add(1)
 			old.obj = nil
 			old.entry = nil
 			old.hasBackup = false
@@ -688,7 +700,7 @@ func (h *HotStore) reapShard(idx int, now time.Time) {
 			// cannot refill a miss. Nil mayReap keeps the historical reap (a bare HotStore never pins
 			// memory); capacity eviction is NOT gated — bounded resources always win.
 			if e.obj.KeepGrace && h.mayReap != nil && !h.mayReap(e.obj) {
-				h.stats.graceHolds.Add(1)
+				s.graceHolds.Add(1)
 				continue
 			}
 			recordEviction(&logs, key, e, "expired")
@@ -696,7 +708,7 @@ func (h *HotStore) reapShard(idx int, now time.Time) {
 			s.bytes -= objSize(e.obj)
 			s.evict.Remove(e.entry)
 			delete(s.entries, key)
-			h.stats.evictions.Add(1)
+			s.evictions.Add(1)
 			e.obj = nil
 			e.entry = nil
 			e.hasBackup = false
@@ -723,7 +735,7 @@ func (h *HotStore) sweeper() {
 			var slabFrees [][]byte
 			s.mu.Lock()
 			for s.bytes > perShardMax && s.evict.Len() > 0 {
-				evKey, ok := s.evictPreferBacked(&h.stats)
+				evKey, ok := s.evictPreferBacked()
 				if !ok {
 					break
 				}
@@ -732,7 +744,7 @@ func (h *HotStore) sweeper() {
 					h.notifyEvict(evKey, old, &slabFrees, evictReasonSIEVE)
 					s.bytes -= objSize(old.obj)
 					delete(s.entries, evKey)
-					h.stats.evictions.Add(1)
+					s.evictions.Add(1)
 					old.obj = nil
 					old.entry = nil
 					old.hasBackup = false
@@ -856,7 +868,7 @@ func (h *HotStore) banShard(idx int, pred banPredicate) (int, error) { //nolint:
 			s.bytes -= objSize(e.obj)
 			s.evict.Remove(e.entry)
 			delete(s.entries, key)
-			h.stats.evictions.Add(1)
+			s.evictions.Add(1)
 			n++
 			e.obj = nil
 			e.entry = nil
@@ -954,21 +966,28 @@ func (h *HotStore) matchesActiveBan(obj *api.Object) bool {
 // Stats returns an atomic snapshot.
 func (h *HotStore) Stats() api.Stats {
 	var hotEntries, hotBytes int64
+	var hits, misses, evictions, graceHolds, graceSkips int64
 	for i := range h.shards {
 		s := &h.shards[i]
 		s.mu.RLock()
 		hotEntries += int64(len(s.entries))
 		hotBytes += s.bytes
 		s.mu.RUnlock()
+		// Atomic loads — no lock needed for the counters.
+		hits += s.hits.Load()
+		misses += s.misses.Load()
+		evictions += s.evictions.Load()
+		graceHolds += s.graceHolds.Load()
+		graceSkips += s.graceSkips.Load()
 	}
 	return api.Stats{
 		HotEntries:       hotEntries,
 		HotBytes:         hotBytes,
-		Hits:             h.stats.hits.Load(),
-		Misses:           h.stats.misses.Load(),
-		Evictions:        h.stats.evictions.Load(),
-		ReaperGraceHolds: h.stats.graceHolds.Load(),
-		GraceEvictSkips:  h.stats.graceSkips.Load(),
+		Hits:             hits,
+		Misses:           misses,
+		Evictions:        evictions,
+		ReaperGraceHolds: graceHolds,
+		GraceEvictSkips:  graceSkips,
 	}
 }
 
@@ -1042,9 +1061,9 @@ const maxSweepProbes = 128
 // evictPreferBacked selects a victim, preferring backed entries (recoverable from disk); up to
 // maxEvictSkips tries, re-inserting hot-only victims, then standard eviction. With no backed
 // (hot-only, #947): prefers non-graced victims — bounded, so a fully-graced shard evicts.
-func (s *shard) evictPreferBacked(st *hotStats) (key api.Key, ok bool) {
+func (s *shard) evictPreferBacked() (key api.Key, ok bool) {
 	if s.backedCount == 0 {
-		return s.evictPreferNonGraced(st)
+		return s.evictPreferNonGraced()
 	}
 	for range maxEvictSkips {
 		k, ok := s.evict.EvictBounded(maxSweepProbes)
@@ -1065,7 +1084,7 @@ func (s *shard) evictPreferBacked(st *hotStats) (key api.Key, ok bool) {
 
 // evictPreferNonGraced is the no-backup fast path (hot-only shards, #947): skip KeepGrace victims
 // up to maxEvictSkips, then plain SIEVE — a fully-graced shard still evicts.
-func (s *shard) evictPreferNonGraced(st *hotStats) (key api.Key, ok bool) {
+func (s *shard) evictPreferNonGraced() (key api.Key, ok bool) {
 	for range maxEvictSkips {
 		k, ok := s.evict.EvictBounded(maxSweepProbes)
 		if !ok {
@@ -1076,7 +1095,7 @@ func (s *shard) evictPreferNonGraced(st *hotStats) (key api.Key, ok bool) {
 			continue
 		}
 		if he.obj != nil && he.obj.KeepGrace {
-			st.graceSkips.Add(1)
+			s.graceSkips.Add(1)
 			s.reinsertVictim(he)
 			continue
 		}

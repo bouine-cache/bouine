@@ -598,6 +598,90 @@ func TestHotStore_Stats(t *testing.T) {
 	require.Equal(t, int64(1), st.Misses)
 }
 
+// TestHotStore_StatsAggregatesAcrossShards verifies that per-shard counters
+// are correctly summed by Stats(). Keys are chosen to land on different
+// shards, and concurrent Gets exercise the per-shard atomic increments.
+func TestHotStore_StatsAggregatesAcrossShards(t *testing.T) {
+	t.Parallel()
+	const numShards = 16
+	s := NewHotStore(HotConfig{MaxBytes: 1 << 30, NumShards: numShards})
+	defer func() { _ = s.Close(context.Background()) }()
+
+	// Put one entry per shard by finding keys that hash to each shard.
+	keysByShard := make([][]api.Key, numShards)
+	for i := range 10000 {
+		k := testkey.Key(uint64(i + 1))
+		shardIdx := int(k.Hash64() & s.mask)
+		if len(keysByShard[shardIdx]) < 4 {
+			keysByShard[shardIdx] = append(keysByShard[shardIdx], k)
+			_ = s.Put(context.Background(), k, obj(k, 64))
+		}
+	}
+
+	// Verify every shard got at least one key.
+	for i := range numShards {
+		require.NotEmpty(t, keysByShard[i], "shard %d has no keys", i)
+	}
+
+	// Each key: 3 hits + 1 miss (different key on same shard).
+	const hitsPerKey = 3
+	var wg sync.WaitGroup
+	for shardIdx := range numShards {
+		for _, k := range keysByShard[shardIdx] {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				for range hitsPerKey {
+					_, _, _ = s.Get(context.Background(), k)
+				}
+				// One miss per shard using a key that's not stored.
+				_, _, _ = s.Get(context.Background(), testkey.Key(uint64(999999+shardIdx)))
+			}()
+		}
+	}
+	wg.Wait()
+
+	st := s.Stats()
+	totalKeys := 0
+	for shardIdx := range numShards {
+		totalKeys += len(keysByShard[shardIdx])
+	}
+	expectedHits := int64(totalKeys * hitsPerKey)
+	// Each goroutine does one miss; total goroutines = totalKeys.
+	// But the first Get on each key may take the slow path (visited bit),
+	// which still counts as a hit. The miss key is truly absent.
+	expectedMisses := int64(totalKeys)
+
+	require.Equal(t, expectedHits, st.Hits, "hits aggregated across shards")
+	require.Equal(t, expectedMisses, st.Misses, "misses aggregated across shards")
+	require.Equal(t, int64(totalKeys), st.HotEntries)
+}
+
+// TestHotStore_StatsEvictionsAggregated verifies eviction counters are
+// correctly aggregated across shards after inline eviction.
+func TestHotStore_StatsEvictionsAggregated(t *testing.T) {
+	t.Parallel()
+	// Tight budget forces eviction on every put after warmup.
+	s := NewHotStore(HotConfig{MaxBytes: 8192, NumShards: 4})
+	defer func() { _ = s.Close(context.Background()) }()
+
+	// Fill well past budget to trigger evictions on multiple shards.
+	for i := range 500 {
+		k := testkey.Key(uint64(i + 1))
+		_ = s.Put(context.Background(), k, obj(k, 512))
+	}
+
+	st := s.Stats()
+	require.NotEqual(t, int64(0), st.Evictions, "evictions should be non-zero after overflow")
+
+	// Evictions must equal the per-shard sum — verify by checking consistency
+	// between two consecutive Stats() calls (no operations between them).
+	st2 := s.Stats()
+	require.Equal(t, st.Evictions, st2.Evictions, "Stats() must be consistent when idle")
+	require.Equal(t, st.Hits, st2.Hits)
+	require.Equal(t, st.Misses, st2.Misses)
+}
+
 func TestKeyHash_Deterministic(t *testing.T) {
 	t.Parallel()
 	a := testkey.Hash([]byte("hello"))

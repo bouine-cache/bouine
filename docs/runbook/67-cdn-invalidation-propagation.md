@@ -12,7 +12,7 @@ there too:
 
 | bouine operation | Cloudflare | Fastly |
 |---|---|---|
-| Purge a URL (`POST /v1/purge`, a write on the data plane) | purge by URL | purge by URL, one request per URL |
+| Purge a URL (`POST /v1/purge`, a write on the data plane) | purge by URL | one `PURGE` request to the URL, sent to Fastly |
 | Refresh a URL (`POST /v1/refresh`) | purge by URL | soft purge: the copy is marked stale and revalidated |
 | Ban by surrogate key (`POST /v1/ban`) | purge by tag | purge by surrogate key, up to 256 keys per request |
 | Refresh a surrogate key | purge by tag | soft purge of the key |
@@ -117,15 +117,35 @@ covers it.
 
 ### A proxy terminates TLS in front of bouine
 
-The CDN cached `https://` and bouine received `http://`. Set
-`propagate.url_scheme: https`, so that the URL of a data-plane write
-invalidation carries the scheme the CDN cached.
+The CDN cached `https://` and bouine received `http://`. The cache
+key of bouine starts with the scheme it received the request on, so the
+copy of a page that bouine holds is not the one the public URL names.
+
+- A data-plane write is invalidated in bouine by its cache key. Set
+  `propagate.url_scheme: https`, so that the purge sent to the CDN
+  carries the scheme the CDN cached.
+- A purge sent to the admin API carries the URL it was given. With the
+  public `https://` URL the CDN is purged and the copy bouine holds is
+  not: the CDN asks bouine again and receives the old body. With
+  `http://` the copy bouine holds is purged, and at Fastly the purge
+  goes over plain HTTP, where nothing is purged. Measured on a live
+  service that forces HTTPS: Fastly answered a `PURGE` over plain HTTP
+  with `301`, with `400` or with the object itself. Until a setting
+  covers it, let bouine terminate TLS on the listener the CDN reaches,
+  so that the scheme bouine receives is the one clients use.
 
 ## Fastly specifics
 
-- One purge request per URL. With `propagate.writes` on, a burst of
-  writes is a burst of requests: Fastly allows an average of 100 000
-  purges an hour per customer.
+- A URL is purged by a `PURGE` request sent to that URL at Fastly, one
+  request per URL. With `propagate.writes` on, a burst of writes is a
+  burst of requests: Fastly allows an average of 100 000 purges an hour
+  per customer.
+- The purge request reaches Fastly over the public hostname of the URL.
+  When a service demands a token for URL purges, bouine sends it; a URL
+  in `http://` is purged without the token. Fastly purges nothing over
+  plain HTTP on a service that forces HTTPS, so such a purge is counted
+  as a client error. Serve the site over `https` and set
+  `propagate.url_scheme: https`.
 - A refresh is a soft purge. Fastly serves the stale copy while it
   revalidates, so the first request after a refresh can return the old
   content. When the route also serves stale content from bouine, the

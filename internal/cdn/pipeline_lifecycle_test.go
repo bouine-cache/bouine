@@ -2,6 +2,7 @@ package cdn_test
 
 import (
 	"context"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -293,28 +294,38 @@ func TestPipeline_BatchedRetriesStayBounded(t *testing.T) {
 	assert.Equal(t, 0, h.pipeline.Status().DLQDepth)
 }
 
-// TestPipeline_RetriesRejectedByAnOpenCircuitStillExpire pins that a retry the circuit breaker
-// refuses is one attempt of its item: the item is dropped past MaxRetries although none of its
-// retries reached the provider.
-func TestPipeline_RetriesRejectedByAnOpenCircuitStillExpire(t *testing.T) {
+// TestPipeline_RetriesWaitForAnOpenCircuit pins that a retry the circuit breaker refuses is not
+// an attempt: nothing is sent and nothing is counted while the breaker is open, and the item
+// is still there when the breaker lets a call through again. Otherwise an item queued during
+// an outage spent its attempts on refusals and was dropped before the provider could answer.
+func TestPipeline_RetriesWaitForAnOpenCircuit(t *testing.T) {
 	t.Parallel()
+	var calls atomic.Int32
 	target := newFakeTarget()
-	target.setFail(failAll)
-	const maxRetries = 2
+	target.setFail(func([]string) ([]string, error) {
+		if calls.Add(1) == 1 {
+			return nil, errRejected
+		}
+		return nil, nil
+	})
 	h := newHarness(t, cdn.PipelineConfig{
 		Async: false, Purge: true,
-		Retry:   &cdn.RetryQueueConfig{MaxRetries: maxRetries, BaseDelay: 10 * time.Millisecond, MaxDelay: 10 * time.Millisecond},
-		Circuit: &cdn.CircuitConfig{FailureThreshold: 1, OpenTimeout: time.Hour},
+		Retry:   &cdn.RetryQueueConfig{MaxRetries: 1, BaseDelay: 5 * time.Millisecond, MaxDelay: 5 * time.Millisecond},
+		Circuit: &cdn.CircuitConfig{FailureThreshold: 1, OpenTimeout: 40 * time.Millisecond},
 	}, target)
 
 	h.pipeline.PropagateForPurge(context.Background(), "https://example.com/a")
+	require.Equal(t, "open", h.pipeline.Status().CircuitState)
+	require.Len(t, target.recorded(), 1)
 
-	require.Eventually(t, func() bool {
-		return counterValue(t, h.metrics.DLQExpired.WithLabelValues("urls")) == 1
-	}, 5*time.Second, 5*time.Millisecond)
-	assert.Len(t, target.recorded(), 1, "the first failure opens the circuit, no retry reaches the provider")
-	assert.Equal(t, float64(maxRetries), counterValue(t, h.metrics.CircuitRejected))
+	require.Eventually(t, func() bool { return len(target.recorded()) == 2 },
+		5*time.Second, 5*time.Millisecond, "the retry is sent once the breaker lets a call through")
+
+	assert.Equal(t, 1.0, counterValue(t, h.metrics.DLQRetried.WithLabelValues("urls")))
+	assert.Equal(t, 0.0, counterValue(t, h.metrics.DLQExpired.WithLabelValues("urls")))
+	assert.Equal(t, 0.0, counterValue(t, h.metrics.CircuitRejected), "a retry never asks an open breaker")
 	assert.Equal(t, 0, h.pipeline.Status().DLQDepth)
+	assert.Equal(t, "closed", h.pipeline.Status().CircuitState)
 }
 
 // TestPipeline_CallCutByTheDrainDeadlineIsNotAFailure pins what a call still running when the

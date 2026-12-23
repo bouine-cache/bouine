@@ -53,6 +53,19 @@ type streamFetchResult struct {
 	Delay time.Duration
 }
 
+// streamFetchResultPool recycles streamFetchResult structs across miss-path fetches. The struct
+// is a transient request-scoped container — never stored in the cache, never key-derived. All
+// reference fields are nil'd in releaseStreamFetch before the struct returns to the pool, so a
+// reused struct never aliases a released fasthttp response, an ended span, or a stored body.
+var streamFetchResultPool = sync.Pool{
+	New: func() any { return &streamFetchResult{} },
+}
+
+// acquireStreamFetchResult returns a zeroed streamFetchResult from the pool.
+func acquireStreamFetchResult() *streamFetchResult {
+	return streamFetchResultPool.Get().(*streamFetchResult)
+}
+
 // inflightStream tracks an in-progress streaming fetch so singleflight followers wait for the
 // leader's buffered result instead of a duplicate origin fetch.
 type inflightStream struct {
@@ -89,14 +102,14 @@ func (h *Handler) doFetchStream(ctx *fasthttp.RequestCtx) (*streamFetchResult, e
 			if res.Err != nil {
 				return nil, res.Err
 			}
-			return &streamFetchResult{
-				StatusCode: res.StatusCode,
-				Header:     res.Header,
-				buffered:   true,
-				body:       res.Body,
-			}, nil
+			sf := acquireStreamFetchResult()
+			sf.StatusCode = res.StatusCode
+			sf.Header = res.Header
+			sf.buffered = true
+			sf.body = res.Body
+			return sf, nil
 		}
-		return nil, fmt.Errorf("no fast client configured")
+		return nil, ErrNoFastClient
 	}
 	// Span context from the middleware, never the RequestCtx; the span ends in releaseStreamFetch.
 	spanCtx, span := tracing.StartOriginSpan(
@@ -158,35 +171,47 @@ func (h *Handler) doFetchStream(ctx *fasthttp.RequestCtx) (*streamFetchResult, e
 		}
 	}
 
-	sf := &streamFetchResult{
-		StatusCode: resp.StatusCode(),
-		Header:     fromFastHTTPHeader(&resp.Header),
-		resp:       resp,
-		req:        req,
-		sem:        h.fetchSem,
-		span:       span,
-		buffered:   !resp.IsBodyStream(),
-		Delay:      time.Since(fetchStart),
-	}
+	sf := acquireStreamFetchResult()
+	sf.StatusCode = resp.StatusCode()
+	sf.Header = fromFastHTTPHeader(&resp.Header)
+	sf.resp = resp
+	sf.req = req
+	sf.sem = h.fetchSem
+	sf.span = span
+	sf.buffered = !resp.IsBodyStream()
+	sf.Delay = time.Since(fetchStart)
+	sf.body = nil
 
 	return sf, nil
 }
 
 // releaseStreamFetch cleans up pooled resources: after full body consumption (streaming) or
-// immediately (buffered).
+// immediately (buffered). All reference fields are nil'd after release so the struct is idempotent
+// to release and safe to recycle through streamFetchResultPool — a reused struct never aliases a
+// released fasthttp response, an ended span, or a stored body.
 func releaseStreamFetch(sf *streamFetchResult) {
 	if sf.resp != nil {
 		_ = sf.resp.CloseBodyStream()
 		fasthttp.ReleaseRequest(sf.req)
 		fasthttp.ReleaseResponse(sf.resp)
+		sf.resp = nil
+		sf.req = nil
 	}
 	if sf.sem != nil {
 		<-sf.sem
+		sf.sem = nil
 	}
 	// The span ends here for both modes; End is idempotent, the nil guard covers no-span results.
 	if sf.span != nil {
 		sf.span.End()
+		sf.span = nil
 	}
+	sf.Header = headerLookup{}
+	sf.body = nil
+	sf.StatusCode = 0
+	sf.buffered = false
+	sf.Delay = 0
+	streamFetchResultPool.Put(sf)
 }
 
 // releaseFetchSlotEarly returns the fetch slot while the origin connection stays open (SSE): a live

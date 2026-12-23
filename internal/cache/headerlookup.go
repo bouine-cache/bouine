@@ -44,11 +44,19 @@ func (h headerLookup) GetAll(key string) string {
 		if len(values) == 1 {
 			return string(values[0])
 		}
-		parts := make([]string, len(values))
-		for i, v := range values {
-			parts[i] = string(v)
+		total := 2 * (len(values) - 1)
+		for _, v := range values {
+			total += len(v)
 		}
-		return strings.Join(parts, ", ")
+		var sb strings.Builder
+		sb.Grow(total)
+		for i, v := range values {
+			if i > 0 {
+				sb.WriteString(", ")
+			}
+			sb.Write(v)
+		}
+		return sb.String()
 	}
 	return h.hdr.GetAll(key)
 }

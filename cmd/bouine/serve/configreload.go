@@ -141,9 +141,20 @@ func (e *engine) applyReload(rs *runState, newCfg *config.Config) admin.ConfigRe
 	}
 
 	// Cold diff against boot e.cfg (cold fields never change); coverage is name-keyed both sides.
+	// A secret is diffed like any other field, but its values never reach the answer: the rows
+	// of the redacted configurations say which values may be shown.
 	covered := reloadCoveredPaths(newCfg, rs, oldSnapshotCfg(e, rs))
+	bootRedacted, filedRedacted := e.cfg.Redacted(), newCfg.Redacted()
+	redactedRows := map[string]cli.Row{}
+	for _, row := range cli.Configs(&bootRedacted, &filedRedacted) {
+		redactedRows[row.Path] = row
+	}
 	for _, row := range cli.Configs(e.cfg, newCfg) {
 		if coveredPath(row.Path, covered) {
+			continue
+		}
+		if redacted, visible := redactedRows[row.Path]; !visible || redacted.A != row.A || redacted.B != row.B {
+			res.NeedsRestart = append(res.NeedsRestart, row.Path+": <redacted> -> <redacted>")
 			continue
 		}
 		res.NeedsRestart = append(res.NeedsRestart,

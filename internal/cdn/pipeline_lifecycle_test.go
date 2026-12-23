@@ -102,6 +102,53 @@ func TestPipeline_CloseWaitsForASynchronousCallInFlight(t *testing.T) {
 	assert.Len(t, target.recorded(), 1)
 }
 
+// TestPipeline_FailedBatchWithoutQueueIsNotRetried pins the other side of the drain rescue:
+// outside the drain a batch the CDN refuses is dropped after one attempt, and counted by its
+// error type, so a permanent failure cannot turn into one call per batch window.
+func TestPipeline_FailedBatchWithoutQueueIsNotRetried(t *testing.T) {
+	t.Parallel()
+	target := newFakeTarget()
+	target.setFail(failAll)
+	h := newHarness(t, cdn.PipelineConfig{
+		Purge: true,
+		Batch: cdn.BatchConfig{MaxBatchSize: 10, MaxWait: 5 * time.Millisecond},
+	}, target)
+	h.pipeline.PropagateForPurge(context.Background(), "https://example.com/a")
+	target.waitForCalls(t, 1)
+
+	require.Never(t, func() bool { return len(target.recorded()) > 1 },
+		100*time.Millisecond, time.Millisecond, "several batch windows pass without another call")
+
+	require.NoError(t, h.pipeline.Close(context.Background()))
+	assert.Len(t, target.recorded(), 1)
+	assert.Equal(t, 1.0, counterValue(t, h.metrics.PurgeTotal.WithLabelValues("purge", "client_error")))
+}
+
+// TestPipeline_ExternalRequestAfterCloseBeganIsCounted pins the admission gate of the batched
+// path: an external request that arrives while the drain runs is refused and counted, not
+// accepted into a batch that no longer flushes.
+func TestPipeline_ExternalRequestAfterCloseBeganIsCounted(t *testing.T) {
+	t.Parallel()
+	target := newFakeTarget()
+	target.block = make(chan struct{})
+	h := newHarness(t, cdn.PipelineConfig{
+		Purge: true,
+		Batch: cdn.BatchConfig{MaxBatchSize: 10, MaxWait: time.Hour},
+	}, target)
+	h.pipeline.PropagateForPurge(context.Background(), "https://example.com/first")
+	closed := make(chan error, 1)
+	go func() { closed <- h.pipeline.Close(context.Background()) }()
+	require.Eventually(t, func() bool { return len(target.recorded()) == 1 },
+		5*time.Second, time.Millisecond, "the last flush of the drain is in its call")
+
+	require.NoError(t, h.pipeline.PropagateExternal(context.Background(), "urls", []string{"https://example.com/late"}))
+	close(target.block)
+
+	require.NoError(t, <-closed)
+	assert.Len(t, target.recorded(), 1, "the late item never reaches the provider")
+	assert.Equal(t, 1.0, counterValue(t, h.metrics.PurgeTotal.WithLabelValues("purge", "shut_down")))
+}
+
 // TestPipeline_CloseIsBoundedByItsDeadline pins that a call the provider has not answered when
 // the deadline passes is reported, not waited for.
 func TestPipeline_CloseIsBoundedByItsDeadline(t *testing.T) {

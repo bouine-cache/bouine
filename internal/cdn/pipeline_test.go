@@ -473,8 +473,8 @@ func TestPipeline_QueuesOnlyTheItemsTheProviderDidNotTake(t *testing.T) {
 	require.NoError(t, h.pipeline.Close(context.Background()))
 
 	assert.Equal(t, 1.0, counterValue(t, h.metrics.DLQDropped.WithLabelValues("urls")))
-	assert.Equal(t, 0.0, counterValue(t, h.metrics.DLQEnqueued.WithLabelValues("urls")))
-	assert.Equal(t, 1.0, counterValue(t, h.metrics.PurgeTotal.WithLabelValues("purge", "client_error")))
+	assert.Equal(t, 1.0, counterValue(t, h.metrics.DLQEnqueued.WithLabelValues("urls")), "the item the provider named, not the one it took")
+	assert.Equal(t, 2.0, counterValue(t, h.metrics.PurgeTotal.WithLabelValues("purge", "client_error")), "the flush and the last attempt of the queue")
 }
 
 // TestPipeline_QueuesEveryItemWhenTheProviderNamesNone pins the other half: an error that

@@ -48,6 +48,7 @@ fastly:
   async: false
   batch:
     max_batch_size: 256
+    max_pending: 5000
   propagate:
     purge: true
     ban: false
@@ -59,6 +60,7 @@ fastly:
 
 	assert.Equal(t, "svc-1", cfg.Fastly.ServiceID)
 	assert.Equal(t, 256, cfg.Fastly.Batch.MaxBatchSize)
+	assert.Equal(t, 5000, cfg.Fastly.Batch.MaxPending)
 	assert.Equal(t, CDNPropagation{Purge: true, Refresh: true, Writes: true, URLScheme: "https"}, cfg.Fastly.Propagate)
 	settings := cfg.Fastly.Settings()
 	assert.False(t, settings.IsAsync())

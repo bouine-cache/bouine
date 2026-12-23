@@ -85,9 +85,12 @@ type Pipeline struct {
 	skipWarned  map[string]bool
 	// disabled is the provider name of a pipeline built for a block that is incomplete: it
 	// forwards nothing but answers the status, so an operator sees what was configured.
-	disabled  string
-	cfg       PipelineConfig
-	wg        sync.WaitGroup
+	disabled string
+	cfg      PipelineConfig
+	wg       sync.WaitGroup
+	// swg carries the sends the caller waits for: the drain joins them before it closes the
+	// queue they would otherwise reach after it was closed.
+	swg       sync.WaitGroup
 	lastLagMs atomic.Int64
 	closing   atomic.Bool
 	closeOnce sync.Once
@@ -289,10 +292,15 @@ func (p *Pipeline) sendPlan(ctx context.Context, op Op, plan Plan) {
 func (p *Pipeline) send(ctx context.Context, op Op, kind Kind, values []string) {
 	requestStart := time.Now()
 	if !p.cfg.Async && op != OpWrite {
+		p.mu.Lock()
 		if p.closing.Load() {
+			p.mu.Unlock()
 			p.countShutDown(op)
 			return
 		}
+		p.swg.Add(1)
+		p.mu.Unlock()
+		defer p.swg.Done()
 		_ = p.deliver(ctx, op, kind, values, requestStart)
 		return
 	}
@@ -366,10 +374,13 @@ func (p *Pipeline) Status() api.CDNStatus {
 	return status
 }
 
-// Close stops admitting events, waits for the calls already sent, gives the queued items
-// and the pending batches one last attempt each, and stops. ctx bounds the whole drain; an
+// Close stops admitting events, waits for the calls already sent, gives the pending batches
+// and then the queued items one last attempt each, and stops. ctx bounds the whole drain; an
 // item that is still not delivered when its deadline passes is counted as dropped. An event
 // that arrives after Close began is counted and not forwarded.
+//
+// A flush a batch had started on its own is cut short first: it returns its items to the
+// queue, and the last flush of Close sends them again.
 func (p *Pipeline) Close(ctx context.Context) error {
 	p.closeOnce.Do(func() {
 		p.mu.Lock()
@@ -380,12 +391,15 @@ func (p *Pipeline) Close(ctx context.Context) error {
 		}
 
 		if p.target != nil {
-			p.closeErr = waitFor(&p.wg, ctx)
-			if p.dlq != nil {
-				p.dlq.Close(ctx)
+			p.closeErr = waitFor(&p.swg, ctx)
+			if err := waitFor(&p.wg, ctx); p.closeErr == nil {
+				p.closeErr = err
 			}
 			if p.batcher != nil {
 				p.batcher.Close(ctx)
+			}
+			if p.dlq != nil {
+				p.dlq.Close(ctx)
 			}
 		}
 		if p.cancel != nil {

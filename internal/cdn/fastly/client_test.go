@@ -457,14 +457,30 @@ func TestClient_CallIsCutAtItsTimeout(t *testing.T) {
 	assert.NotEmpty(t, api.recorded())
 }
 
+// TestClient_CallStopsWhenTheCallerGivesUp pins what a caller that gives up gets: the call
+// ends when the attempt in flight reaches its timeout (the transport honours a deadline, not
+// a cancellation), it reports the cancellation, and it is not retried.
 func TestClient_CallStopsWhenTheCallerGivesUp(t *testing.T) {
 	t.Parallel()
-	api := &fakeAPI{responses: []response{{status: 500}}}
-	client := fakeTLSClient(t, api, okConfig(), "example.com")
+	api := &fakeAPI{delay: 2 * time.Second}
+	config := Config{ServiceID: "service-1", APIToken: "secret-token", Timeout: 50 * time.Millisecond}
+	client := fakeTLSClient(t, api, config, "example.com")
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
 
-	err := client.PurgeURL(context.Background(), "https://example.com/a", false)
+	errs := make(chan error, 1)
+	go func() { errs <- client.PurgeURL(ctx, "https://example.com/a", false) }()
+	require.Eventually(t, func() bool { return len(api.recorded()) == 1 },
+		5*time.Second, time.Millisecond, "the request reached the fake")
+	cancel()
 
-	require.NotErrorIs(t, err, context.Canceled)
+	select {
+	case err := <-errs:
+		require.ErrorIs(t, err, context.Canceled)
+	case <-time.After(5 * time.Second):
+		t.Fatal("the call did not end after its caller gave up")
+	}
+	assert.Len(t, api.recorded(), 1, "a call the caller stopped is not sent again")
 }
 
 func TestErrorType(t *testing.T) {

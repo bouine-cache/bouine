@@ -58,6 +58,9 @@ type BatchMetrics struct {
 	OnDedup func(kind Kind)
 	// OnFlushErr reports an error returned by a flush function.
 	OnFlushErr func(kind Kind, err error)
+	// OnRefused reports how many items a closed or full bucket could not take back after a
+	// flush failed, so that a caller counts them as lost.
+	OnRefused func(kind Kind, count int)
 }
 
 // batchBucket collects the pending items of one kind, at most full of them. closed is set
@@ -105,6 +108,21 @@ func (b *batchBucket) close() {
 	b.closed = true
 }
 
+// requeue puts values the provider did not take back into the bucket and returns how many it
+// could not keep, because the bucket is closed or full.
+func (b *batchBucket) requeue(values []string) (refused int) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	for _, value := range values {
+		if b.closed || len(b.items) >= b.full {
+			refused++
+			continue
+		}
+		b.items[value] = struct{}{}
+	}
+	return refused
+}
+
 // drain returns the pending items in chunks of at most max and empties the bucket.
 func (b *batchBucket) drain(max int) [][]string {
 	b.mu.Lock()
@@ -150,10 +168,12 @@ type Batcher struct {
 	onDedup func(kind Kind)
 	// onFlushErr reports an error returned by a flush function.
 	onFlushErr func(kind Kind, err error)
-	kinds      []*batchKind // indexed by Kind; nil for a kind without a flush function
-	cfg        BatchConfig
-	wg         sync.WaitGroup
-	workers    int
+	// onRefused counts the items a closed or full bucket could not take back.
+	onRefused func(kind Kind, count int)
+	kinds     []*batchKind // indexed by Kind; nil for a kind without a flush function
+	cfg       BatchConfig
+	wg        sync.WaitGroup
+	workers   int
 }
 
 // NewBatcher starts one flush goroutine for every spec that has a flush function. Flushes run
@@ -173,6 +193,7 @@ func NewBatcher(parent context.Context, cfg BatchConfig, specs []BatchKindSpec, 
 		onFlush:    metrics.OnFlush,
 		onDedup:    metrics.OnDedup,
 		onFlushErr: metrics.OnFlushErr,
+		onRefused:  metrics.OnRefused,
 		cfg:        cfg,
 	}
 	for _, spec := range specs {
@@ -220,22 +241,24 @@ func (b *Batcher) Add(kind Kind, value string) bool {
 	return true
 }
 
-// Close flushes every pending item with ctx and stops the flush goroutines. It returns once
-// they have exited; a flush that is still running then ends when ctx expires. An item added
-// after Close began is refused. Close is called once.
+// Close flushes every pending item with ctx and stops the flush goroutines. A flush cut short
+// by the end of the pipelines returns its items to the bucket first, and the last flush of the
+// same goroutine sends them again, so nothing a batch accepted is lost when there is no queue
+// to hold it. The buckets refuse items once the flush goroutines have exited: an item that
+// arrives later is counted by the pipeline, not silently kept. Close is called once.
 func (b *Batcher) Close(ctx context.Context) {
-	for _, k := range b.kinds {
-		if k != nil {
-			k.bucket.close()
-		}
-	}
 	for range b.workers {
 		b.stop <- ctx
 	}
 	// Each loop flushes what is left with the context of the drain, so the join is bounded by
 	// the same deadline: a flush the transport cannot cut short cannot hold the shutdown past
-	// it, and what it did not take has already reached the queue.
+	// it.
 	_ = waitFor(&b.wg, ctx)
+	for _, k := range b.kinds {
+		if k != nil {
+			k.bucket.close()
+		}
+	}
 }
 
 func (b *Batcher) flushLoop(k *batchKind) {
@@ -266,12 +289,18 @@ func (b *Batcher) flushLoop(k *batchKind) {
 
 func (b *Batcher) flush(k *batchKind, ctx context.Context) {
 	for _, chunk := range k.bucket.drain(k.maxChunk) {
-		_, err := k.spec.Flush(ctx, chunk)
+		failed, err := k.spec.Flush(ctx, chunk)
 		if b.onFlush != nil {
 			b.onFlush(k.spec.Kind, len(chunk))
 		}
 		if err != nil && b.onFlushErr != nil {
 			b.onFlushErr(k.spec.Kind, err)
+		}
+		// The items a flush did not take go back to the bucket: a flush cut by the drain
+		// leaves them for the last flush, and a provider that took none of them is asked
+		// again at the next flush instead of losing them.
+		if refused := k.bucket.requeue(failed); refused > 0 && b.onRefused != nil {
+			b.onRefused(k.spec.Kind, refused)
 		}
 	}
 }

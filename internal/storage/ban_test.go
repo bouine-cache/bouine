@@ -119,10 +119,10 @@ func TestBan_ParallelEvictionCount(t *testing.T) {
 		_ = s.Put(context.Background(), k, o)
 	}
 
-	before := s.stats.evictions.Load()
+	before := s.Stats().Evictions
 	count, err := s.Ban(context.Background(), api.BanExpr{HostRegex: "evict\\.example\\.com"})
 	require.NoError(t, err, "Ban")
-	after := s.stats.evictions.Load()
+	after := s.Stats().Evictions
 
 	require.Equal(t, n, count)
 	require.Equal(t, int64(n), after-before)

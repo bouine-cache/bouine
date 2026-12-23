@@ -9,3 +9,8 @@ have no Fastly equivalent and are counted as skipped.
 `POST /v1/cdn/propagate` sends a purge to every one of them. The
 Cloudflare routes keep working. The dashboard shows the status of
 every CDN.
+
+A URL purge at Fastly is a `PURGE` request sent to the URL itself, up to
+eight at a time, and carries no API token: the token is for the purge
+API alone. A URL purge has to be an `https://` URL, since Fastly purges
+nothing over plain HTTP on a service that forces HTTPS.

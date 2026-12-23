@@ -75,10 +75,12 @@ affect the design:
    dependency for them. A URL purge is a `PURGE` request sent to the
    URL itself at Fastly, the way that worked on a live service. A
    surrogate key purge is a request to the purge API. The API token is
-   sent in the `Fastly-Key` header, over TLS only: Fastly takes it when
-   a service demands a token for URL purges. The request path is sent
-   with path normalisation off: fasthttp would otherwise fold `//`
-   into `/` and turn the URL to purge into another one.
+   sent to the purge API alone, in the `Fastly-Key` header over TLS: the
+   host of a URL purge is whatever the URL names, which is not Fastly's
+   to see, and the purge works without a token there, as measured on a
+   live service. The request path is sent with path normalisation off:
+   fasthttp would otherwise fold `//` into `/` and turn the URL to
+   purge into another one.
 4. A pipeline refuses events once its shutdown began. Its shutdown
    waits for the calls in flight, gives every queued item and every
    pending batch one last attempt, and counts what is still not
@@ -91,11 +93,15 @@ affect the design:
 6. The admin API gains `GET /v1/cdn/status`, which lists every
    configured provider, and `POST /v1/cdn/propagate`, which reaches
    every provider. The two Cloudflare routes stay and keep their
-   responses.
+   responses. A block that is incomplete is listed as not enabled,
+   since an operator has to see what they configured.
 7. Every provider has its own metric family, named after it, built by
-   one constructor. The Cloudflare metric names, labels and label
-   values stay. A family is registered when its provider is configured
-   and not otherwise.
+   one constructor. The Cloudflare metric names and labels stay; the
+   status label gains `circuit_open` for a call the breaker refused
+   (it was `network_error`), `batch_full` for an item a full batch
+   refused, and `shut_down` for an item refused during the drain, and
+   the skipped counter gains `unsupported_kind`. A family is registered
+   when its provider is configured and not otherwise.
 
 The mapping of bouine operations is:
 
@@ -114,7 +120,9 @@ The mapping of bouine operations is:
   block and one line in the engine. The wiring of the engine, the admin
   API and the dashboard does not change.
 - The pipelines are independent: one CDN failing opens its own circuit
-  and fills its own queue and does not touch another CDN.
+  and fills its own queue and does not touch another CDN. They drain at
+  the same time, each with the whole budget of the shutdown step, so a
+  CDN that hangs holds back none of the others.
 - The path of a data-plane write allocates one object less per write
   with batching on, and takes the same time as before. Both were
   measured against the previous code in one benchmark binary.
@@ -123,6 +131,13 @@ The mapping of bouine operations is:
 - A configuration without a `cloudflare:` block no longer exports the
   zero-valued Cloudflare metrics. A dashboard that summed them over a
   long range still shows the range it covered.
+- A URL purge at Fastly carries no API token, and must be an
+  `https://` URL. The request goes to the host the URL names, which is
+  not Fastly's to see; the purge works without the token, as measured
+  on a live service. Fastly purges nothing over plain HTTP when it
+  forces HTTPS, and can answer such a request with the object itself,
+  so the pipeline refuses it and counts a `client_error` rather than
+  report a purge it cannot vouch for.
 - Fastly does not receive bans by path or by host. An operator who
   bans by path and has Fastly in front of bouine must give the
   origin's responses surrogate keys to purge by. The skip is counted

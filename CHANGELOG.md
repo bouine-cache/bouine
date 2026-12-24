@@ -11,6 +11,133 @@ the curated, human-readable summary.
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-24
+
+### Changed
+
+- The Go SDK for the admin API moved from `pkg/bouineapi` to
+  `pkg/client`. A program that imports it changes the import line to
+  `github.com/bouine-cache/bouine/pkg/client` and writes `client.Client`
+  where it wrote `bouineapi.Client`. The names of the types and methods
+  are the same. Errors returned by the SDK now start with `client:`
+  instead of `bouineapi:`.
+
+### Removed
+
+- Removed the retired experimental.h1_fast_path and
+  experimental.h1_fast_peer_path config keys (ADR-0069). Both have been
+  inert since the H1 fast path became the default path; configs that
+  still set either key now fail strict parsing with an unknown-field
+  error instead of loading with a startup warning. Drop the keys from
+  the config file to migrate.
+
+### Fixed
+
+- `bouine config diff` no longer prints rows whose path is `-`.
+  Those rows compared the config loader's warnings, a field excluded
+  from serialization, and appeared whenever one side of the comparison
+  carried warnings (a file using deprecated keys, for example). They
+  named no configuration key and could not be mapped to a setting.
+  Fields excluded from serialization are now left out of the diff, as
+  the diff engine always documented.
+
+  A hot reload (`bouine config reload` or `POST /v1/config/reload`)
+  compares the running config with the reloaded file with the same
+  engine. Its report no longer lists such a row under
+  `needs_restart`.
+- `bouine config set` and `bouine config reload` sent the admin token and
+  the change over plain HTTP to any server, including a server outside the
+  loopback interface, where `purge`, `ban` and `refresh` refuse to. Both now
+  refuse such a write unless the remote sets `allow-insecure: true`.
+  `config set --dry-run` is refused as well, because it sends the token. A
+  server named with `--server` or `BOUINE_SERVER` cannot set `allow-insecure`;
+  reach it over `https://` or as a `kube://` remote.
+- A malformed `GOMEMLIMIT` no longer reaches the container. The Helm chart
+  schema rejects any value the Go runtime would refuse at process start,
+  such as the fractional `1.8GiB`, and accepts only an integer byte count
+  with an optional `KiB`/`MiB`/`GiB`/`TiB` (or decimal `KB`/…/`TB`) suffix,
+  `off`, or empty. Such a value used to abort the process inside the Go
+  runtime before `main`, so bouine could neither validate nor log it: the
+  pod crash-looped with the runtime's raw stderr trace, which collectors
+  tag as `info`. The chart's `PrometheusRule` now also ships a
+  `BouineCrashLooping` alert so a restart loop is caught as a critical
+  condition instead of depending on log severity.
+- With `storage.hot_mmap_slab` enabled, a cache hit no longer rebuilds the
+  response head or allocates. Eviction recycles slab memory while a hit may
+  still be reading it, so the hot store serves every hit a copy of a
+  slab-allocated body. That copy used to come in a new object on each hit,
+  and each of those objects computed the response head for itself and
+  dropped it: six allocations per hit. The store now hands the copy to the
+  fast path and to the full handler apart from the stored object, so the
+  head is composed once per object and second and then reused, as it is
+  without the slab. The copy comes from a pool of size classes, and the hit
+  hands it back once the body is written. Bodies the slab cannot place
+  (above its largest size class, or in a full size class) stay on the Go
+  heap and are served as they are, without a copy. On a platform without
+  slab support (any non-Linux build, such as a developer machine) the
+  option has no effect and hits serve the stored object as they do with the
+  option off.
+- A named remote whose `token-env` variable is not set was used without a
+  token, so the daemon answered with an authorization error that said
+  nothing about the cause. The command now stops before it contacts any
+  remote and names the variable to set.
+- The cache key's query-parameter strip rules (`dedup` and
+  `strip_empty`) are now decided per parameter name on every key
+  builder, and the two rules now compose as strip-empty-then-dedup on
+  both branches. Previously the raw zero-allocation branch decided per
+  occurrence, so with both rules set the same logical request keyed
+  differently depending on unrelated bytes elsewhere in the query:
+  `?a=&a=1` kept `a=1` when the raw branch ran and dropped the name
+  entirely on the decoded branch. Both branches now compose the
+  per-name rules in one order — strip-empty drops empty values first,
+  dedup keeps the first surviving value — so `?a=&a=1` keys as `a=1` everywhere: a cache key can no longer
+  conflate a request that carries a non-empty parameter value with one
+  that does not. The raw branch stays the zero-allocation fast form: it
+  still declines to the decoded branch on percent-encoded or oversized
+  queries. Operators with both `dedup` and `strip_empty` set on the
+  same route will see cache keys change for the affected spellings
+  (first occurrence of a name carries an empty value): those keys were
+  unstable by branch before, and the decoded spelling now keeps the
+  non-empty value — one-time churn that removes both the fragmentation
+  and the cross-query key collision.
+- `bouine refresh` accepted a URL and `--surrogate-key` together and
+  refreshed the key, although its help text says that exactly one of
+  the two must be given. It now refuses the combination with an error.
+- `bouine refresh` crashed when the daemon rejected the request or
+  could not answer it, for example with an unauthorized error. It now
+  reports that error, as `purge` and `ban` do.
+- `allow-insecure: true` in the remotes file had no effect: a write to a
+  remote outside the loopback interface over plain HTTP was always
+  refused. The setting is now honored, so a remote that opts in can be
+  written to over plain HTTP.
+- Fixed the embedded-schema sync/check targets and the pre-commit hook
+  file filter to follow values.schema.json to its new home in the config
+  command package; local commits were failing the schema gate after the
+  CLI reorganization moved the embedded directory.
+- `status`, `config`, `keys`, `explain` and `cluster peers` ignored
+  `--remote` and `--selector`. They used `--server`, the environment
+  variables or the file's current remote instead, so a command could report
+  on, or change, a server other than the one it named. These commands now
+  use the remote named with `--remote`. With `--selector`, a command uses
+  the remote the selector matches and refuses when the selector matches
+  several, listing them. Giving `--server` together with `--remote` or
+  `--selector` on the same command is now an error.
+
+  `--server` now takes the same addresses for these commands as it does for
+  `purge`, `ban` and `refresh`: a `host:port`, an `http://` or `https://` URL,
+  or a `kube://` address. A daemon reached through a `kube://` remote now gets
+  the version check that those commands and `version` apply: a daemon that
+  predates the proxy support is refused with an error that says so.
+- On a terminal, an error message with more than one line lost the
+  indentation of its first detail line. The detail block now keeps the
+  indentation the message was written with.
+- `bouine version` ignored `--format json` and always printed text. It
+  now prints one JSON document in that format. The CLI's own version is
+  under `cli`. When a remote is selected, each remote has an entry under
+  `daemons` with the daemon's version, the node that answered and the
+  version of every peer. A peer whose version differs from the daemon's
+  is marked `mismatch`.
+
 ## [0.7.6] - 2026-12-14
 
 ### Changed
@@ -4416,7 +4543,8 @@ First public release. A horizontally-scalable, observability-first HTTP/1.1
 - Data-plane authentication and per-route rate limiting.
 - AI traffic-analysis insights.
 
-[Unreleased]: https://github.com/bouine-cache/bouine/compare/v0.7.6...HEAD
+[Unreleased]: https://github.com/bouine-cache/bouine/compare/v0.8.0...HEAD
+[0.8.0]: https://github.com/bouine-cache/bouine/releases/tag/v0.8.0
 [0.7.6]: https://github.com/bouine-cache/bouine/releases/tag/v0.7.6
 [0.7.5]: https://github.com/bouine-cache/bouine/releases/tag/v0.7.5
 [0.7.4]: https://github.com/bouine-cache/bouine/releases/tag/v0.7.4

@@ -264,11 +264,6 @@ func (e *engine) initCluster(
 	clusterNode.SetOnPeerRetired(peerFetcher.RetireAddress, peerFetcher.UnretireAddress)
 	broadcaster := cluster.NewBroadcaster(clusterNode, peerFetcher, token)
 
-	if e.cfg.Cluster.HopLimit > 0 && e.cfg.Cluster.Mode != config.ClusterModeStrong {
-		e.logger.Warn("cluster.hop_limit has no effect in non-strong mode",
-			"mode", e.cfg.Cluster.Mode, "hop_limit", e.cfg.Cluster.HopLimit)
-	}
-
 	return clusterNode, peerFetcher, broadcaster, clusterNode.Members, clusterMetrics
 }
 

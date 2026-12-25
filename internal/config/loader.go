@@ -252,6 +252,8 @@ func (c *Config) Validate() error {
 			`must be one of "auto", "http", "https", got %q`, c.Cloudflare.Propagate.URLScheme)
 	}
 
+	c.validateModeCompatibility(ec)
+
 	c.Warnings = ec.warningList()
 	return ec.err()
 }
@@ -2004,6 +2006,59 @@ func (c *Config) validateCluster(ec *errCollector) {
 	c.validatePeerFetchConfig(ec)
 	c.validateClusterStorage(ec)
 	validateEvictionAlgorithm(ec, &c.Storage)
+}
+
+// validateModeCompatibility warns (never errors) when a strong-mode-only
+// option is set while the cluster runs in eventual mode or without a
+// cluster listener. These options are silently inert outside strong mode:
+// peer fetch never runs, HTTP invalidation fan-out never fires, and the
+// near-cache branch lives inside the peer-ask path. Surfacing them as
+// config advisories (not fatal errors) lets the operator keep a shared
+// config file across modes without a hard failure, while still making
+// the dead config visible at startup, on reload, and in the dashboard.
+func (c *Config) validateModeCompatibility(ec *errCollector) {
+	if c.Cluster.Mode == ClusterModeStrong && c.Listen.Cluster != "" {
+		return
+	}
+	mode := c.Cluster.Mode
+	if c.Listen.Cluster == "" {
+		mode = "single-node (no listen.cluster)"
+	}
+	if c.Cluster.HopLimit > 0 {
+		ec.warnf("cluster.hop_limit",
+			"hop_limit=%d has no effect in %s mode: peer fetch only runs in strong mode",
+			c.Cluster.HopLimit, mode)
+	}
+	if c.Cluster.PeerFetchConcurrency > 0 {
+		ec.warnf("cluster.peer_fetch_concurrency",
+			"peer_fetch_concurrency=%d has no effect in %s mode: peer fetch only runs in strong mode",
+			c.Cluster.PeerFetchConcurrency, mode)
+	}
+	if c.Cluster.PeerMaxConnsPerHost > 0 {
+		ec.warnf("cluster.peer_max_conns_per_host",
+			"peer_max_conns_per_host=%d has no effect in %s mode: peer fetch only runs in strong mode",
+			c.Cluster.PeerMaxConnsPerHost, mode)
+	}
+	if c.Cluster.PeerMaxIdleConnDuration > 0 {
+		ec.warnf("cluster.peer_max_idle_conn_duration",
+			"peer_max_idle_conn_duration=%v has no effect in %s mode: peer fetch only runs in strong mode",
+			c.Cluster.PeerMaxIdleConnDuration, mode)
+	}
+	if c.Cluster.PeerTCPFastOpen != nil && *c.Cluster.PeerTCPFastOpen {
+		ec.warnf("cluster.peer_tcp_fast_open",
+			"peer_tcp_fast_open has no effect in %s mode: peer-bound dials only happen in strong mode",
+			mode)
+	}
+	if c.Cluster.TLS.CABundle != "" || c.Cluster.TLS.CertFile != "" || c.Cluster.TLS.KeyFile != "" {
+		ec.warnf("cluster.tls",
+			"cluster.tls has no effect in %s mode: mTLS secures peer-fetch and HTTP fan-out RPCs, which only run in strong mode (gossip uses memberlist's own transport)",
+			mode)
+	}
+	if nc := c.Experimental.NearCache; nc != nil && nc.Enabled {
+		ec.warnf("experimental.near_cache.enabled",
+			"near_cache is enabled but has no effect in %s mode: the near-cache branch lives inside the peer-ask path, which only runs in strong mode",
+			mode)
+	}
 }
 
 // validateClusterStorage checks the cluster storage sync settings; extracted

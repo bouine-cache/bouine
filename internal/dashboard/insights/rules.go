@@ -33,6 +33,12 @@ func init() {
 		ruleCDNNotConfigured,
 		ruleCDNAsyncLatency,
 		ruleClusterHopLimitNoEffect,
+		ruleClusterPeerFetchConcurrencyNoEffect,
+		ruleClusterPeerMaxConnsNoEffect,
+		ruleClusterPeerIdleConnNoEffect,
+		ruleClusterPeerTCPFastOpenNoEffect,
+		ruleClusterTLSNoEffect,
+		ruleNearCacheNotStrong,
 		ruleClusterPeerStale,
 		ruleConfigKeyQueryParams,
 		ruleConfigAllowSetCookie,
@@ -736,6 +742,113 @@ func ruleClusterHopLimitNoEffect(data InsightData) *Insight {
 			Title:    fmt.Sprintf("hop_limit=%d has no effect in '%s' mode", data.Config.Cluster.HopLimit, data.Config.Cluster.Mode),
 			Detail:   "Hop limits only apply to strong consistency mode. In other modes, peer fetch is not hop-limited.",
 			Evidence: fmt.Sprintf("hop_limit: %d, mode: %s", data.Config.Cluster.HopLimit, data.Config.Cluster.Mode),
+			Action:   "/dashboard/config",
+		}
+	}
+	return nil
+}
+
+// effectiveModeLabel returns a human-readable label for the current cluster
+// mode, including the single-node case where no cluster listener is set.
+func effectiveModeLabel(data InsightData) string {
+	if data.Config.Listen.Cluster == "" {
+		return "single-node (no listen.cluster)"
+	}
+	return string(data.Config.Cluster.Mode)
+}
+
+// strongModeInactive returns true when peer-fetch and HTTP fan-out are inert:
+// either eventual mode or no cluster listener at all.
+func strongModeInactive(data InsightData) bool {
+	return data.Config.Listen.Cluster == "" || data.Config.Cluster.Mode != config.ClusterModeStrong
+}
+
+func ruleClusterPeerFetchConcurrencyNoEffect(data InsightData) *Insight {
+	if data.Config.Cluster.PeerFetchConcurrency > 0 && strongModeInactive(data) {
+		return &Insight{
+			ID:       "cluster-peer-fetch-concurrency-no-effect",
+			Severity: SeverityMed,
+			Category: CategoryCluster,
+			Title:    fmt.Sprintf("peer_fetch_concurrency=%d has no effect in %s mode", data.Config.Cluster.PeerFetchConcurrency, effectiveModeLabel(data)),
+			Detail:   "Peer fetch concurrency only applies to strong consistency mode. In eventual or single-node mode, there is no peer fetch to bound.",
+			Evidence: fmt.Sprintf("peer_fetch_concurrency: %d, mode: %s", data.Config.Cluster.PeerFetchConcurrency, effectiveModeLabel(data)),
+			Action:   "/dashboard/config",
+		}
+	}
+	return nil
+}
+
+func ruleClusterPeerMaxConnsNoEffect(data InsightData) *Insight {
+	if data.Config.Cluster.PeerMaxConnsPerHost > 0 && strongModeInactive(data) {
+		return &Insight{
+			ID:       "cluster-peer-max-conns-no-effect",
+			Severity: SeverityMed,
+			Category: CategoryCluster,
+			Title:    fmt.Sprintf("peer_max_conns_per_host=%d has no effect in %s mode", data.Config.Cluster.PeerMaxConnsPerHost, effectiveModeLabel(data)),
+			Detail:   "Peer connection pipelining only applies to strong consistency mode. In eventual or single-node mode, there are no peer connections to pipeline.",
+			Evidence: fmt.Sprintf("peer_max_conns_per_host: %d, mode: %s", data.Config.Cluster.PeerMaxConnsPerHost, effectiveModeLabel(data)),
+			Action:   "/dashboard/config",
+		}
+	}
+	return nil
+}
+
+func ruleClusterPeerIdleConnNoEffect(data InsightData) *Insight {
+	if data.Config.Cluster.PeerMaxIdleConnDuration > 0 && strongModeInactive(data) {
+		return &Insight{
+			ID:       "cluster-peer-idle-conn-no-effect",
+			Severity: SeverityMed,
+			Category: CategoryCluster,
+			Title:    fmt.Sprintf("peer_max_idle_conn_duration=%v has no effect in %s mode", data.Config.Cluster.PeerMaxIdleConnDuration, effectiveModeLabel(data)),
+			Detail:   "Peer idle connection duration only applies to strong consistency mode. In eventual or single-node mode, there are no peer connections to keep alive.",
+			Evidence: fmt.Sprintf("peer_max_idle_conn_duration: %v, mode: %s", data.Config.Cluster.PeerMaxIdleConnDuration, effectiveModeLabel(data)),
+			Action:   "/dashboard/config",
+		}
+	}
+	return nil
+}
+
+func ruleClusterPeerTCPFastOpenNoEffect(data InsightData) *Insight {
+	if data.Config.Cluster.PeerTCPFastOpen != nil && *data.Config.Cluster.PeerTCPFastOpen && strongModeInactive(data) {
+		return &Insight{
+			ID:       "cluster-peer-tcp-fast-open-no-effect",
+			Severity: SeverityMed,
+			Category: CategoryCluster,
+			Title:    fmt.Sprintf("peer_tcp_fast_open has no effect in %s mode", effectiveModeLabel(data)),
+			Detail:   "TCP Fast Open on peer dials only applies to strong consistency mode. In eventual or single-node mode, there are no peer-bound dials to optimize.",
+			Evidence: fmt.Sprintf("peer_tcp_fast_open: true, mode: %s", effectiveModeLabel(data)),
+			Action:   "/dashboard/config",
+		}
+	}
+	return nil
+}
+
+func ruleClusterTLSNoEffect(data InsightData) *Insight {
+	tls := data.Config.Cluster.TLS
+	if (tls.CABundle != "" || tls.CertFile != "" || tls.KeyFile != "") && strongModeInactive(data) {
+		return &Insight{
+			ID:       "cluster-tls-no-effect",
+			Severity: SeverityMed,
+			Category: CategoryCluster,
+			Title:    fmt.Sprintf("cluster.tls has no effect in %s mode", effectiveModeLabel(data)),
+			Detail:   "Cluster mTLS secures peer-fetch and HTTP fan-out RPCs, which only run in strong mode. Gossip uses memberlist's own transport.",
+			Evidence: fmt.Sprintf("cluster.tls configured, mode: %s", effectiveModeLabel(data)),
+			Action:   "/dashboard/config",
+		}
+	}
+	return nil
+}
+
+func ruleNearCacheNotStrong(data InsightData) *Insight {
+	nc := data.Config.Experimental.NearCache
+	if nc != nil && nc.Enabled && strongModeInactive(data) {
+		return &Insight{
+			ID:       "near-cache-not-strong-mode",
+			Severity: SeverityMed,
+			Category: CategoryCluster,
+			Title:    fmt.Sprintf("near_cache enabled but has no effect in %s mode", effectiveModeLabel(data)),
+			Detail:   "The experimental near-cache lives inside the peer-ask path, which only runs in strong mode with a live cluster.",
+			Evidence: fmt.Sprintf("near_cache.enabled: true, mode: %s", effectiveModeLabel(data)),
 			Action:   "/dashboard/config",
 		}
 	}

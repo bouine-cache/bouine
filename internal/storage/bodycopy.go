@@ -2,9 +2,9 @@ package storage
 
 import "sync"
 
-// bodyCopySizes lists the buffer sizes pooled for the copies of slab bodies (GetWithBody): powers
-// of two from 256 bytes to 1 MiB, the largest slab slot. A copy takes the first one that fits.
-var bodyCopySizes = [...]int{256, 1024, 4096, 16384, 65536, 262144, 1048576}
+// bodyCopySizes lists the buffer sizes pooled for the copies of slab bodies (GetWithBody).
+// Must match slabSizeClasses in slab_linux.go: a copy takes the first size that fits.
+var bodyCopySizes = [...]int{256, 1024, 2048, 4096, 16384, 65536, 131072, 262144, 1048576}
 
 var bodyCopyPools = newBodyCopyPools()
 

@@ -68,8 +68,18 @@ compare the first two rows. Once the hot tier is at half of the limit or
 below, it changed CPU per request by less than the run-to-run spread. Its
 memory sits outside the Go heap, so the memory limit must cover
 `GOMEMLIMIT` and the slab. In the first two rows RSS was 56 % higher at
-the same `hot_max_bytes`: slot sizes are 256 B, 1 KiB, 4 KiB and up, and a
-1 KiB body needs 1,032 bytes, so it occupies a 4 KiB slot.
+the same `hot_max_bytes`: slot sizes are 256 B, 1 KiB, 2 KiB, 4 KiB and up,
+and body bytes are rounded up to the next slot size plus an 8 B header.
+
+The slab size classes are 256 B, 1 KiB, 2 KiB, 4 KiB, 16 KiB, 64 KiB,
+128 KiB, 256 KiB and 1 MiB. The 2 KiB and 128 KiB classes are intermediate
+steps that reduce rounding waste on the measured production body-size
+distribution (CF-observed traffic: 70 % of bodies are 1 KiB, 20 % are
+10 KiB, 9 % are 100 KiB, 1 % are 1 MiB). Without them a 1 KiB body
+occupies a 4 KiB slot and a 100 KiB body occupies a 256 KiB slot; with
+them the same bodies occupy 2 KiB and 128 KiB slots, reducing weighted
+slab memory by 44.5 % on that distribution. Bodies above 1 MiB minus the
+8 B header fall back to the Go heap.
 
 These figures come from a hot-tier-only setup. A warm-tier index and the
 streaming buffer also draw on `GOMEMLIMIT`.

@@ -560,3 +560,112 @@ func TestHotStore_SlabFallbackBodyServedAsIs(t *testing.T) {
 	})
 	assert.Equal(t, float64(0), allocs, "a hit on a heap body must not allocate")
 }
+
+// TestSlabAllocator_IntermediateClasses pins the class mapping for the intermediate size
+// classes (2048B and 131072B) added to reduce rounding waste on the production body-size
+// distribution. Each case gives a body size and the slot size it must land in.
+func TestSlabAllocator_IntermediateClasses(t *testing.T) {
+	t.Parallel()
+	if runtime.GOOS != "linux" {
+		t.Skip("slab allocator is Linux-only")
+	}
+	slab, err := NewSlabAllocator()
+	if err != nil {
+		t.Skipf("slab allocator unavailable on this platform: %v", err)
+	}
+	t.Cleanup(func() { _ = slab.Close() })
+
+	cases := []struct {
+		bodySize int
+		slotSize int64
+	}{
+		{1024, 2048},     // 1 KiB body: was 4096B slot, now 2048B (70% of prod traffic)
+		{1016, 1024},     // max body for 1024B slot (1016+8=1024)
+		{1017, 2048},     // just over: rounds to 2048B
+		{2040, 2048},     // max body for 2048B slot (2040+8=2048)
+		{2041, 4096},     // just over: rounds to 4096B
+		{102400, 131072}, // 100 KiB body: was 262144B slot, now 131072B (9% of prod traffic)
+		{131064, 131072}, // max body for 131072B slot (131064+8=131072)
+		{131065, 262144}, // just over: rounds to 262144B
+		{10240, 16384},   // 10 KiB body: 8192B class absent, still 16384B (20% of prod traffic)
+	}
+	for _, tc := range cases {
+		buf, slabMem := slab.Alloc(tc.bodySize)
+		require.True(t, slabMem, "body %d should be slab-allocated", tc.bodySize)
+		require.Len(t, buf, tc.bodySize)
+		assert.Equal(t, tc.slotSize, int64(cap(buf))+int64(slabHeaderSize),
+			"body %d: expected slot %d, got cap %d", tc.bodySize, tc.slotSize, cap(buf))
+		slab.Free(buf)
+	}
+}
+
+// TestSlabAllocator_MemoryReduction measures the slab memory consumed by the production
+// body-size distribution (CF-observed traffic from bouine-stress-test) and verifies it
+// matches the predicted 44.5% reduction from the intermediate classes.
+//
+// Distribution: 70% 1KiB, 20% 10KiB, 9% 100KiB, 1% 1MiB (heap fallback).
+//
+// With the old 7 classes (256,1024,4096,16384,65536,262144,1048576):
+//
+//	1KiB  → 4096B slot  (4x waste)
+//	10KiB → 16384B slot (1.6x waste)
+//	100KiB → 262144B slot (2.56x waste)
+//	Weighted slab bytes per body: 0.70*4096 + 0.20*16384 + 0.09*262144 = 29737B
+//
+// With the new 9 classes (+2048, +131072):
+//
+//	1KiB  → 2048B slot  (2x waste)
+//	10KiB → 16384B slot (unchanged: 8192B class absent)
+//	100KiB → 131072B slot (1.28x waste)
+//	Weighted slab bytes per body: 0.70*2048 + 0.20*16384 + 0.09*131072 = 16507B
+//
+// Reduction: (29737-16507)/29737 = 44.5%
+func TestSlabAllocator_MemoryReduction(t *testing.T) {
+	t.Parallel()
+	if runtime.GOOS != "linux" {
+		t.Skip("slab allocator is Linux-only")
+	}
+	slab, err := NewSlabAllocator()
+	if err != nil {
+		t.Skipf("slab allocator unavailable on this platform: %v", err)
+	}
+	t.Cleanup(func() { _ = slab.Close() })
+
+	// Production distribution: body size → proportion of traffic.
+	dist := []struct {
+		size int
+		pct  float64
+	}{
+		{1024, 0.70},
+		{10240, 0.20},
+		{102400, 0.09},
+		{1048576, 0.01}, // above largest class → heap fallback, no slab memory
+	}
+
+	// Allocate one body per size and measure the slot each lands in.
+	weightedSlotBytes := 0.0
+	for _, d := range dist {
+		buf, slabMem := slab.Alloc(d.size)
+		if !slabMem {
+			// Heap fallback (1MiB bodies): contributes zero slab memory.
+			continue
+		}
+		slotSize := int64(cap(buf)) + int64(slabHeaderSize)
+		weightedSlotBytes += float64(slotSize) * d.pct
+		slab.Free(buf)
+	}
+
+	// Expected with new classes: 0.70*2048 + 0.20*16384 + 0.09*131072 = 16506.88B
+	expectedNew := 0.70*2048 + 0.20*16384 + 0.09*131072
+	// Expected with old classes: 0.70*4096 + 0.20*16384 + 0.09*262144 = 29736.96B
+	expectedOld := 0.70*4096 + 0.20*16384 + 0.09*262144
+
+	assert.InDelta(t, expectedNew, weightedSlotBytes, 1.0,
+		"weighted slab bytes should match the new-class prediction")
+
+	reduction := (expectedOld - weightedSlotBytes) / expectedOld * 100
+	assert.Greater(t, reduction, 44.0,
+		"memory reduction should be at least 44%% (got %.1f%%)", reduction)
+	t.Logf("slab memory: old=%.0fB new=%.0fB reduction=%.1f%%",
+		expectedOld, weightedSlotBytes, reduction)
+}

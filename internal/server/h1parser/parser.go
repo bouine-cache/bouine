@@ -843,6 +843,13 @@ func (p *Parser) writeFallThroughResponse(conn net.Conn, ctx *fasthttp.RequestCt
 	writeConn := conn
 	if ctx.Response.IsBodyStream() {
 		writeConn = &idleWriteConn{Conn: conn, budget: p.writeTime}
+		// Flush the head as soon as it is staged instead of batching it with
+		// the body in fasthttp's write bufio: a streamed response's first byte
+		// is TTFB-critical (SSE events, slow-origin fills). Chunked bodies
+		// already flush per chunk inside fasthttp (writeChunk); content-length
+		// framed ones batch to the bufio size, so without this the client
+		// would see nothing until the first body flush or stream end.
+		ctx.Response.ImmediateHeaderFlush = true
 	}
 	if err := conn.SetWriteDeadline(p.nowFunc().Add(p.writeTime)); err != nil {
 		return false, err

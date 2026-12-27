@@ -105,6 +105,17 @@ type Target struct {
 	// Zero while healthy; written by the ejection site, read by the reaper
 	// and MarkHealthy.
 	ejectedAt atomic.Int64
+	// obsCache resolves the per-fetch Prometheus collectors once per
+	// (target, status) instead of paying WithLabelValues' label
+	// concatenation + map read on every fetch — three of those ride the
+	// hot fetch path (active-connections gauge ×2, duration observer ×1),
+	// measurable at multi-k fetch/s. The pool name is threaded by the
+	// caller because targets built by NewTargetForReload never carry a
+	// pool pointer, so the cache key is just the status.
+	obsCache sync.Map // status string -> prometheus.Observer
+	// activeGauge is the fixed-label active-connections gauge for this
+	// target (see obsCache): resolved once, then a pointer load per fetch.
+	activeGauge atomic.Pointer[gaugeAdder]
 }
 
 // passive5xxCountWindow bounds how recent a successful (non-5xx) fetch
@@ -701,8 +712,9 @@ func (p *Pool) fastHandler(conc5xx int) fasthttp.RequestHandler {
 			return
 		}
 
-		t.metrics.incActiveConnection(p.Name, t.addr)
-		defer t.metrics.decActiveConnection(p.Name, t.addr)
+		activeGauge := t.activeGaugeCached(p.Name)
+		activeGauge.Inc()
+		defer activeGauge.Dec()
 		originStart := time.Now()
 
 		// Absolute-form URI assembled from the precomputed scheme://host prefix
@@ -762,7 +774,7 @@ func (p *Pool) fastHandler(conc5xx int) fasthttp.RequestHandler {
 
 		statusCode := resp.StatusCode()
 		statusStr := strconv.Itoa(statusCode)
-		t.metrics.observeRequestDuration(p.Name, t.addr, statusStr, time.Since(originStart).Seconds())
+		t.observer(p.Name, statusStr).Observe(time.Since(originStart).Seconds())
 
 		// Passive health: eject on consecutive 5xx once successes stopped for
 		// the success window; note every success (reset + window advance).
@@ -916,8 +928,9 @@ func (c *PoolFastClient) doSingleFetch(attemptCtx context.Context, req *fasthttp
 		req.UseHostHeader = true
 	}
 
-	t.metrics.incActiveConnection(c.pool.Name, t.addr)
-	defer t.metrics.decActiveConnection(c.pool.Name, t.addr)
+	activeGauge := t.activeGaugeCached(c.pool.Name)
+	activeGauge.Inc()
+	defer activeGauge.Dec()
 	originStart := time.Now()
 
 	// SSE-intent requests go through the stream client (per-read idle read
@@ -952,7 +965,7 @@ func (c *PoolFastClient) doSingleFetch(attemptCtx context.Context, req *fasthttp
 		return err
 	}
 	statusStr := strconv.Itoa(resp.StatusCode())
-	t.metrics.observeRequestDuration(c.pool.Name, t.addr, statusStr, time.Since(originStart).Seconds())
+	t.observer(c.pool.Name, statusStr).Observe(time.Since(originStart).Seconds())
 	// Passive health: eject on consecutive 5xx once successes stopped for the
 	// success window; note every success. A 304 is a success — a conditional
 	// hit means the origin is alive (the revalidation fast path).

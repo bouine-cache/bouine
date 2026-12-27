@@ -3243,7 +3243,15 @@ func (h *Handler) invalidateAndProxy(ctx *fasthttp.RequestCtx) {
 	req := fasthttp.AcquireRequest()
 	defer fasthttp.ReleaseRequest(req)
 	resp := fasthttp.AcquireResponse()
-	defer fasthttp.ReleaseResponse(resp)
+	// On the streaming path the origin response is released in postStreamBody.Close
+	// (after the body is forwarded to the client), matching the streamMissNoCache
+	// lifetime pattern; every other path releases here.
+	streamResp := false
+	defer func() {
+		if !streamResp {
+			fasthttp.ReleaseResponse(resp)
+		}
+	}()
 
 	req.Header.SetMethodBytes(ctx.Method())
 	req.SetRequestURIBytes(h.originURI(ctx.RequestURI()))
@@ -3258,6 +3266,10 @@ func (h *Handler) invalidateAndProxy(ctx *fasthttp.RequestCtx) {
 	}
 	tracing.InjectFastHTTP(fetchCtx, req)
 
+	// Request a streaming origin response body so the common path can forward
+	// origin bytes to the client as they arrive instead of full-buffering first.
+	// Buffer-only paths below recover the full body via resp.Body().
+	resp.StreamBody = true
 	if err := h.doFastFetch(req, resp); err != nil {
 		tracing.RecordError(span, err)
 		// writeUpstreamError first: ctx.Error resets the response, so the attribution headers go
@@ -3266,6 +3278,51 @@ func (h *Handler) invalidateAndProxy(ctx *fasthttp.RequestCtx) {
 		ctx.Response.Header.SetCanonical(header.S2b(header.XCache), header.S2b("MISS"))
 		ctx.SetUserValue(header.XBouineSource, "origin")
 		h.applyResponseRewrites(&ctx.Response.Header)
+		return
+	}
+
+	// Stream the origin body to the client when it is safe to do so: the body
+	// length is known (Content-Length present) and within maxResponseBytes (so the
+	// limit is enforced up front, before any bytes are sent), and the response
+	// cannot be stored (no Content-Location => reusablePostResponse returns false
+	// at its loc check, so skipping maybeStorePostResponseFast is correct). Every
+	// other response keeps the existing full-buffer path below.
+	cl := resp.Header.ContentLength()
+	canStream := resp.IsBodyStream() && // the origin client exposed a body stream
+		cl > 0 &&
+		(h.maxResponseBytes <= 0 || int64(cl) <= h.maxResponseBytes) &&
+		len(resp.Header.Peek(header.ContentLocation)) == 0
+	if canStream {
+		statusCode := resp.StatusCode()
+		dst := &ctx.Response.Header
+		for k, v := range resp.Header.All() {
+			if bytes.Equal(k, []byte(header.XCache)) || bytes.Equal(k, []byte(header.XCacheSourceLegacy)) {
+				continue
+			}
+			dst.AddBytesKV(k, v)
+		}
+		dst.SetCanonical(header.S2b(header.XCache), header.S2b("MISS"))
+		ctx.SetUserValue(header.XBouineSource, "origin")
+		ctx.SetStatusCode(statusCode)
+		h.applyResponseRewrites(dst)
+
+		// Invalidate BEFORE arming the body stream: the stream is consumed after this
+		// handler returns (in the server write loop), which releases resp, so resp must
+		// not be read afterwards. Headers only — the body is streamed, not needed here.
+		// maybeStorePostResponseFast is correctly skipped: reusablePostResponse returns
+		// false without Content-Location, which canStream excludes.
+		if statusCode >= 200 && statusCode < 400 {
+			getRI := requestInfoFromCtx(ctx)
+			getRI.Method = "GET"
+			key := BuildKey(getRI, h.policy)
+			h.invalidateKeys(ctx, resp, key)
+		}
+
+		// Stream the origin body with the origin's fixed-length framing. SetBodyStream
+		// sets Content-Length=cl (fixed-length, not chunked) and fasthttp calls Close on
+		// the stream after writing it — where postStreamBody releases resp.
+		streamResp = true // resp is released in postStreamBody.Close, not the defer above
+		ctx.Response.SetBodyStream(&postStreamBody{resp: resp}, cl)
 		return
 	}
 
@@ -3297,6 +3354,28 @@ func (h *Handler) invalidateAndProxy(ctx *fasthttp.RequestCtx) {
 	if statusCode >= 200 && statusCode < 400 {
 		h.invalidateAfterProxyFast(ctx, resp)
 	}
+}
+
+// postStreamBody forwards an origin response body stream to the client and returns the
+// origin response to its pool once fasthttp has finished writing the body (fasthttp calls
+// Close after the stream is consumed, on both success and error). This mirrors the
+// streamMissNoCache response lifetime: the pooled origin response outlives the handler and
+// is released at body-complete, not when the handler returns.
+type postStreamBody struct {
+	resp     *fasthttp.Response
+	released bool
+}
+
+func (s *postStreamBody) Read(p []byte) (int, error) { return s.resp.BodyStream().Read(p) }
+
+func (s *postStreamBody) Close() error {
+	if s.released {
+		return nil
+	}
+	s.released = true
+	err := s.resp.CloseBodyStream()
+	fasthttp.ReleaseResponse(s.resp)
+	return err
 }
 
 // invalidateAfterProxyFast handles cache invalidation and optional

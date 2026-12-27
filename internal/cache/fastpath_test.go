@@ -1361,7 +1361,7 @@ func TestQualifiesForFastPath_IfRange(t *testing.T) {
 	req.Headers[0] = api.RawHeader{Key: "If-Range", Value: `"etag"`}
 	req.NHeaders = 1
 	req.RecomputeScanFlags()
-	_, ok := qualifiesForFastPath(req)
+	ok := qualifiesForFastPath(req, Directives{})
 	assert.False(t, ok)
 }
 
@@ -1371,7 +1371,7 @@ func TestQualifiesForFastPath_IfMatch(t *testing.T) {
 	req.Headers[0] = api.RawHeader{Key: "If-Match", Value: `"etag"`}
 	req.NHeaders = 1
 	req.RecomputeScanFlags()
-	_, ok := qualifiesForFastPath(req)
+	ok := qualifiesForFastPath(req, Directives{})
 	assert.False(t, ok)
 }
 
@@ -1381,7 +1381,7 @@ func TestQualifiesForFastPath_TransferEncoding(t *testing.T) {
 	req.Headers[0] = api.RawHeader{Key: header.TransferEncoding, Value: "chunked"}
 	req.NHeaders = 1
 	req.RecomputeScanFlags()
-	_, ok := qualifiesForFastPath(req)
+	ok := qualifiesForFastPath(req, Directives{})
 	assert.False(t, ok)
 }
 
@@ -1391,7 +1391,7 @@ func TestQualifiesForFastPath_PragmaNoCache(t *testing.T) {
 	req.Headers[0] = api.RawHeader{Key: header.Pragma, Value: "no-cache"}
 	req.NHeaders = 1
 	req.RecomputeScanFlags()
-	_, ok := qualifiesForFastPath(req)
+	ok := qualifiesForFastPath(req, Directives{})
 	assert.False(t, ok)
 }
 

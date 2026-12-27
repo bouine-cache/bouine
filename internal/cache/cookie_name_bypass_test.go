@@ -127,9 +127,9 @@ func TestCookieNameBypass_NoCookieUnaffected(t *testing.T) {
 	assert.Equal(t, "HIT", respHeader(anon2, header.XCache))
 }
 
-// The fast path must decline requests carrying a listed cookie name so
-// the h1parser falls through to the slow path's bypass branch — but
-// keep serving requests with only unlisted cookies.
+// The fast path must serve requests carrying a listed cookie name through
+// the direct bypass (never a store read) — but keep serving requests with
+// only unlisted cookies from the store.
 func TestCookieNameBypass_FastPathParity(t *testing.T) {
 	t.Parallel()
 	h := testHandlerBypassOnCookieNames(t, origin200("shared"), []string{"session_id"})
@@ -149,8 +149,12 @@ func TestCookieNameBypass_FastPathParity(t *testing.T) {
 	}
 	listed.Headers[0] = api.RawHeader{Key: header.Cookie, Value: "session_id=u"}
 	listed.NHeaders = 1
-	_, ok := fp.TryHit(listed, time.Now())
-	require.False(t, ok, "TryHit must decline a listed-cookie request")
+	resp, ok := fp.TryHit(listed, time.Now())
+	require.True(t, ok, "TryHit must serve a listed-cookie request via the direct bypass")
+	require.NotNil(t, resp)
+	require.Equal(t, "BYPASS", resp.CacheResult)
+	require.Equal(t, string(api.SourceOrigin), resp.Source)
+	fp.Release(resp)
 
 	unlisted := &api.RawRequest{
 		Method:      "GET",
@@ -161,7 +165,7 @@ func TestCookieNameBypass_FastPathParity(t *testing.T) {
 	}
 	unlisted.Headers[0] = api.RawHeader{Key: header.Cookie, Value: "analytics=1"}
 	unlisted.NHeaders = 1
-	resp, ok := fp.TryHit(unlisted, time.Now())
+	resp, ok = fp.TryHit(unlisted, time.Now())
 	require.True(t, ok, "TryHit must serve requests with only unlisted cookies")
 	require.NotNil(t, resp)
 	fp.Release(resp)
@@ -202,6 +206,9 @@ func TestCookieNameBypass_FastPathMultipleCookieLines(t *testing.T) {
 	req.Headers[0] = api.RawHeader{Key: header.Cookie, Value: "analytics=1"}
 	req.Headers[1] = api.RawHeader{Key: header.Cookie, Value: "session_id=u"}
 	req.NHeaders = 2
-	_, ok := fp.TryHit(req, time.Now())
-	require.False(t, ok, "TryHit must decline when a listed cookie hides on the second Cookie line")
+	resp, ok := fp.TryHit(req, time.Now())
+	require.True(t, ok, "TryHit must serve the direct bypass when a listed cookie hides on the second Cookie line")
+	require.NotNil(t, resp)
+	require.Equal(t, "BYPASS", resp.CacheResult)
+	fp.Release(resp)
 }

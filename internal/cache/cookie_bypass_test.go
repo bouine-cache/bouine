@@ -183,7 +183,16 @@ func TestCookieBypass_EmptyCookieDoesNotBypass(t *testing.T) {
 // branch — never serving a stored hit.
 func TestCookieBypass_FastPathDeclinesCookiedRequests(t *testing.T) {
 	t.Parallel()
-	h := testHandlerBypassOnCookie(t, origin200("shared"))
+	// The origin returns per-path content so a wrong store serve is
+	// detectable: the anonymous request populates /fp with "shared", the
+	// cookied direct fetch must answer "origin-bypass", never the stored copy.
+	h := testHandlerBypassOnCookie(t, func(ctx *fasthttp.RequestCtx) {
+		if string(ctx.Path()) == "/bypass" {
+			_, _ = ctx.Write([]byte("origin-bypass"))
+			return
+		}
+		origin200("shared")(ctx)
+	})
 
 	// Populate the store via the slow path.
 	anon := testCtx("GET", "http://example.com/fp")
@@ -192,18 +201,24 @@ func TestCookieBypass_FastPathDeclinesCookiedRequests(t *testing.T) {
 
 	fp := NewFastPathHandler(h)
 
-	// Cookied request: TryHit must decline.
+	// Cookied request: TryHit serves the direct bypass — fetched from the
+	// origin, never the store — with BYPASS attribution.
 	cookied := &api.RawRequest{
 		Method:      "GET",
-		Path:        "/fp",
+		Path:        "/bypass",
 		Host:        "example.com",
 		Scheme:      "http",
 		HTTPVersion: "HTTP/1.1",
 	}
 	cookied.Headers[0] = api.RawHeader{Key: header.Cookie, Value: "sid=u"}
 	cookied.NHeaders = 1
-	_, ok := fp.TryHit(cookied, time.Now())
-	require.False(t, ok, "TryHit must decline a cookied request on a bypass_on_cookie route")
+	resp, ok := fp.TryHit(cookied, time.Now())
+	require.True(t, ok, "TryHit must serve a cookied request via the direct bypass")
+	require.NotNil(t, resp)
+	require.Equal(t, "BYPASS", resp.CacheResult)
+	require.Equal(t, string(api.SourceOrigin), resp.Source)
+	require.Equal(t, "origin-bypass", string(resp.Buffers[2]))
+	fp.Release(resp)
 
 	// Anonymous request: TryHit serves the stored hit.
 	anonReq := &api.RawRequest{
@@ -213,7 +228,7 @@ func TestCookieBypass_FastPathDeclinesCookiedRequests(t *testing.T) {
 		Scheme:      "http",
 		HTTPVersion: "HTTP/1.1",
 	}
-	resp, ok := fp.TryHit(anonReq, time.Now())
+	resp, ok = fp.TryHit(anonReq, time.Now())
 	require.True(t, ok)
 	require.NotNil(t, resp)
 	fp.Release(resp)

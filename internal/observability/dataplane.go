@@ -915,7 +915,7 @@ func (m *DataPlaneMetrics) FastHTTPMiddleware(next fasthttp.RequestHandler) fast
 
 		elapsed := time.Since(start)
 		dur := elapsed.Seconds()
-		bytesOut := float64(len(ctx.Response.Body()))
+		bytesOut := responseBytesOut(&ctx.Response)
 
 		m.recordFastHTTPMetrics(statusCode, status, pool, class, cacheResult, source, dur, bytesOut)
 
@@ -925,6 +925,24 @@ func (m *DataPlaneMetrics) FastHTTPMiddleware(next fasthttp.RequestHandler) fast
 			m.logFastHTTPAccess(ctx, cacheResult, class, elapsed, statusCode)
 		}
 	}
+}
+
+// responseBytesOut reports the response body size for metrics and access logs
+// without ever materializing a streamed body. fasthttp's Response.Body() reads
+// the whole stream into memory first: on an endless stream (SSE) it blocks
+// forever, and on any streamed miss it delays the socket write until the body
+// completes, so the client's first byte waits for the full body. For buffered
+// responses the body is already in memory and the exact size is returned; for
+// streamed ones the declared Content-Length is exact for content-length framed
+// fills, and chunked/unknown-length streams (SSE, compressed fills) report 0.
+func responseBytesOut(resp *fasthttp.Response) float64 {
+	if resp.IsBodyStream() {
+		if cl := resp.Header.ContentLength(); cl >= 0 {
+			return float64(cl)
+		}
+		return 0
+	}
+	return float64(len(resp.Body()))
 }
 
 // unknownCacheResult classifies empty or unrecognised X-Cache bytes: empty
@@ -1048,7 +1066,7 @@ func (m *DataPlaneMetrics) buildFastHTTPAccessLogAttrs(ctx *fasthttp.RequestCtx,
 		"path", string(ctx.Path()),
 		"proto", "HTTP/1.1",
 		"status", status,
-		"bytes_out", len(ctx.Response.Body()),
+		"bytes_out", int(responseBytesOut(&ctx.Response)),
 		"dur_ms", elapsed.Milliseconds(),
 		"remote", ctx.RemoteAddr().String(),
 		"cache_status", cacheResult,

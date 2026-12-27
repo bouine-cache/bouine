@@ -38,3 +38,8 @@ func (s *SlabAllocator) FreeBatch(_ [][]byte) {}
 func (s *SlabAllocator) Stats() (allocs, frees, fallback int64) {
 	return s.allocs.Load(), s.frees.Load(), s.fallback.Load()
 }
+
+// slabHeaderSize mirrors the Linux slab header (slab_linux.go) so
+// platform-shared tests typecheck off Linux; the value is only ever
+// asserted in Linux-gated test bodies (the tests skip off Linux).
+const slabHeaderSize = 8

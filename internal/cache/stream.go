@@ -227,6 +227,22 @@ func (h *Handler) releaseFetchSlotEarly(sf *streamFetchResult) {
 // streamChunkSize bounds the per-stream scratch; SSE events are small and flush immediately.
 const streamChunkSize = 32 * 1024
 
+// stageBodyStreamWriter installs sw as the streamed response body while keeping
+// the staged Content-Length. fasthttp's SetBodyStreamWriter resets the response
+// to chunked framing (ContentLength -1): for responses whose length the origin
+// declared, that silently rewrites the client contract (a Content-Length fill
+// becomes Transfer-Encoding: chunked) and pays the chunk framing plus a
+// terminator write on every response. Restoring the declared length keeps
+// identity framing; genuinely unknown lengths (SSE, compressed fills, chunked
+// origins: ContentLength < 0) stay chunked.
+func stageBodyStreamWriter(ctx *fasthttp.RequestCtx, sw fasthttp.StreamWriter) {
+	cl := ctx.Response.Header.ContentLength()
+	ctx.Response.SetBodyStreamWriter(sw)
+	if cl >= 0 {
+		ctx.Response.Header.SetContentLength(cl)
+	}
+}
+
 // streamCopyFlush copies r into w, flushing after every write so each event crosses the
 // SetBodyStreamWriter pipe immediately — without it the 4 KiB bufio buffer batches them.
 func streamCopyFlush(w *bufio.Writer, r io.Reader) error {
@@ -301,6 +317,14 @@ func (h *Handler) streamBypass(ctx *fasthttp.RequestCtx, xCacheHeader string) {
 		}
 		dst.AddBytesKV(k, v)
 	}
+	// AddBytesKV copies raw lines only: it parses a Content-Length line but
+	// leaves the framing field untouched for chunked/length-unknown origins
+	// (Transfer-Encoding is not special-cased), so the fresh response's unset
+	// state would survive into the stream staging. Carry the origin's framing
+	// like CopyToFastHTTP does for the miss paths (-2, neither CL nor TE,
+	// included: it stays unset and the stream writer keeps its chunked
+	// default, matching main).
+	dst.SetContentLength(sf.resp.Header.ContentLength())
 	dst.SetCanonical(header.S2b(header.XCache), header.S2b(xCacheHeader))
 	ctx.SetUserValue(header.XBouineSource, "origin")
 	ctx.SetStatusCode(sf.StatusCode)
@@ -326,7 +350,7 @@ func (h *Handler) streamBypass(ctx *fasthttp.RequestCtx, xCacheHeader string) {
 
 	// Flush per chunk so events and small bodies deliver immediately instead of batching.
 	bodyStream := sf.resp.BodyStream()
-	ctx.Response.SetBodyStreamWriter(func(w *bufio.Writer) {
+	stageBodyStreamWriter(ctx, func(w *bufio.Writer) {
 		if writeErr := streamCopyFlush(w, bodyStream); writeErr != nil {
 			h.logger.Debug("stream bypass: body copy error",
 				"upstream_pool", h.logUpstreamPool(), "route", h.routeName,
@@ -952,7 +976,7 @@ func (h *Handler) streamMissTee(
 	buf := streamBufPool.Get().(*bytes.Buffer)
 	buf.Reset()
 
-	ctx.Response.SetBodyStreamWriter(func(w *bufio.Writer) {
+	stageBodyStreamWriter(ctx, func(w *bufio.Writer) {
 		h.teeStreamToClientCompress(w, bodyStream, buf, sf, inflight, finalStoreKey, primaryKey, ri, resMap, fillTTL, fc)
 	})
 }
@@ -1258,7 +1282,7 @@ func publishInflightErr(inflight *inflightStream, err error) {
 // (publishStreamUnshareable) before calling — no shareable result exists.
 func (h *Handler) streamMissNoCache(ctx *fasthttp.RequestCtx, sf *streamFetchResult) {
 	bodyStream := sf.resp.BodyStream()
-	ctx.Response.SetBodyStreamWriter(func(w *bufio.Writer) {
+	stageBodyStreamWriter(ctx, func(w *bufio.Writer) {
 		if writeErr := streamCopyFlush(w, bodyStream); writeErr != nil {
 			h.logger.Debug("stream miss: body copy error (no cache)",
 				"upstream_pool", h.logUpstreamPool(), "route", h.routeName,

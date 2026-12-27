@@ -44,6 +44,12 @@ func (h *Handler) handleSSE(ctx *fasthttp.RequestCtx) {
 		}
 		dst.AddBytesKV(k, v)
 	}
+	// AddBytesKV copies raw lines only and does not parse Transfer-Encoding,
+	// so a chunked origin would leave the framing field at the fresh response's
+	// unset state instead of the origin's — carry the origin's framing like
+	// CopyToFastHTTP does on the miss paths (-2, neither CL nor TE, included:
+	// it stays unset and the stream writer keeps its chunked default).
+	dst.SetContentLength(sf.resp.Header.ContentLength())
 	dst.SetCanonical(header.S2b(header.XCache), header.S2b("BYPASS"))
 	ctx.SetUserValue(header.XBouineSource, "origin")
 	ctx.SetStatusCode(sf.StatusCode)
@@ -73,7 +79,7 @@ func (h *Handler) handleSSE(ctx *fasthttp.RequestCtx) {
 
 	// Flush after every chunk so each event crosses the pipe as soon as it arrives.
 	bodyStream := sf.resp.BodyStream()
-	ctx.Response.SetBodyStreamWriter(func(w *bufio.Writer) {
+	stageBodyStreamWriter(ctx, func(w *bufio.Writer) {
 		err := streamCopyFlush(w, bodyStream)
 		if err != nil {
 			h.logger.Debug("sse stream: body copy error",

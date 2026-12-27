@@ -139,3 +139,50 @@ func TestFallThrough_BufferedResponseKeepsSingleArm(t *testing.T) {
 	assert.Equal(t, int64(1), counting.arms.Load(),
 		"a buffered response must arm the write deadline exactly once")
 }
+
+// TestFallThrough_StreamedResponseFlushesHeadBeforeBody pins the TTFB contract
+// for streamed fall-through responses (SSE events, slow-origin fills): the
+// response head must reach the client as soon as it is staged, not batched
+// with the body in fasthttp's write bufio. Without the immediate header flush
+// a slow or endless body stream holds the head hostage — the client sees
+// nothing until the first body flush or stream end (a slow origin turns TTFB
+// into full-body time; SSE delivers nothing at all).
+func TestFallThrough_StreamedResponseFlushesHeadBeforeBody(t *testing.T) {
+	t.Parallel()
+
+	streamParked := make(chan struct{})
+	release := make(chan struct{})
+	defer close(release)
+
+	handler := func(ctx *fasthttp.RequestCtx) {
+		ctx.Response.Header.Set(header.ContentType, "text/event-stream")
+		ctx.SetStatusCode(200)
+		ctx.Response.SetBodyStreamWriter(func(w *bufio.Writer) {
+			close(streamParked)
+			<-release // hold the body open like a slow origin
+		})
+	}
+
+	parser := New(nil, handler, WithNowFunc(time.Now))
+	clientConn, serverConn := dialTCPPair(t)
+	defer clientConn.Close()
+
+	go func() {
+		_, _, _ = parser.handleFallThrough(serverConn, sseRawReq(), nil)
+		_ = serverConn.Close()
+	}()
+
+	select {
+	case <-streamParked:
+	case <-time.After(5 * time.Second):
+		t.Fatal("body stream never started")
+	}
+
+	// The head must already be on the wire while the body is parked.
+	clientConn.SetReadDeadline(time.Now().Add(3 * time.Second))
+	buf := make([]byte, 256)
+	n, err := clientConn.Read(buf)
+	require.NoError(t, err, "no head bytes while the body stream is parked: TTFB waits on the body")
+	assert.Contains(t, string(buf[:n]), "HTTP/1.1 200 OK",
+		"the head must flush before the body stream produces bytes")
+}

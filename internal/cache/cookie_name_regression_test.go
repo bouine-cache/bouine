@@ -117,9 +117,9 @@ func TestCookieBypass_PresenceTriggerMultiLineWire(t *testing.T) {
 	assertBypass(t, ctx2, "presence trigger with empty first Cookie line")
 }
 
-// Regression: fast-path decline parity for the multi-line shape —
-// cookieBypassTriggeredRaw walks each line; the slow path must agree
-// on the same wire bytes (the pair is what a fall-through exercises).
+// Regression: direct-bypass parity for the multi-line shape —
+// cookieBypassTriggeredRaw walks each line; a listed cookie on the
+// second line must trigger the direct bypass, never a store read.
 func TestCookieNameBypass_FastPathDeclinesMultiLineAndSlowPathAgrees(t *testing.T) {
 	t.Parallel()
 	h := testHandlerBypassOnCookieNames(t, origin200("shared"), []string{"session_id"})
@@ -133,8 +133,11 @@ func TestCookieNameBypass_FastPathDeclinesMultiLineAndSlowPathAgrees(t *testing.
 	raw.Headers[0] = api.RawHeader{Key: header.Cookie, Value: "analytics=1"}
 	raw.Headers[1] = api.RawHeader{Key: header.Cookie, Value: "session_id=u"}
 	raw.NHeaders = 2
-	_, ok := fp.TryHit(raw, time.Now())
-	require.False(t, ok, "fast path must decline the listed cookie on the second line")
+	resp, ok := fp.TryHit(raw, time.Now())
+	require.True(t, ok, "fast path must serve the direct bypass for the listed cookie on the second line")
+	require.NotNil(t, resp)
+	require.Equal(t, "BYPASS", resp.CacheResult)
+	fp.Release(resp)
 }
 
 func testCookieBypassHandler(t *testing.T) *Handler {

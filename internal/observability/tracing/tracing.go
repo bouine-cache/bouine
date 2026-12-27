@@ -41,6 +41,14 @@ const otelUserValueKey = "otel.ctx"
 // per fetch on the miss path.
 var tracerEnabled atomic.Bool
 
+// Enabled reports whether InitTracer configured a real exporter. Data-plane
+// fast paths read it to decline spans they cannot parent correctly (no
+// middleware ran to extract the client context); the middleware itself keeps
+// its own zero-alloc inline check.
+func Enabled() bool {
+	return tracerEnabled.Load()
+}
+
 // hoistMode records what InitTracer's sampler deterministically drops, so the
 // middleware and origin-span helpers skip attribute building and the SDK Start
 // call for requests the sampler provably will not record. It is the mirror of

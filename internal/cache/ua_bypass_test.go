@@ -251,7 +251,16 @@ func TestUABypass_InvalidatingMethodStillInvalidates(t *testing.T) {
 // keep the normal fast path.
 func TestUABypass_FastPathDeclinesMatchingRequests(t *testing.T) {
 	t.Parallel()
-	h := testHandlerBypassOnUA(t, []string{"*ShoppingFeedBot*"}, origin200("shared"))
+	// Per-path origin content: the stored /fp body is "shared"; a matching-UA
+	// direct fetch on /bypass must answer "origin-bypass", proving the serve
+	// never came from the store.
+	h := testHandlerBypassOnUA(t, []string{"*ShoppingFeedBot*"}, func(ctx *fasthttp.RequestCtx) {
+		if string(ctx.Path()) == "/bypass" {
+			_, _ = ctx.Write([]byte("origin-bypass"))
+			return
+		}
+		origin200("shared")(ctx)
+	})
 
 	// Populate the store via the slow path.
 	anon := testCtx("GET", "http://example.com/fp")
@@ -260,18 +269,23 @@ func TestUABypass_FastPathDeclinesMatchingRequests(t *testing.T) {
 
 	fp := NewFastPathHandler(h)
 
-	// Matching UA: TryHit must decline.
+	// Matching UA: TryHit serves the direct bypass with BYPASS attribution.
 	matching := &api.RawRequest{
 		Method:      "GET",
-		Path:        "/fp",
+		Path:        "/bypass",
 		Host:        "example.com",
 		Scheme:      "http",
 		HTTPVersion: "HTTP/1.1",
 	}
 	matching.Headers[0] = api.RawHeader{Key: header.UserAgent, Value: "ShoppingFeedBot/1.0"}
 	matching.NHeaders = 1
-	_, ok := fp.TryHit(matching, time.Now())
-	require.False(t, ok, "TryHit must decline a matching-UA request on a bypass_on_user_agent route")
+	resp, ok := fp.TryHit(matching, time.Now())
+	require.True(t, ok, "TryHit must serve a matching-UA request via the direct bypass")
+	require.NotNil(t, resp)
+	require.Equal(t, "BYPASS", resp.CacheResult)
+	require.Equal(t, string(api.SourceOrigin), resp.Source)
+	require.Equal(t, "origin-bypass", string(resp.Buffers[2]))
+	fp.Release(resp)
 
 	// Non-matching UA: TryHit serves the stored hit.
 	other := &api.RawRequest{
@@ -283,7 +297,7 @@ func TestUABypass_FastPathDeclinesMatchingRequests(t *testing.T) {
 	}
 	other.Headers[0] = api.RawHeader{Key: header.UserAgent, Value: "Googlebot/2.1"}
 	other.NHeaders = 1
-	resp, ok := fp.TryHit(other, time.Now())
+	resp, ok = fp.TryHit(other, time.Now())
 	require.True(t, ok)
 	require.NotNil(t, resp)
 	fp.Release(resp)

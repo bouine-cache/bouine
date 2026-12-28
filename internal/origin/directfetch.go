@@ -166,7 +166,13 @@ func (t *Target) directFetchOnce(p *Pool, fr api.DirectFetchRequest, allowIdle b
 		}
 		return nil, hr.readAny, err
 	}
-	lines := hr.buf[hr.lineEnd : hr.headEnd-len(crlfcrlf)]
+	// A bare status line (a head with zero header lines) inverts the slice
+	// bounds; an empty lines slice covers it.
+	headEnd := hr.headEnd - len(crlfcrlf)
+	var lines []byte
+	if headEnd > hr.lineEnd {
+		lines = hr.buf[hr.lineEnd:headEnd]
+	}
 
 	cl, te, eventStream, originClose, clDup := scanDirectHead(lines)
 	if clDup {

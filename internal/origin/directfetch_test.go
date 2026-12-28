@@ -206,6 +206,26 @@ func TestDirectFetch_ShapeDeclines(t *testing.T) {
 	}
 }
 
+// TestDirectFetch_BareStatusLine pins the zero-header-lines head: a bare
+// status line must decline by shape (no Content-Length), never panic on the
+// inverted head slice.
+func TestDirectFetch_BareStatusLine(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		resp   string
+		status int
+	}{
+		{"HTTP/1.1 200 OK\r\n\r\n", 200},
+		{"HTTP/1.1 204 No Content\r\n\r\n", 204},
+	} {
+		ro := newRawOrigin(t, func([]byte) []byte { return []byte(tc.resp) })
+		c := directPool(t, ro.ln.Addr().String())
+		res, err := c.DoDirectFetch(directReq("/bare", 1024))
+		require.ErrorIs(t, err, api.ErrDirectFetchShape, "bare head: %q", tc.resp)
+		assert.Equal(t, tc.status, res.Status)
+	}
+}
+
 func TestDirectFetch_TruncatedBody(t *testing.T) {
 	t.Parallel()
 	// Truncation is EOF mid-body: a one-shot origin that closes after the

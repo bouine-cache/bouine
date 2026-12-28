@@ -12,12 +12,9 @@ import (
 	"github.com/valyala/fasthttp"
 )
 
-// TestPoolFetchMetrics_CachedObservers pins the origin-fetch metrics fast
-// path: the per-target observer cache must resolve the SAME canonical
-// Prometheus children that WithLabelValues resolves (so no series diverges),
-// and real fetches through the pool must still record every request in the
-// duration histogram with the active-connections gauge returning to zero —
-// the behavior the three WithLabelValues calls per fetch used to provide.
+// TestPoolFetchMetrics_CachedObservers pins the observer cache resolving the
+// same canonical Prometheus children WithLabelValues resolves, and real
+// fetches still recording with the gauge returning to zero.
 func TestPoolFetchMetrics_CachedObservers(t *testing.T) {
 	t.Parallel()
 

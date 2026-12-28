@@ -134,37 +134,26 @@ func (m *Metrics) observeRequestDuration(pool, target, status string, dur float6
 	m.RequestDuration.WithLabelValues(pool, target, status).Observe(dur)
 }
 
-// noopObserver is the nil-Metrics stand-in for the per-status duration
-// observer (see Target.observer).
+// noopObserver is the nil-Metrics stand-in for Target.observer.
 type noopObserver struct{}
 
 func (noopObserver) Observe(float64) {}
 
-// gaugeAdder is the active-connections gauge narrowed to the methods the
-// fetch path uses (Inc + Dec). prometheus.Gauge satisfies it; the narrow
-// local shape keeps the nil-Metrics stand-in free of the client_model
-// dependency that depguard forbids in this layer.
+// gaugeAdder is the gauge surface the fetch path uses; the narrow local shape
+// keeps the nil-Metrics stand-in free of the client_model depguard ban.
 type gaugeAdder interface {
 	Inc()
 	Dec()
 }
 
-// noopGauge is the nil-Metrics stand-in for the active-connections gauge
-// (see Target.activeGaugeCached).
+// noopGauge is the nil-Metrics stand-in for Target.activeGaugeCached.
 type noopGauge struct{}
 
 func (noopGauge) Inc() {}
 func (noopGauge) Dec() {}
 
-// observer returns the per-status origin-duration observer for fetches
-// against this target, resolving WithLabelValues once per status and caching
-// the result on the target. The hot fetch path calls this per request; the
-// label concatenation + map read inside WithLabelValues is measurable at
-// multi-k fetch/s, and the first call per (target, status) already yields the
-// canonical vec child, so a benign race on the cache miss resolves to the
-// same observer. poolName is threaded by the caller because reload-built
-// targets never carry a pool pointer. Nil or unregistered Metrics yield a
-// no-op observer.
+// observer returns the cached per-status duration observer (canonical vec
+// child, so the cache-miss race is benign); nil-Metrics yields a no-op.
 func (t *Target) observer(poolName, status string) prometheus.Observer {
 	if t.metrics == nil || t.metrics.RequestDuration == nil {
 		return noopObserver{}
@@ -176,10 +165,8 @@ func (t *Target) observer(poolName, status string) prometheus.Observer {
 	return obs.(prometheus.Observer)
 }
 
-// activeGaugeCached returns the fixed-label active-connections gauge for
-// this target, resolved once and cached (see observer). The fetch path
-// calls it twice per fetch (Inc + deferred Dec); caching removes both
-// WithLabelValues resolutions.
+// activeGaugeCached returns the fixed-label active-connections gauge, cached
+// (the fetch path calls it twice per fetch).
 func (t *Target) activeGaugeCached(poolName string) gaugeAdder {
 	if t.metrics == nil || t.metrics.ActiveConnections == nil {
 		return noopGauge{}

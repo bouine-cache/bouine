@@ -105,16 +105,10 @@ type Target struct {
 	// Zero while healthy; written by the ejection site, read by the reaper
 	// and MarkHealthy.
 	ejectedAt atomic.Int64
-	// obsCache resolves the per-fetch Prometheus collectors once per
-	// (target, status) instead of paying WithLabelValues' label
-	// concatenation + map read on every fetch — three of those ride the
-	// hot fetch path (active-connections gauge ×2, duration observer ×1),
-	// measurable at multi-k fetch/s. The pool name is threaded by the
-	// caller because targets built by NewTargetForReload never carry a
-	// pool pointer, so the cache key is just the status.
+	// obsCache caches the per-status duration observer (pool name threaded by
+	// the caller — reload-built targets carry no pool pointer).
 	obsCache sync.Map // status string -> prometheus.Observer
-	// activeGauge is the fixed-label active-connections gauge for this
-	// target (see obsCache): resolved once, then a pointer load per fetch.
+	// activeGauge is the fixed-label active-connections gauge, resolved once.
 	activeGauge atomic.Pointer[gaugeAdder]
 }
 

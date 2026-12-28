@@ -57,8 +57,7 @@ func newStreamCLHandler(t *testing.T, upstream fasthttp.RequestHandler, contentL
 	})
 }
 
-// Known Content-Length, within maxResponseBytes, no Content-Location => the origin body is
-// streamed to the client (not full-buffered) and delivered intact with fixed-length framing.
+// Known CL, within cap, no Content-Location => streamed with fixed-length framing.
 func TestInvalidateAndProxyStreamsKnownLengthBody(t *testing.T) {
 	t.Parallel()
 	body := strings.Repeat("z", 2048)
@@ -86,8 +85,7 @@ func TestInvalidateAndProxyStreamsKnownLengthBody(t *testing.T) {
 	assert.NotContains(t, raw, "Transfer-Encoding: chunked", "known-length body should not be chunked")
 }
 
-// Content-Location present => canStream false => the existing full-buffer path must still
-// deliver the body correctly (reusable-POST storage needs the buffered body).
+// Content-Location present => the full-buffer path (reusable-POST storage).
 func TestInvalidateAndProxyBuffersWhenContentLocation(t *testing.T) {
 	t.Parallel()
 	body := strings.Repeat("w", 1024)
@@ -106,7 +104,7 @@ func TestInvalidateAndProxyBuffersWhenContentLocation(t *testing.T) {
 	assert.Equal(t, body, respBody(ctx), "buffer path must still deliver the body")
 }
 
-// Over maxResponseBytes with a known Content-Length => clean 502 before any streaming.
+// Over maxResponseBytes with a known CL => clean 502 before any streaming.
 func TestInvalidateAndProxyOverMaxKnownLength502(t *testing.T) {
 	t.Parallel()
 	body := strings.Repeat("x", 2048)

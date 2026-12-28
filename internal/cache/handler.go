@@ -3243,9 +3243,8 @@ func (h *Handler) invalidateAndProxy(ctx *fasthttp.RequestCtx) {
 	req := fasthttp.AcquireRequest()
 	defer fasthttp.ReleaseRequest(req)
 	resp := fasthttp.AcquireResponse()
-	// On the streaming path the origin response is released in postStreamBody.Close
-	// (after the body is forwarded to the client), matching the streamMissNoCache
-	// lifetime pattern; every other path releases here.
+	// The streaming path hands resp's release to postStreamBody.Close; the
+	// deferred release below covers every other exit.
 	streamResp := false
 	defer func() {
 		if !streamResp {
@@ -3266,9 +3265,8 @@ func (h *Handler) invalidateAndProxy(ctx *fasthttp.RequestCtx) {
 	}
 	tracing.InjectFastHTTP(fetchCtx, req)
 
-	// Request a streaming origin response body so the common path can forward
-	// origin bytes to the client as they arrive instead of full-buffering first.
-	// Buffer-only paths below recover the full body via resp.Body().
+	// StreamBody lets the common path forward origin bytes as they arrive;
+	// buffer-only paths below still recover the body via resp.Body().
 	resp.StreamBody = true
 	if err := h.doFastFetch(req, resp); err != nil {
 		tracing.RecordError(span, err)
@@ -3281,12 +3279,9 @@ func (h *Handler) invalidateAndProxy(ctx *fasthttp.RequestCtx) {
 		return
 	}
 
-	// Stream the origin body to the client when it is safe to do so: the body
-	// length is known (Content-Length present) and within maxResponseBytes (so the
-	// limit is enforced up front, before any bytes are sent), and the response
-	// cannot be stored (no Content-Location => reusablePostResponse returns false
-	// at its loc check, so skipping maybeStorePostResponseFast is correct). Every
-	// other response keeps the existing full-buffer path below.
+	// Streaming is safe only with a known, within-cap length and no
+	// Content-Location (reusablePostResponse is then false at its loc check,
+	// so skipping the store path below is correct).
 	cl := resp.Header.ContentLength()
 	canStream := resp.IsBodyStream() && // the origin client exposed a body stream
 		cl > 0 &&
@@ -3306,11 +3301,8 @@ func (h *Handler) invalidateAndProxy(ctx *fasthttp.RequestCtx) {
 		ctx.SetStatusCode(statusCode)
 		h.applyResponseRewrites(dst)
 
-		// Invalidate BEFORE arming the body stream: the stream is consumed after this
-		// handler returns (in the server write loop), which releases resp, so resp must
-		// not be read afterwards. Headers only — the body is streamed, not needed here.
-		// maybeStorePostResponseFast is correctly skipped: reusablePostResponse returns
-		// false without Content-Location, which canStream excludes.
+		// Hazard: SetBodyStream below arms resp's release for after this
+		// handler returns — every resp read must happen before it.
 		if statusCode >= 200 && statusCode < 400 {
 			getRI := requestInfoFromCtx(ctx)
 			getRI.Method = "GET"

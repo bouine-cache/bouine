@@ -183,9 +183,7 @@ func TestCookieBypass_EmptyCookieDoesNotBypass(t *testing.T) {
 // branch — never serving a stored hit.
 func TestCookieBypass_FastPathDeclinesCookiedRequests(t *testing.T) {
 	t.Parallel()
-	// The origin returns per-path content so a wrong store serve is
-	// detectable: the anonymous request populates /fp with "shared", the
-	// cookied direct fetch must answer "origin-bypass", never the stored copy.
+	// Per-path origin content makes a wrong store serve detectable.
 	h := testHandlerBypassOnCookie(t, func(ctx *fasthttp.RequestCtx) {
 		if string(ctx.Path()) == "/bypass" {
 			_, _ = ctx.Write([]byte("origin-bypass"))
@@ -201,8 +199,7 @@ func TestCookieBypass_FastPathDeclinesCookiedRequests(t *testing.T) {
 
 	fp := NewFastPathHandler(h)
 
-	// Cookied request: TryHit serves the direct bypass — fetched from the
-	// origin, never the store — with BYPASS attribution.
+	// Cookied request: served direct from the origin, never the store.
 	cookied := &api.RawRequest{
 		Method:      "GET",
 		Path:        "/bypass",

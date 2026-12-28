@@ -2237,9 +2237,16 @@ func TestBuildRouter_DisabledPoolRoute_NoFastPath(t *testing.T) {
 	require.False(t, ok, "a disabled route must never serve from the fast path")
 	assert.Nil(t, resp)
 
-	// Enabled route: reached through its registered handler (miss — store is empty).
-	_, ok = rfp.TryHit(rawReq("GET", "/x", "on.example.com"), time.Now())
-	assert.False(t, ok)
+	// Enabled route: reached through its registered handler. A direct-miss
+	// capable route answers the miss itself — against this unreachable test
+	// origin that is the upstream-error surface (502 MISS), not a decline.
+	resp2, ok := rfp.TryHit(rawReq("GET", "/x", "on.example.com"), time.Now())
+	if ok {
+		assert.Equal(t, fasthttp.StatusBadGateway, resp2.StatusCode)
+		assert.Equal(t, "MISS", resp2.CacheResult)
+		return
+	}
+	assert.Nil(t, resp2, "a decline must carry no response")
 }
 
 // rawReq builds the api.RawRequest shape TryHit consumes (mirrors internal/server's helper).

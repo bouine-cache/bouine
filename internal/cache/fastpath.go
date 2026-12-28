@@ -224,6 +224,12 @@ func (f *FastPathHandler) tryHit(req *api.RawRequest, reqCC Directives, now time
 	key := buildKeyFromRaw(req, f.policy)
 	obj, body, src := f.get(ctx, key)
 	if obj == nil {
+		// A pure single-node miss can be fetched and served on the parser
+		// goroutine (the direct-bypass path's fetch twin) before the
+		// fall-through; every other shape keeps tryPeerFetch's flow.
+		if f.missDirectOwner() && missQualifiesDirect(req, reqCC) {
+			return f.tryMissDirect(req, key, now)
+		}
 		// Local miss: a strong-cluster node asks the owner before falling through.
 		return f.tryPeerFetch(ctx, req, key, now, reqCC)
 	}

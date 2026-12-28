@@ -141,10 +141,10 @@ func newUnstorableHarness(t *testing.T, cacheControl string) *unstorableHarness 
 	store := storage.NewHotStore(storage.HotConfig{MaxBytes: 1 << 20, NumShards: 2})
 	t.Cleanup(func() { store.Close(context.Background()) })
 	x.h = NewHandler(HandlerConfig{
-		Upstream:            x.origin,
-		FastClient:          &testFastClient{handler: x.origin},
-		Store:               store,
-		MaxFetchConcurrency: 64,
+		Upstream:   x.origin,
+		FastClient: &testFastClient{handler: x.origin},
+		Store:      store,
+		FetchSem:   make(chan struct{}, 64),
 	})
 	t.Cleanup(func() { x.h.Close(context.Background()) })
 	return x
@@ -482,10 +482,10 @@ func TestFetchAndStore_MemoSelfHealsOnStorableFlip(t *testing.T) {
 		store := storage.NewHotStore(storage.HotConfig{MaxBytes: 1 << 20, NumShards: 2})
 		defer store.Close(context.Background())
 		h := NewHandler(HandlerConfig{
-			Upstream:            origin,
-			FastClient:          &testFastClient{handler: origin},
-			Store:               store,
-			MaxFetchConcurrency: 64,
+			Upstream:   origin,
+			FastClient: &testFastClient{handler: origin},
+			Store:      store,
+			FetchSem:   make(chan struct{}, 64),
 		})
 		defer h.Close(context.Background())
 

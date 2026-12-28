@@ -440,12 +440,12 @@ func TestRuleConfigPoolNoTimeout(t *testing.T) {
 func TestRuleConfigPoolNoMaxConnections(t *testing.T) {
 	t.Parallel()
 	cfg := baseConfig()
-	cfg.UpstreamPools[0].Connect.MaxConnections = 0
+	cfg.UpstreamPools[0].Connect.MaxConcurrentFetches = 0
 	data := InsightData{Config: cfg}
 	ins := ruleConfigPoolNoMaxConnections(data)
 	require.NotNil(t, ins)
 
-	cfg.UpstreamPools[0].Connect.MaxConnections = 100
+	cfg.UpstreamPools[0].Connect.MaxConcurrentFetches = 100
 	ins = ruleConfigPoolNoMaxConnections(data)
 	require.Nil(t, ins)
 }

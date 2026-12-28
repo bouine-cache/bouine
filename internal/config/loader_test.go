@@ -398,7 +398,7 @@ func TestValidate_MaxVariants_Accepted(t *testing.T) {
 	cfg := Config{
 		Listen:        Listen{Admin: ":9000"},
 		UpstreamPools: []UpstreamPool{pool},
-		Routes:        []Route{{Pool: "app", Cache: RouteCache{MaxVariants: 4096, MaxFetchConcurrency: 1}}},
+		Routes:        []Route{{Pool: "app", Cache: RouteCache{MaxVariants: 4096}}},
 	}
 	if err := cfg.Validate(); err != nil {
 		t.Fatalf("expected max_variants=4096 to be valid, got %v", err)
@@ -419,7 +419,7 @@ func TestValidate_PoolDurations_NegativeRejected(t *testing.T) {
 		{"connect.keep_alive", func(p *UpstreamPool) { p.Connect.KeepAlive = -1 }},
 		{"connect.max_idle_conn_duration", func(p *UpstreamPool) { p.Connect.MaxIdleConnDuration = -1 }},
 		{"connect.response_header_timeout", func(p *UpstreamPool) { p.Connect.ResponseHeaderTimeout = -1 }},
-		{"connect.max_connections", func(p *UpstreamPool) { p.Connect.MaxConnections = -1 }},
+		{"connect.max_concurrent_fetches", func(p *UpstreamPool) { p.Connect.MaxConcurrentFetches = -1 }},
 		{"connect.hedge_timeout", func(p *UpstreamPool) { p.Connect.HedgeTimeout = -1 }},
 	}
 	for _, tc := range cases {

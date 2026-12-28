@@ -57,7 +57,7 @@ func (c *sseReadConn) Read(p []byte) (int, error) {
 func newOriginStreamClient(cc clientConfig) *fasthttp.Client {
 	dialer := &net.Dialer{Timeout: cc.dialTimeout, KeepAlive: cc.keepAlive, Control: cc.dialControl}
 	c := &fasthttp.Client{
-		MaxConnsPerHost:     cc.maxConnsPerHost,
+		MaxConnsPerHost:     0,
 		MaxIdleConnDuration: cc.maxIdleConnDuration,
 		ReadTimeout:         0,
 		WriteTimeout:        5 * time.Minute,

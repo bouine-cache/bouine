@@ -72,7 +72,7 @@ A spoofed UA merely costs an origin fetch — the same as the
 `Cache-Control: no-cache` request any client can already send. Bypass
 never invalidates or evicts anything (bypass ≠ purge) and never stores
 or serves cross-user data. Residual: origin load from crawler-pattern
-traffic, bounded by `max_fetch_concurrency` / `fetch_wait_timeout`.
+traffic, bounded by `connect.max_concurrent_fetches` / `fetch_wait_timeout`.
 Do not try to make the rule "stronger" by trusting an edge-injected
 verified-bot header: at bouine's trust boundary that header is as
 spoofable as the UA itself.
@@ -82,6 +82,6 @@ spoofable as the UA itself.
 | Symptom | Diagnosis | Action |
 |---------|-----------|--------|
 | `cache_result="BYPASS"` share spikes on a route after enabling the knob | Crawler-pattern traffic is higher than expected, or a bot is spoofing a matching UA | Check the route's BYPASS share in the dashboard; verify with the edge's bot-management logs whether the traffic is the verified crawler. Spoofed traffic costs origin fetches only — nothing is poisoned or evicted. |
-| Origin load rises after enabling | Every matching request is an origin fetch by design | Confirm the crawler's fetch rate is acceptable; tune `max_fetch_concurrency` / `fetch_wait_timeout` on the route; the fetch semaphore bounds the blast radius. |
+| Origin load rises after enabling | Every matching request is an origin fetch by design | Confirm the crawler's fetch rate is acceptable; tune `connect.max_concurrent_fetches` on the pool / `fetch_wait_timeout` on the route; the fetch semaphore bounds the blast radius. |
 | Crawler still receives stale content | The UA does not match any pattern (exact pattern vs substring: `ShoppingFeedBot` does not match `ShoppingFeedBot/1.0` — use `ShoppingFeedBot*` or `*ShoppingFeedBot*`), or the request is served by an upper cache layer that still stores | Re-check the pattern against the crawler's actual UA string; mirror the rule on every layer between the client and bouine. |
 | Config rejected at load | Pattern validation: > 16 entries, > 256 bytes, empty, lone `*`, `**`, `?`/`[`/`]`/`\`, a byte outside graphic ASCII 0x21-0x7E (space included — match a spaced UA with `*Pattern*` instead), or duplicate entries | Fix the pattern per the error message; a lone `*` is rejected on purpose — to disable caching for a route use `cache.enabled: false`. |

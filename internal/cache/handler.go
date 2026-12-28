@@ -153,12 +153,13 @@ const refreshGetTimeout = 5 * time.Second
 // memory before the post-fetch MaxObjectSize check. Larger caches should configure explicitly.
 const defaultMaxResponseBytes int64 = 4 << 20 // 4 MiB
 
-// defaultFetchConcurrency bounds foreground fill fetches (miss fills + streaming tee): 32.
-// Revalidations, shed refills, and background refreshes are unslotted (bounded by their own
-// pools). Worst-case buffered memory 256 × 2 × 4 MiB = 2 GiB (streaming additionally capped
-// globally). 32 sheds by construction once miss-rate × latency exceeds it (Little's law: 10%
-// at 25k RPS vs a 50 ms origin needed 125 slots); operators with larger objects should keep
-// concurrency × 2 × max_response_bytes within ~2/3 of GOMEMLIMIT.
+// defaultFetchConcurrency is the fallback fetch-semaphore size when the
+// handler is constructed without a shared pool semaphore (HandlerConfig.FetchSem
+// nil) — tests and non-pool FastClient implementations. Production pool routes
+// use the pool-level semaphore sized by connect.max_concurrent_fetches
+// (default 256, see origin.defaultMaxConcurrentFetches). Sized from Little's
+// law: slots >= miss-rate x origin latency; at 25k RPS with 10% misses against
+// a 50ms origin, 125 slots suffice, 256 gives 2x headroom.
 const defaultFetchConcurrency = 256
 
 // defaultMaxStreamingBufferBytes is the fallback cap on live tee-buffer bytes (64 MiB) when
@@ -267,7 +268,7 @@ type Handler struct {
 	variantSets     map[api.Key]map[api.Key]struct{}
 	refreshSem      chan struct{}
 	refreshRegistry *refreshRegistry
-	fetchSem        chan struct{} // bounds concurrent foreground origin fetches
+	fetchSem        chan struct{} // bounds concurrent foreground origin fetches; shared pool-level when wired via HandlerConfig.FetchSem
 	// fetchWaitTimerPool reuses the fetchWaitTimeout timer across contended waits: a NewTimer per
 	// contended miss was ~377 B / 7 allocs, dominating the shed path under saturation.
 	fetchWaitTimerPool sync.Pool
@@ -506,9 +507,14 @@ type HandlerConfig struct {
 	// MaxStreamingBufferBytes caps total live tee-buffer bytes across this route's miss-fetches;
 	// exceeded → new cacheable misses fall back to synchronous buffering. Zero = 64 MiB.
 	MaxStreamingBufferBytes int64
-	// MaxFetchConcurrency bounds concurrent foreground fetches; past it, fetches wait up to
-	// FetchWaitTimeout then shed (503 + Retry-After, or stale). Zero = 32.
-	MaxFetchConcurrency int
+	// FetchSem is the shared fetch-semaphore channel provided by the origin
+	// pool (Pool.FetchSem). When set, all handlers wired to the same pool
+	// share this one semaphore — concurrent origin fetches across every route
+	// are bounded by a single queue, and the fasthttp.Client's MaxConnsPerHost
+	// is 0 (unlimited) so a slot holder never waits a second time inside the
+	// client. When nil, NewHandler creates a private semaphore sized by
+	// defaultFetchConcurrency (used by tests and non-pool clients).
+	FetchSem chan struct{}
 	// MaxVariants caps stored variants per primary key. RFC 9110 §12.5.5 — unbounded variants
 	// are a DoS vector. Zero = DefaultMaxVariants.
 	MaxVariants int
@@ -606,11 +612,14 @@ type FastClient interface {
 	DoDeadline(req *fasthttp.Request, resp *fasthttp.Response, deadline time.Time) error
 }
 
-// acquireFetchSlot takes a foreground fetch-semaphore slot, bounded by fetchWaitTimeout. Happy
-// path: non-blocking send, zero allocs; the timer is created only when momentarily full. On
-// expiry the fetch sheds with ErrFetchShed → stale-on-shed or 503 + Retry-After (#562) — the
-// old shape parked forever with a dead cancellation arm. fetch_timeout still starts only after
-// this returns: it bounds the fetch, not the queue (TestDoFetchTimeoutStartsAfterSemaphore).
+// acquireFetchSlot takes a foreground fetch-semaphore slot, bounded by fetchWaitTimeout. When
+// the handler is wired to an origin pool (HandlerConfig.FetchSem), the semaphore is shared
+// pool-level and the fasthttp.Client's MaxConnsPerHost is 0 — this is the only queue; a slot
+// holder never waits a second time inside the client for a connection. Happy path: non-blocking
+// send, zero allocs; the timer is created only when momentarily full. On expiry the fetch sheds
+// with ErrFetchShed → stale-on-shed or 503 + Retry-After (#562) — the old shape parked forever
+// with a dead cancellation arm. fetch_timeout still starts only after this returns: it bounds
+// the fetch, not the queue (TestDoFetchTimeoutStartsAfterSemaphore).
 func (h *Handler) acquireFetchSlot() error {
 	select {
 	case h.fetchSem <- struct{}{}:
@@ -881,11 +890,14 @@ func NewHandler(cfg HandlerConfig) *Handler {
 	if h.maxStreamingBufferBytes <= 0 {
 		h.maxStreamingBufferBytes = defaultMaxStreamingBufferBytes
 	}
-	conc := cfg.MaxFetchConcurrency
-	if conc <= 0 {
-		conc = defaultFetchConcurrency
+	if cfg.FetchSem != nil {
+		// Shared pool-level semaphore: one queue across all routes on this
+		// pool. The fasthttp.Client's MaxConnsPerHost is 0, so a slot holder
+		// never queues a second time inside the client.
+		h.fetchSem = cfg.FetchSem
+	} else {
+		h.fetchSem = make(chan struct{}, defaultFetchConcurrency)
 	}
-	h.fetchSem = make(chan struct{}, conc)
 	h.fetchWaitTimerPool.New = func() any { return time.NewTimer(time.Hour) }
 	h.fetchTimeout = cfg.FetchTimeout
 	if h.fetchTimeout <= 0 {

@@ -74,7 +74,7 @@ flights (lost dedup, never a wrong body) — roll uniformly.
 | Symptom | Cause | Action |
 |---|---|---|
 | Origin fetches ≈ concurrent authorized/cookied callers on one URL | The identity gate working as designed | Accept; use origin `public, s-maxage` for convergence to HITs |
-| `fetch_shed_total` rising during authorized/cookied bursts | Fetch semaphore saturated | Raise `max_fetch_concurrency`; shedded callers retry |
+| `fetch_shed_total` rising during authorized/cookied bursts | Fetch semaphore saturated | Raise `connect.max_concurrent_fetches` on the pool; shedded callers retry |
 | One-shot cold-burst origin spike after deploy/restart/purge | The refused cold fill (ADR-0057) | Accept — converges on the next burst; pre-warm if the origin cannot take it |
 | `bouine_vary_drift_total` non-zero | Origin changed its Vary under a live cache (ADR-0058); stale resolver purged | Confirm the new declaration is intended; expect a one-cycle hit-ratio dip |
 | Cross-caller response leakage still suspected in-flight | Impossible on authorized, cookied, or undeclared-cold traffic after these gates; suspect storage keying | Check the route's `include_headers`/Vary for an undeclared selector |

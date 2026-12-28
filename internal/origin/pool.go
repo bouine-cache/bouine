@@ -63,6 +63,12 @@ type Pool struct {
 	// instead of the pool target (connect.preserve_host); read by
 	// doSingleFetch and FastHandler via the UseHostHeader flag.
 	preserveHost bool
+	// fetchSem is the single concurrency limiter for all origin fetches
+	// through this pool. Shared by every route handler wired to this pool
+	// (via HandlerConfig.FetchSem), it replaces both the per-route
+	// fetchSem and fasthttp.Client.MaxConnsPerHost as the admission
+	// control — one queue, not two. Sized by connect.max_concurrent_fetches.
+	fetchSem chan struct{}
 }
 
 // Target is a single upstream endpoint.
@@ -341,10 +347,16 @@ func writeUpstreamError(ctx *fasthttp.RequestCtx, connErrReason string) {
 	ctx.Error("upstream error", fasthttp.StatusBadGateway)
 }
 
-// defaultOriginMaxConnsPerHost caps persistent connections per origin host.
-// At 3k req/s with ~2.6ms mean origin latency, Little's Law requires ~8
-// concurrent connections; 128 gives ~16x headroom while bounding FD usage.
-const defaultOriginMaxConnsPerHost = 128
+// defaultMaxConcurrentFetches bounds concurrent origin fetches per pool.
+// This is the single admission-control semaphore shared by every route
+// handler wired to the pool — it replaces both the former per-route
+// fetchSem (default 256) and fasthttp.Client.MaxConnsPerHost (default 128).
+// Sized from Little's law: slots >= miss-rate x origin latency. At 25k RPS
+// with 10% misses against a 50ms origin, 125 slots suffice; 256 gives 2x
+// headroom. The fasthttp.Client's MaxConnsPerHost is set to 0 (unlimited)
+// because this semaphore is the only queue — a slot holder never waits
+// for a connection inside the client.
+const defaultMaxConcurrentFetches = 256
 
 // clientConfig holds the resolved (defaults applied) origin client settings,
 // produced once at pool construction and shared by every handler/client
@@ -358,7 +370,7 @@ type clientConfig struct {
 	dialControl           func(network, addr string, c syscall.RawConn) error
 	dialTimeout           time.Duration
 	keepAlive             time.Duration
-	maxConnsPerHost       int
+	maxConcurrentFetches  int
 	maxIdleConnDuration   time.Duration
 	responseHeaderTimeout time.Duration
 }
@@ -404,9 +416,12 @@ type PoolConfig struct {
 	DialTimeout time.Duration
 	// KeepAlive is the TCP keep-alive probe interval; zero applies a 30s default.
 	KeepAlive time.Duration
-	// MaxConnsPerHost caps concurrent connections per origin host; zero applies
-	// a default.
-	MaxConnsPerHost int
+	// MaxConcurrentFetches bounds concurrent origin fetches across all routes
+	// using this pool. This is the single admission-control semaphore (shared
+	// via HandlerConfig.FetchSem); the fasthttp.Client's MaxConnsPerHost is
+	// set to 0 (unlimited) so a slot holder never queues a second time inside
+	// the client. Zero applies the 256 default.
+	MaxConcurrentFetches int
 	// MaxIdleConnDuration is how long idle pooled connections are kept; zero
 	// applies a 90s default.
 	MaxIdleConnDuration time.Duration
@@ -427,17 +442,13 @@ func resolveDefault(v, def time.Duration) time.Duration {
 	return v
 }
 
-// resolveDefaultInt returns def when v is not positive; negatives are
-// clamped too so a raw PoolConfig can't disable the cap.
-func resolveDefaultInt(v, def int) int {
-	if v <= 0 {
-		return def
-	}
-	return v
-}
-
-// newOriginClient builds the shared fasthttp.Client for a pool; one client
-// per pool means MaxConnsPerHost is enforced per pool, not per route.
+// newOriginClient builds the shared fasthttp.Client for a pool.
+//
+// MaxConnsPerHost is 0 (unlimited): the pool's fetchSem (sized by
+// connect.max_concurrent_fetches) is the single admission-control queue
+// shared by every route handler. A fetchSem slot holder never waits a
+// second time inside the fasthttp client for a connection — the two-queue
+// problem (slot acquired, then connection wait) is eliminated by construction.
 //
 // Header-name normalizing must stay ENABLED: the cache layer reads origin
 // responses with canonical Peek keys (ETag, Cache-Control, ...) and origins
@@ -451,7 +462,7 @@ func resolveDefaultInt(v, def int) int {
 func newOriginClient(cc clientConfig) *fasthttp.Client {
 	dialer := &net.Dialer{Timeout: cc.dialTimeout, KeepAlive: cc.keepAlive, Control: cc.dialControl}
 	return &fasthttp.Client{
-		MaxConnsPerHost:     cc.maxConnsPerHost,
+		MaxConnsPerHost:     0,
 		MaxIdleConnDuration: cc.maxIdleConnDuration,
 		ReadTimeout:         0,
 		WriteTimeout:        5 * time.Minute,
@@ -491,15 +502,21 @@ func NewPool(cfg PoolConfig) (*Pool, error) {
 		return nil, fmt.Errorf("origin: pool %q has no targets", cfg.Name)
 	}
 
+	maxFetches := cfg.MaxConcurrentFetches
+	if maxFetches <= 0 {
+		maxFetches = defaultMaxConcurrentFetches
+	}
+
 	p := &Pool{
 		Name:         cfg.Name,
 		logger:       cfg.Logger,
 		hedgeTimeout: cfg.HedgeTimeout,
 		preserveHost: cfg.PreserveHost,
+		fetchSem:     make(chan struct{}, maxFetches),
 		clientConfig: clientConfig{
 			dialTimeout:           resolveDefault(cfg.DialTimeout, defaultDialTimeout),
 			keepAlive:             resolveDefault(cfg.KeepAlive, defaultKeepAlive),
-			maxConnsPerHost:       resolveDefaultInt(cfg.MaxConnsPerHost, defaultOriginMaxConnsPerHost),
+			maxConcurrentFetches:  maxFetches,
 			maxIdleConnDuration:   resolveDefault(cfg.MaxIdleConnDuration, DefaultMaxIdleConnDuration),
 			responseHeaderTimeout: resolveDefault(cfg.ResponseHeaderTimeout, DefaultResponseHeaderTimeout),
 			dialControl:           cfg.DialControl,
@@ -799,7 +816,7 @@ func (p *Pool) fastHandler(conc5xx int) fasthttp.RequestHandler {
 type ClientSettings struct {
 	DialTimeout           time.Duration
 	KeepAlive             time.Duration
-	MaxConnsPerHost       int
+	MaxConcurrentFetches  int
 	MaxIdleConnDuration   time.Duration
 	ResponseHeaderTimeout time.Duration
 }
@@ -810,10 +827,20 @@ func (p *Pool) ResolvedClientConfig() ClientSettings {
 	return ClientSettings{
 		DialTimeout:           p.clientConfig.dialTimeout,
 		KeepAlive:             p.clientConfig.keepAlive,
-		MaxConnsPerHost:       p.clientConfig.maxConnsPerHost,
+		MaxConcurrentFetches:  p.clientConfig.maxConcurrentFetches,
 		MaxIdleConnDuration:   p.clientConfig.maxIdleConnDuration,
 		ResponseHeaderTimeout: p.clientConfig.responseHeaderTimeout,
 	}
+}
+
+// FetchSem returns the pool's shared fetch-semaphore channel. Every route
+// handler wired to this pool uses this same channel as its fetchSem (via
+// HandlerConfig.FetchSem), so concurrent origin fetches across all routes
+// are bounded by one semaphore — one queue, not two. The fasthttp.Client's
+// MaxConnsPerHost is 0 (unlimited); this semaphore is the only admission
+// control. Stable.
+func (p *Pool) FetchSem() chan struct{} {
+	return p.fetchSem
 }
 
 // FastClient returns a cache.FastClient that fetches from this pool via

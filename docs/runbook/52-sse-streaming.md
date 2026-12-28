@@ -59,5 +59,5 @@ endpoints (`Content-Type: text/event-stream`). Design: ADR-0042.
   absolute bound. Add a cache-enabled route, or rely on client
   reconnects.
 - **503 + Retry-After on stream start**: fetch queue full for
-  `fetch_wait_timeout` — raise `max_fetch_concurrency` or investigate
-  origin latency.
+  `fetch_wait_timeout` — raise `connect.max_concurrent_fetches` on the
+  pool or investigate origin latency.

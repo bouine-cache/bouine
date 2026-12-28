@@ -487,11 +487,15 @@ type ConnectPolicy struct {
 	// KeepAlive is the TCP keep-alive probe interval on origin connections;
 	// zero applies a 30s default.
 	KeepAlive time.Duration `yaml:"keep_alive,omitempty" json:"keep_alive,omitempty"`
-	// MaxConnections caps concurrent connections per upstream host
-	// (fasthttp.Client.MaxConnsPerHost; zero = 128 default). Per-host, not
-	// per-pool: a pool with N targets gets N × MaxConnections. Distinct from
-	// Listen.MaxConnections (total data-plane TCP connections).
-	MaxConnections int `yaml:"max_connections,omitempty" json:"max_connections,omitempty"`
+	// MaxConcurrentFetches bounds concurrent origin fetches across all routes
+	// using this pool (zero = 256 default). This is the single admission-control
+	// semaphore shared by every route handler wired to the pool — it replaces
+	// both the former per-route cache.max_fetch_concurrency and the fasthttp
+	// client's MaxConnsPerHost (now 0/unlimited), eliminating the double queue
+	// where a slot holder waited again inside the client for a connection.
+	// Size from Little's law: slots >= miss-rate x origin latency. Distinct
+	// from Listen.MaxConnections (total data-plane TCP connections).
+	MaxConcurrentFetches int `yaml:"max_concurrent_fetches,omitempty" json:"max_concurrent_fetches,omitempty"`
 	// MaxIdleConnDuration is how long an idle pooled origin connection is kept
 	// (zero = 90s default). Keep below any LB idle timeout between bouine and
 	// the origin (e.g. AWS NLB 350s) so bouine closes first and never reuses a
@@ -693,14 +697,6 @@ type RouteCache struct {
 	// Unlike MaxObjectSize (skips storage only), this prevents the allocation
 	// that causes OOM. Zero (default) applies a safe built-in limit (4 MiB).
 	MaxResponseBytes ByteSize `yaml:"max_response_bytes,omitempty" json:"max_response_bytes,omitempty"`
-	// MaxFetchConcurrency bounds concurrent foreground origin fetches per
-	// route; at the limit, further fetches wait up to fetch_wait_timeout for a
-	// slot and then shed. Zero (default) applies the built-in 256. Size it
-	// from Little's law for the worst case (slots >= miss-rate × origin
-	// latency; the old 32-slot default shed 75% of 10% misses at 25k RPS
-	// against 50 ms origins). Keep slots × 2 × max_response_bytes within about
-	// two thirds of GOMEMLIMIT for buffered misses.
-	MaxFetchConcurrency int `yaml:"max_fetch_concurrency,omitempty" json:"max_fetch_concurrency,omitempty"`
 	// MaxVariants caps distinct Vary variants stored per primary key on this
 	// route; at the cap, further variant storage is skipped and
 	// vary_cap_hits_total increments — requests keep being proxied, only
@@ -718,11 +714,11 @@ type RouteCache struct {
 	// WriteTimeout (5 minutes, config.maxFetchTimeout) or the write deadline
 	// can fire mid-fetch and abort the client connection first.
 	FetchTimeout time.Duration `yaml:"fetch_timeout,omitempty" json:"fetch_timeout,omitempty"`
-	// FetchWaitTimeout bounds how long a foreground miss may wait for an
-	// origin-fetch semaphore slot (max_fetch_concurrency) before shedding
-	// (503 + Retry-After with no stale object, stale content with one); zero
-	// applies the 100ms default, negative rejected. Independent of
-	// fetch_timeout, which bounds the fetch itself and starts only after the
+	// FetchWaitTimeout bounds how long a foreground miss may wait for a
+	// pool-level origin-fetch semaphore slot (connect.max_concurrent_fetches)
+	// before shedding (503 + Retry-After with no stale object, stale content
+	// with one); zero applies the 100ms default, negative rejected. Independent
+	// of fetch_timeout, which bounds the fetch itself and starts only after the
 	// slot is acquired.
 	FetchWaitTimeout time.Duration `yaml:"fetch_wait_timeout,omitempty" json:"fetch_wait_timeout,omitempty"`
 	// MaxStreamingBufferBytes caps the total bytes held in live streaming tee

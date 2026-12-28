@@ -133,11 +133,6 @@ func TestRouteCacheDisabled_FetchKnobsStayValidated(t *testing.T) {
 			"routes[0].cache.max_response_bytes",
 		},
 		{
-			"max_fetch_concurrency negative",
-			func(rc *RouteCache) { rc.MaxFetchConcurrency = -1 },
-			"routes[0].cache.max_fetch_concurrency",
-		},
-		{
 			"fetch_timeout negative",
 			func(rc *RouteCache) { rc.FetchTimeout = -time.Second },
 			"routes[0].cache.fetch_timeout",

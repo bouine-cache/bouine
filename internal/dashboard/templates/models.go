@@ -887,9 +887,6 @@ func buildRouteCacheRows(rc config.Route) []ConfigRow {
 	if rc.Cache.MaxResponseBytes > 0 {
 		rows = append(rows, ConfigRow{Key: "max_response_bytes", Value: rc.Cache.MaxResponseBytes.String(), Kind: "size"})
 	}
-	if rc.Cache.MaxFetchConcurrency > 0 {
-		rows = append(rows, ConfigRow{Key: "max_fetch_concurrency", Value: strconv.Itoa(rc.Cache.MaxFetchConcurrency), Kind: "number"})
-	}
 	rows = appendDurRow(rows, "fetch_timeout", rc.Cache.FetchTimeout)
 	rows = appendDurRow(rows, "fetch_wait_timeout", rc.Cache.FetchWaitTimeout)
 	if rc.Cache.MaxStreamingBufferBytes > 0 {

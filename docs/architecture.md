@@ -115,9 +115,9 @@ for the full migration plan and performance analysis.
 /internal/observability      L7 — OTEL, Prom, slog, pprof
 /internal/cdn              CDN invalidation propagation: the pipeline every CDN shares
                              (batching, circuit breaker, retry queue, shutdown drain) and the
-                             fan-out to the configured CDNs (ADR-0087)
+                             fan-out to the configured CDNs (ADR-0089)
 /internal/cdn/cloudflare    Cloudflare purge API: mapping and client
-/internal/cdn/fastly        Fastly purge API: mapping and client (ADR-0087)
+/internal/cdn/fastly        Fastly purge API: mapping and client (ADR-0089)
 /internal/config             config loader, schema, validation
 /internal/runtime            supervised goroutines, graceful shutdown
 /internal/cli                CLI support, not a daemon layer (ADR-0085): flags, admin

@@ -1,4 +1,4 @@
-# ADR-0087: CDN invalidation propagation is provider-neutral, with Fastly as a second CDN
+# ADR-0089: CDN invalidation propagation is provider-neutral, with Fastly as a second CDN
 
 - **Status**: Accepted
 - **Date**: 2026-12-22

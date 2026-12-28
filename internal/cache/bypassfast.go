@@ -1,9 +1,11 @@
 package cache
 
 import (
+	"bytes"
 	"errors"
 	"io"
 	"strconv"
+	"time"
 
 	"github.com/bouine-cache/bouine/internal/observability/tracing"
 	"github.com/bouine-cache/bouine/pkg/api"
@@ -29,6 +31,15 @@ func (f *FastPathHandler) tryBypassDirect(req *api.RawRequest, reqCC Directives)
 		return nil, false //nolint:nilerr // unreachable today: acquireFetchSlot only sheds
 	}
 
+	// Raw fetch flow first (api.DirectFetcher): one connection, one write,
+	// one body copy. Unsupported pools keep the fasthttp flow below.
+	if h.directFetch != nil {
+		resp, ok, unsupported := f.directBypassFetchRaw(h, req)
+		if !unsupported {
+			return resp, ok
+		}
+	}
+
 	oreq, oresp, errResp, ok := f.directBypassFetch(h, req)
 	if errResp != nil {
 		return errResp, true
@@ -45,6 +56,153 @@ func (f *FastPathHandler) tryBypassDirect(req *api.RawRequest, reqCC Directives)
 		return nil, false //nolint:nilerr // shape decline, not an error
 	}
 	return resp, true
+}
+
+// directBypassFetchRaw runs the direct fetch through the raw client and
+// composes the writev response. Shape declines and fetch errors release the
+// slot; ok=false declines to the slow path's re-fetch. unsupported leaves
+// the slot held for the caller's fasthttp flow.
+func (f *FastPathHandler) directBypassFetchRaw(h *Handler, req *api.RawRequest) (resp *api.FastPathResponse, ok, unsupported bool) {
+	deadline := time.Time{}
+	if h.fetchTimeout > 0 {
+		deadline = time.Now().Add(h.fetchTimeout)
+	}
+	res, err := h.directFetch.DoDirectFetch(api.DirectFetchRequest{
+		Head:     h.buildDirectHead(req),
+		Host:     req.Host,
+		Path:     req.Path,
+		Query:    req.Query,
+		Method:   req.Method,
+		MaxBody:  bypassBufferMaxBytes,
+		Deadline: deadline,
+	})
+	if err != nil {
+		if errors.Is(err, api.ErrDirectFetchUnsupported) {
+			// The slot stays held: the fasthttp flow below owns its release.
+			return nil, false, true
+		}
+		<-h.fetchSem
+		if errors.Is(err, api.ErrDirectFetchShape) {
+			return nil, false, false //nolint:nilerr // shape decline, not an error
+		}
+		// A fetch was dispatched: attribution is the origin's (writeUpstreamError parity).
+		if isUpstreamTimeout(err) {
+			return f.composeBypassError(fasthttp.StatusGatewayTimeout,
+				"upstream timeout", api.SourceOrigin, false, req.ConnectionClose), true, false
+		}
+		return f.composeBypassError(fasthttp.StatusBadGateway,
+			"upstream error", api.SourceOrigin, false, req.ConnectionClose), true, false
+	}
+	resp = f.composeBypassDirectRaw(res, req)
+	<-h.fetchSem
+	if resp == nil {
+		return nil, false, false //nolint:nilerr // shape decline, not an error
+	}
+	return resp, true, false
+}
+
+// buildDirectHead serializes the origin head lines from the parsed request,
+// mirroring doFetchStream's build minus the fasthttp request: every header
+// line verbatim except the Host line (the fetch client owns it) and the
+// Accept-Encoding/Accept-Language bucket rewrite (rewriteOutboundAE's raw
+// twin).
+func (h *Handler) buildDirectHead(req *api.RawRequest) []byte {
+	head := make([]byte, 0, 1024)
+	aeDone := false
+	alChecked, alDone := false, false
+	for i := 0; i < req.NHeaders; i++ {
+		rh := &req.Headers[i]
+		key := rh.Key
+		switch {
+		case api.EqualFold(key, header.Host):
+			continue
+		case api.EqualFold(key, header.AcceptEncoding):
+			if aeDone {
+				continue // Set semantics: the rewritten first value replaces all
+			}
+			aeDone = true
+			if !h.policy.verbatimEncoding() {
+				if bucket := encodingBucket(rh.Value); bucket != "identity" {
+					head = append(head, header.AcceptEncoding...)
+					head = append(head, ": "...)
+					head = append(head, bucket...)
+					head = append(head, '\r', '\n')
+				}
+				continue
+			}
+		case api.EqualFold(key, header.AcceptLanguage):
+			// Only the first value drives the rewrite (Peek semantics): a
+			// bucket replaces all lines, a non-bucket leaves all verbatim.
+			if alDone {
+				continue
+			}
+			if !alChecked {
+				alChecked = true
+				if !h.policy.verbatimEncoding() {
+					if lang, okB := langBucket(rh.Value); okB {
+						alDone = true
+						head = append(head, header.AcceptLanguage...)
+						head = append(head, ": "...)
+						head = append(head, lang...)
+						head = append(head, '\r', '\n')
+						continue
+					}
+				}
+			}
+		}
+		head = append(head, key...)
+		head = append(head, ": "...)
+		head = append(head, rh.Value...)
+		head = append(head, '\r', '\n')
+	}
+	return head
+}
+
+// composeBypassDirectRaw serializes a raw-fetched response for the writev:
+// the origin's head lines minus the skip set, the exact Content-Length,
+// X-Cache: BYPASS, and the connection line; nil when the head exceeds the
+// pool cap.
+func (f *FastPathHandler) composeBypassDirectRaw(res *api.DirectFetchResult, req *api.RawRequest) *api.FastPathResponse {
+	bufPtr := fastPathHeaderPool.Get().(*[]byte)
+	hbuf := (*bufPtr)[:0]
+
+	hbuf = appendStatusLine(hbuf, res.Status)
+	for len(res.Head) > 0 {
+		lineEnd := bytes.Index(res.Head, []byte("\r\n"))
+		var line []byte
+		if lineEnd < 0 {
+			line, res.Head = res.Head, nil
+		} else {
+			line, res.Head = res.Head[:lineEnd], res.Head[lineEnd+2:]
+		}
+		colon := bytes.IndexByte(line, ':')
+		if colon > 0 && skipBypassForwardHeader(line[:colon]) {
+			continue
+		}
+		hbuf = append(hbuf, line...)
+		hbuf = append(hbuf, '\r', '\n')
+	}
+	hbuf = append(hbuf, header.ContentLength...)
+	hbuf = append(hbuf, ": "...)
+	hbuf = strconv.AppendInt(hbuf, int64(len(res.Body)), 10)
+	hbuf = append(hbuf, '\r', '\n')
+	hbuf = append(hbuf, header.XCache...)
+	hbuf = append(hbuf, ": BYPASS\r\n"...)
+
+	closeConn := req.ConnectionClose || res.CloseConn
+	if closeConn {
+		hbuf = append(hbuf, "Connection: close\r\n"...)
+	} else {
+		hbuf = append(hbuf, "Connection: keep-alive\r\n"...)
+	}
+	hbuf = append(hbuf, '\r', '\n')
+
+	if cap(hbuf) > maxFastPathHeaderBytes {
+		*bufPtr = hbuf
+		fastPathHeaderPool.Put(bufPtr)
+		return nil
+	}
+	return buildFastPathResponse(hbuf, bufPtr, res.Body, res.Status, req, "BYPASS", api.SourceOrigin, f.poolName, closeConn)
 }
 
 // directBypassFetch builds and runs the origin fetch (doFetchStream's build) and

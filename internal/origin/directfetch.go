@@ -182,10 +182,17 @@ func (t *Target) directFetchOnce(p *Pool, fr api.DirectFetchRequest, allowIdle b
 		t.finishDirectConn(conn, true)
 		return &api.DirectFetchResult{Status: hr.status}, true, errDirectMalformed
 	}
-	if te || cl < 0 || cl > fr.MaxBody || eventStream {
+	// 1xx/204/304 are structurally bodyless (RFC 9110 §15.3.5, §15.4.5):
+	// no body read and no length requirement, whatever a stray
+	// Content-Length claims — the ordinary client treats them the same.
+	bodyless := hr.status < 200 || hr.status == 204 || hr.status == 304
+	if te || eventStream || (!bodyless && (cl < 0 || cl > fr.MaxBody)) {
 		directBufPool.Put(hr.bufPtr)
 		t.finishDirectConn(conn, true)
 		return &api.DirectFetchResult{Status: hr.status}, true, api.ErrDirectFetchShape
+	}
+	if bodyless {
+		cl = 0
 	}
 
 	body, bodyErr := readDirectBody(conn, hr.buf[hr.headEnd:], cl)

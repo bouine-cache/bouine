@@ -207,23 +207,41 @@ func TestDirectFetch_ShapeDeclines(t *testing.T) {
 }
 
 // TestDirectFetch_BareStatusLine pins the zero-header-lines head: a bare
-// status line must decline by shape (no Content-Length), never panic on the
-// inverted head slice.
+// status line must never panic on the inverted head slice — a bodyless
+// status serves, a lengthless bodied status declines by shape.
 func TestDirectFetch_BareStatusLine(t *testing.T) {
 	t.Parallel()
-	for _, tc := range []struct {
-		resp   string
-		status int
-	}{
-		{"HTTP/1.1 200 OK\r\n\r\n", 200},
-		{"HTTP/1.1 204 No Content\r\n\r\n", 204},
-	} {
-		ro := newRawOrigin(t, func([]byte) []byte { return []byte(tc.resp) })
+	t.Run("200 declines", func(t *testing.T) {
+		t.Parallel()
+		ro := newRawOrigin(t, func([]byte) []byte { return []byte("HTTP/1.1 200 OK\r\n\r\n") })
 		c := directPool(t, ro.ln.Addr().String())
 		res, err := c.DoDirectFetch(directReq("/bare", 1024))
-		require.ErrorIs(t, err, api.ErrDirectFetchShape, "bare head: %q", tc.resp)
-		assert.Equal(t, tc.status, res.Status)
-	}
+		require.ErrorIs(t, err, api.ErrDirectFetchShape)
+		assert.Equal(t, 200, res.Status)
+	})
+	t.Run("204 serves bodyless", func(t *testing.T) {
+		t.Parallel()
+		ro := newRawOrigin(t, func([]byte) []byte { return []byte("HTTP/1.1 204 No Content\r\n\r\n") })
+		c := directPool(t, ro.ln.Addr().String())
+		res, err := c.DoDirectFetch(directReq("/bare", 1024))
+		require.NoError(t, err)
+		assert.Equal(t, 204, res.Status)
+		assert.Empty(t, res.Body)
+		assert.Empty(t, res.Head)
+	})
+	t.Run("204 with stray Content-Length serves bodyless", func(t *testing.T) {
+		t.Parallel()
+		// RFC 9110 §15.3.5: a 204 never carries content, whatever a stray
+		// Content-Length claims — reading it would hang the connection.
+		ro := newRawOrigin(t, func([]byte) []byte {
+			return []byte("HTTP/1.1 204 No Content\r\nContent-Length: 4096\r\n\r\n")
+		})
+		c := directPool(t, ro.ln.Addr().String())
+		res, err := c.DoDirectFetch(directReq("/bare", 1024))
+		require.NoError(t, err)
+		assert.Equal(t, 204, res.Status)
+		assert.Empty(t, res.Body)
+	})
 }
 
 func TestDirectFetch_TruncatedBody(t *testing.T) {

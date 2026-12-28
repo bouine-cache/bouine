@@ -25,12 +25,22 @@ func NewKey(canonical []byte) api.Key {
 
 // BuildKeyFromURL computes the canonical cache key from a raw URL string (admin purge/refresh).
 func BuildKeyFromURL(rawURL string, policy *KeyPolicy) api.Key {
+	key, _ := BuildKeysFromURL(rawURL, policy)
+	return key
+}
+
+// BuildKeysFromURL computes the keys of the responses a URL names under both schemes bouine
+// serves: key for the scheme of the URL as written, other for the opposite one. A key starts
+// with the scheme the request arrived on, so behind a proxy that terminates TLS the response
+// sits under http while the caller of the admin API names the public https URL. An
+// invalidation of a URL must reach both.
+func BuildKeysFromURL(rawURL string, policy *KeyPolicy) (key, other api.Key) {
 	if rawURL == "" {
-		return api.Key{}
+		return api.Key{}, api.Key{}
 	}
 	u, err := url.Parse(rawURL)
 	if err != nil {
-		return api.Key{}
+		return api.Key{}, api.Key{}
 	}
 	path := u.Path
 	// net/url decodes but does not resolve dot segments; data-plane keys hash fasthttp's
@@ -44,7 +54,10 @@ func BuildKeyFromURL(rawURL string, policy *KeyPolicy) api.Key {
 	}
 	_ = u // URL parsed for BuildKeyFromURL
 	ri := RequestInfo{Method: "GET", URI: rawURL, Host: u.Host, Path: path, TLS: u.Scheme == "https"}
-	return BuildKey(ri, policy)
+	key = BuildKey(ri, policy)
+	ri.TLS = !ri.TLS
+	other = BuildKey(ri, policy)
+	return key, other
 }
 
 // BuildKey constructs the canonical primary cache key from a request — deterministic, stable

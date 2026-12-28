@@ -146,18 +146,19 @@ The CDN cached `https://` and bouine received `http://`. The cache
 key of bouine starts with the scheme it received the request on, so the
 copy of a page that bouine holds is not the one the public URL names.
 
-- A data-plane write is invalidated in bouine by its cache key. Set
+- A purge or a refresh sent to the admin API with the public URL
+  reaches the copy bouine holds: an invalidation by URL applies to the
+  page under both schemes, whatever scheme bouine received it on. Give
+  the public `https://` URL. Do not give an `http://` URL to reach that
+  copy: at Fastly a purge over plain HTTP purges nothing, so only
+  bouine would be invalidated.
+- A data-plane write is invalidated in bouine by its cache key, and
+  the URL of the write is built from the request bouine received. Set
   `propagate.url_scheme: https`, so that the purge sent to the CDN
   carries the scheme the CDN cached.
-- A purge sent to the admin API carries the URL it was given. With the
-  public `https://` URL the CDN is purged and the copy bouine holds is
-  not: the CDN asks bouine again and receives the old body. With
-  `http://` the copy bouine holds is purged, and at Fastly the purge
-  goes over plain HTTP, where nothing is purged. Measured on a live
-  service that forces HTTPS: Fastly answered a `PURGE` over plain HTTP
-  with `301`, with `400` or with the object itself. Until a setting
-  covers it, let bouine terminate TLS on the listener the CDN reaches,
-  so that the scheme bouine receives is the one clients use.
+- The debug endpoints (`/v1/explain`, `/v1/debug/cachecheck`) look at
+  the page under the scheme of the URL they are given. Behind such a
+  proxy, ask them for the `http://` URL to see the copy bouine holds.
 
 ## Fastly specifics
 

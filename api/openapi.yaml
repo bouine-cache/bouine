@@ -129,6 +129,11 @@ paths:
     post:
       tags: [Cache Invalidation]
       summary: Purge a URL from the cache
+      description: >-
+        Removes the cached responses of the URL under both schemes bouine
+        serves, http and https. Behind a proxy that terminates TLS the
+        response is stored under the scheme bouine received, which the URL
+        purged may not name.
       requestBody:
         required: true
         content:
@@ -161,6 +166,9 @@ paths:
     post:
       tags: [Cache Invalidation]
       summary: Batch purge URLs from the cache
+      description: >-
+        Purges every URL as POST /v1/purge does: each one under both
+        schemes bouine serves. A URL counts as purged once both are.
       requestBody:
         required: true
         content:
@@ -228,6 +236,9 @@ paths:
     post:
       tags: [Cache Invalidation]
       summary: Soft-purge a URL or surrogate key (mark stale, revalidate on next request)
+      description: >-
+        A URL is marked stale under both schemes bouine serves, http and
+        https, as a purge removes it under both.
       requestBody:
         required: true
         content:

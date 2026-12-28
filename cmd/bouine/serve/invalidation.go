@@ -148,12 +148,14 @@ func (rs *runState) purgeKeysBatch(ctx context.Context, keys []api.Key) (purged,
 func (e *engine) buildInvalidationOps(ctx context.Context, rs *runState) invalidationOps {
 	return invalidationOps{
 		PurgeFn: func(dCtx context.Context, urlStr string) error {
-			key := cache.BuildKeyFromURL(urlStr, admin.PolicyForURL(e.daemonState(rs), urlStr))
-			if err := rs.purgeKey(dCtx, key); err != nil {
-				return err
+			keys := e.urlKeys(rs, urlStr)
+			for _, key := range keys {
+				if err := rs.purgeKey(dCtx, key); err != nil {
+					return err
+				}
 			}
 			if rs.broadcaster != nil {
-				rs.broadcaster.BroadcastPurge(ctx, key, "")
+				rs.broadcaster.BroadcastPurges(ctx, keys)
 			}
 			rs.cdn.PropagateForPurge(dCtx, urlStr)
 			return nil
@@ -175,17 +177,29 @@ func (e *engine) buildInvalidationOps(ctx context.Context, rs *runState) invalid
 			return n, nil
 		},
 		RefreshFn: func(dCtx context.Context, urlStr string) error {
-			key := cache.BuildKeyFromURL(urlStr, admin.PolicyForURL(e.daemonState(rs), urlStr))
-			if _, err := rs.softPurgeKey(dCtx, key); err != nil {
-				return err
+			keys := e.urlKeys(rs, urlStr)
+			for _, key := range keys {
+				if _, err := rs.softPurgeKey(dCtx, key); err != nil {
+					return err
+				}
 			}
 			if rs.broadcaster != nil {
-				rs.broadcaster.BroadcastRefresh(ctx, key)
+				for _, key := range keys {
+					rs.broadcaster.BroadcastRefresh(ctx, key)
+				}
 			}
 			rs.cdn.PropagateForRefresh(dCtx, urlStr)
 			return nil
 		},
 	}
+}
+
+// urlKeys returns the two keys of a URL, one per scheme bouine serves, for an invalidation
+// that is addressed by URL. A key starts with the scheme the request arrived on, so behind a
+// proxy that terminates TLS the response sits under a scheme the caller does not name.
+func (e *engine) urlKeys(rs *runState, rawURL string) []api.Key {
+	key, other := cache.BuildKeysFromURL(rawURL, admin.PolicyForURL(e.daemonState(rs), rawURL))
+	return []api.Key{key, other}
 }
 
 // peerPurgeApply: the peer purge applier, deduped per-issuer (ADR-0044).
@@ -201,15 +215,21 @@ func (e *engine) peerPurgeApply(rs *runState, ctx context.Context) fasthttp.Requ
 // purgeBatchFn: /v1/purge/batch; one batched broadcast (ADR-0044), CDN propagation per purged URL.
 func (e *engine) purgeBatchFn(rs *runState, ctx context.Context) func(urls []string) (int, int) {
 	return func(urls []string) (int, int) {
-		keys := make([]api.Key, len(urls))
-		for i, u := range urls {
-			keys[i] = cache.BuildKeyFromURL(u, admin.PolicyForURL(e.daemonState(rs), u))
+		// Two keys per URL, one per scheme bouine serves: behind a proxy that terminates
+		// TLS the response sits under a scheme the URL does not name.
+		keys := make([]api.Key, 0, 2*len(urls))
+		for _, u := range urls {
+			keys = append(keys, e.urlKeys(rs, u)...)
 		}
-		purged, failed, ok := rs.purgeKeysBatch(ctx, keys)
+		_, _, ok := rs.purgeKeysBatch(ctx, keys)
+		purged, failed := 0, 0
 		for i, u := range urls {
-			if ok[i] {
+			if ok[2*i] && ok[2*i+1] {
+				purged++
 				rs.cdn.PropagateForPurge(ctx, u)
+				continue
 			}
+			failed++
 		}
 		return purged, failed
 	}

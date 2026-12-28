@@ -263,7 +263,8 @@ func TestAdversarial_ConcurrentPurgeBan(t *testing.T) {
 
 	totalOps := int64(goroutines*2) * int64(opsPerG)
 	require.Equal(t, totalOps, successCount.Load(), "every concurrent op should succeed")
-	require.Equal(t, int64(goroutines*opsPerG), purgeCount.Load(), "purge call count must match")
+	// Each purge reaches the two names of its URL, one per scheme bouine serves.
+	require.Equal(t, 2*int64(goroutines*opsPerG), purgeCount.Load(), "purge call count must match")
 	require.Equal(t, int64(goroutines*opsPerG), banCount.Load(), "ban call count must match")
 }
 

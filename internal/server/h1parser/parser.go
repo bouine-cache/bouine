@@ -565,6 +565,13 @@ func parseRequestLine(buf []byte, req *api.RawRequest) error {
 		return errors.New("h1parser: malformed request line")
 	}
 	line := buf[:lineEnd]
+	// A bare LF in the request line rides into Method/Path/Version; the
+	// direct paths re-serialize those fields verbatim, handing the origin a
+	// second request line. Decline the fast path (the fallback's parser
+	// rejects the request), exactly like a bare LF in a header value.
+	if bytes.IndexByte(line, '\n') >= 0 {
+		req.ScanFlags |= api.DisqualifyFastPath
+	}
 
 	sp1 := 0
 	for sp1 < len(line) && line[sp1] != ' ' {
@@ -610,11 +617,29 @@ func parseHeaders(buf []byte, req *api.RawRequest) error {
 		}
 
 		lineEnd := pos
-		for lineEnd < len(buf)-1 && (buf[lineEnd] != '\r' || buf[lineEnd+1] != '\n') {
+		malformed := false
+		for lineEnd < len(buf)-1 {
+			c := buf[lineEnd]
+			if c == '\r' {
+				if buf[lineEnd+1] == '\n' {
+					break
+				}
+				malformed = true
+			} else if c == '\n' {
+				malformed = true
+			}
 			lineEnd++
 		}
 		if lineEnd >= len(buf)-1 {
 			break
+		}
+		// A bare LF or stray CR inside a header line stays inside the value
+		// bytes; every re-serializer that emits the value verbatim (the
+		// direct paths' origin head) would hand the origin a hidden line —
+		// request smuggling against LF-tolerant origins. Decline the fast
+		// path; the fallback's parser rejects the request instead.
+		if malformed {
+			req.ScanFlags |= api.DisqualifyFastPath
 		}
 
 		if buf[pos] == ' ' || buf[pos] == '\t' {

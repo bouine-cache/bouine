@@ -118,3 +118,48 @@ func TestSmugglingHookCalled(t *testing.T) {
 	assert.NotNil(t, req)
 	assert.True(t, called)
 }
+
+// TestParseBuffer_BareLineBreaksDisqualify pins the request-smuggling gate:
+// a bare LF or stray CR inside a header value (or the request line) stays in
+// the parsed bytes, and every direct-path re-serializer emits those bytes
+// verbatim to the origin — a hidden line an LF-tolerant origin parses as its
+// own. Such lines must disqualify the fast path; the fallback's parser
+// rejects the request instead.
+func TestParseBuffer_BareLineBreaksDisqualify(t *testing.T) {
+	t.Parallel()
+	p := New(nil, noopHandler, WithScheme("http"))
+	var scratch api.RawRequest
+
+	cases := []struct {
+		name string
+		raw  string
+	}{
+		{
+			"bare LF in header value",
+			"GET /legit HTTP/1.1\r\nHost: a.example\r\nX-Smuggled: innocent\nGET /poison HTTP/1.1\r\n\r\n",
+		},
+		{
+			"stray CR in header value",
+			"GET /legit HTTP/1.1\r\nHost: a.example\r\nX-Smuggled: innocent\rX-Evil: 1\r\n\r\n",
+		},
+		{
+			"bare LF in request line",
+			"GET /legit\nGET /poison HTTP/1.1 HTTP/1.1\r\nHost: a.example\r\n\r\n",
+		},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			buf := []byte(c.raw)
+			req, _, _, err := p.parseBuffer(buf, len(buf), &scratch)
+			require.NoError(t, err)
+			assert.NotZero(t, req.ScanFlags&api.DisqualifyFastPath,
+				"a bare line break must disqualify the fast path (the direct paths re-serialize values verbatim)")
+		})
+	}
+
+	// A clean request on the same scratch must not inherit the flag.
+	clean := []byte("GET /clean HTTP/1.1\r\nHost: b.example\r\n\r\n")
+	req, _, _, err := p.parseBuffer(clean, len(clean), &scratch)
+	require.NoError(t, err)
+	assert.Zero(t, req.ScanFlags&api.DisqualifyFastPath, "clean request re-qualifies")
+}

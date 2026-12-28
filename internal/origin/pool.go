@@ -2,6 +2,7 @@ package origin
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"net/url"
@@ -963,15 +964,25 @@ func (c *PoolFastClient) doSingleFetch(attemptCtx context.Context, req *fasthttp
 		fetchClient = c.streamClient
 	}
 
-	var err error
-	switch {
-	case !deadline.IsZero():
-		err = fetchClient.DoDeadline(req, resp, deadline)
-	case attemptCtx != nil:
-		tc := transport.NewClient(fetchClient)
-		err = tc.Do(attemptCtx, req, resp)
-	default:
-		err = fetchClient.DoTimeout(req, resp, DefaultResponseHeaderTimeout)
+	attempt := func() error {
+		switch {
+		case !deadline.IsZero():
+			return fetchClient.DoDeadline(req, resp, deadline)
+		case attemptCtx != nil:
+			tc := transport.NewClient(fetchClient)
+			return tc.Do(attemptCtx, req, resp)
+		default:
+			return fetchClient.DoTimeout(req, resp, DefaultResponseHeaderTimeout)
+		}
+	}
+	err := attempt()
+	// ErrConnectionClosed is the origin's idle keep-alive reaping a pooled
+	// connection; the client's own retries walk the stale idle list, so an
+	// idempotent request gets one refetch on a cleared list — the same
+	// forced-fresh retry the raw direct fetch gives a stale connection.
+	if errors.Is(err, fasthttp.ErrConnectionClosed) && staleRetryIdempotent(req) {
+		fetchClient.CloseIdleConnections()
+		err = attempt()
 	}
 	if err != nil {
 		connErrReason := classifyConnError(err)
@@ -1000,6 +1011,13 @@ func (c *PoolFastClient) doSingleFetch(attemptCtx context.Context, req *fasthttp
 		}
 	}
 	return nil
+}
+
+// staleRetryIdempotent reports whether refetching the request after a
+// stale-connection close cannot change the origin's state (RFC 9110 §9.2.2).
+func staleRetryIdempotent(req *fasthttp.Request) bool {
+	h := &req.Header
+	return h.IsGet() || h.IsHead() || h.IsPut() || h.IsDelete() || h.IsOptions() || h.IsTrace()
 }
 
 // doHedgedFetch clones the caller's request per attempt, runs both attempts

@@ -4,9 +4,11 @@ import (
 	"context"
 	"io"
 	"log/slog"
+	"net"
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -412,4 +414,64 @@ func TestDoSingleFetch_DefaultTimeoutPath(t *testing.T) {
 	//nolint:staticcheck // SA1012: the DoDeadline contract has no context; nil is the documented input
 	require.NoError(t, c.doSingleFetch(nil, req, resp, time.Time{}))
 	require.Equal(t, 200, resp.StatusCode())
+}
+
+// TestPool_StaleIdleRefetch pins the ordinary client's stale-connection heal:
+// an origin that reaps idle keep-alive connections leaves the pooled idle
+// list full of dead sockets; an idempotent fetch gets one refetch on a
+// cleared idle list instead of a 502.
+func TestPool_StaleIdleRefetch(t *testing.T) {
+	t.Parallel()
+	var conns atomic.Int64
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = ln.Close() })
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			conns.Add(1)
+			go func() {
+				defer conn.Close()
+				buf := make([]byte, 4096)
+				n, err := conn.Read(buf)
+				if n > 0 {
+					_, _ = conn.Write([]byte("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok"))
+				}
+				if err == nil {
+					time.Sleep(50 * time.Millisecond) // the origin's idle keep-alive reap
+				}
+			}()
+		}
+	}()
+
+	p := pool(t, ln.Addr().String())
+	t.Cleanup(func() { _ = p.Close(t.Context()) })
+	c := p.FastClient()
+	fetch := func() error {
+		req := fasthttp.AcquireRequest()
+		defer fasthttp.ReleaseRequest(req)
+		resp := fasthttp.AcquireResponse()
+		defer fasthttp.ReleaseResponse(resp)
+		req.Header.SetMethod("GET")
+		req.SetRequestURI("/p")
+		return c.DoDeadline(req, resp, time.Now().Add(10*time.Second))
+	}
+
+	// Park a stack of idle connections, then let the origin reap them all.
+	var wg sync.WaitGroup
+	for i := 0; i < 8; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			require.NoError(t, fetch())
+		}()
+	}
+	wg.Wait()
+	time.Sleep(300 * time.Millisecond)
+
+	require.NoError(t, fetch(), "an idempotent fetch heals past a stale idle list")
+	require.Equal(t, int64(9), conns.Load(), "the healing refetch dials fresh")
 }

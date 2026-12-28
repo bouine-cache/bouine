@@ -247,7 +247,8 @@ func TestDirectFetch_BareStatusLine(t *testing.T) {
 func TestDirectFetch_TruncatedBody(t *testing.T) {
 	t.Parallel()
 	// Truncation is EOF mid-body: a one-shot origin that closes after the
-	// partial bytes (a keep-alive origin that stalls is a fetch-timeout case).
+	// partial bytes (a keep-alive origin that stalls is a fetch-timeout case);
+	// the short body must never be served as a complete response.
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = ln.Close() })
@@ -267,8 +268,8 @@ func TestDirectFetch_TruncatedBody(t *testing.T) {
 	}()
 	c := directPool(t, ln.Addr().String())
 	res, err := c.DoDirectFetch(directReq("/p", 64))
-	require.NoError(t, err)
-	assert.Equal(t, "short", string(res.Body), "truncation delivers what arrived")
+	require.ErrorIs(t, err, io.ErrUnexpectedEOF, "a truncated body is a fetch error, never a short serve")
+	assert.Nil(t, res)
 }
 
 func TestDirectFetch_DuplicateCLMalformed(t *testing.T) {
@@ -279,6 +280,68 @@ func TestDirectFetch_DuplicateCLMalformed(t *testing.T) {
 	c := directPool(t, ro.ln.Addr().String())
 	_, err := c.DoDirectFetch(directReq("/p", 64))
 	require.ErrorIs(t, err, errDirectMalformed)
+}
+
+func TestDirectFetch_InterimSkipped(t *testing.T) {
+	t.Parallel()
+	// A 102 interim precedes the final response; the fetch serves only the
+	// final and leaves the connection reusable.
+	ro := newRawOrigin(t, func([]byte) []byte {
+		return []byte("HTTP/1.1 102 Processing\r\n\r\n" +
+			"HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhello")
+	})
+	c := directPool(t, ro.ln.Addr().String())
+	res, err := c.DoDirectFetch(directReq("/p", 64))
+	require.NoError(t, err)
+	assert.Equal(t, 200, res.Status)
+	assert.Equal(t, "hello", string(res.Body))
+	assert.NotContains(t, string(res.Head), "102")
+
+	// The connection stayed in frame: the next fetch reads its own response.
+	res2, err := c.DoDirectFetch(directReq("/p", 64))
+	require.NoError(t, err)
+	assert.Equal(t, "hello", string(res2.Body))
+	assert.Len(t, ro.conns, 1, "an interim-skipped connection is reused, not dropped")
+}
+
+func TestDirectFetch_EarlyHintsHeadersDiscarded(t *testing.T) {
+	t.Parallel()
+	ro := newRawOrigin(t, func([]byte) []byte {
+		return []byte("HTTP/1.1 103 Early Hints\r\nLink: </s.css>; rel=preload\r\n\r\n" +
+			"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
+	})
+	c := directPool(t, ro.ln.Addr().String())
+	res, err := c.DoDirectFetch(directReq("/p", 64))
+	require.NoError(t, err)
+	assert.Equal(t, 200, res.Status)
+	assert.NotContains(t, string(res.Head), "Link", "interim headers do not leak into the final head")
+}
+
+func TestDirectFetch_InterimFloodDeclines(t *testing.T) {
+	t.Parallel()
+	ro := newRawOrigin(t, func([]byte) []byte {
+		var b strings.Builder
+		for i := 0; i <= directMaxInterimHeads; i++ {
+			b.WriteString("HTTP/1.1 102 Processing\r\n\r\n")
+		}
+		b.WriteString("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
+		return []byte(b.String())
+	})
+	c := directPool(t, ro.ln.Addr().String())
+	res, err := c.DoDirectFetch(directReq("/p", 64))
+	require.ErrorIs(t, err, api.ErrDirectFetchShape, "an interim flood declines to the ordinary client")
+	assert.Equal(t, 102, res.Status)
+}
+
+func TestDirectFetch_101Declines(t *testing.T) {
+	t.Parallel()
+	ro := newRawOrigin(t, func([]byte) []byte {
+		return []byte("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\n\r\n")
+	})
+	c := directPool(t, ro.ln.Addr().String())
+	res, err := c.DoDirectFetch(directReq("/p", 64))
+	require.ErrorIs(t, err, api.ErrDirectFetchShape, "the upgrade handshake declines to the ordinary client")
+	assert.Equal(t, 101, res.Status)
 }
 
 func TestDirectFetch_OriginClose(t *testing.T) {

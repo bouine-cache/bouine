@@ -30,6 +30,10 @@ const directHeadMaxBytes = 32 << 10
 // ordinary client's broken-connection retry.
 const directMaxIdle = 128
 
+// directMaxInterimHeads bounds the 1xx heads skipped while reading the final
+// response; beyond it the fetch declines by the interim's status.
+const directMaxInterimHeads = 8
+
 // directMaxPooledBytes bounds scratch buffers returned to the pool.
 const directMaxPooledBytes = 64 << 10
 
@@ -233,7 +237,8 @@ func (t *Target) writeDirectRequest(conn net.Conn, p *Pool, fr api.DirectFetchRe
 }
 
 // readDirectBody copies the declared body out of the leftover head bytes and
-// the connection; a truncated body delivers the bytes that arrived.
+// the connection; a body that stops short of the declared length is a fetch
+// error — serving it would frame a truncated message as complete.
 func readDirectBody(conn net.Conn, leftover []byte, cl int) ([]byte, error) {
 	body := make([]byte, cl)
 	n := copy(body, leftover)
@@ -242,7 +247,7 @@ func readDirectBody(conn net.Conn, leftover []byte, cl int) ([]byte, error) {
 	}
 	m, err := io.ReadFull(conn, body[n:])
 	if err == io.EOF || err == io.ErrUnexpectedEOF {
-		err = nil
+		return body[:n+m], io.ErrUnexpectedEOF
 	}
 	return body[:n+m], err
 }
@@ -259,49 +264,71 @@ type directHeadRead struct {
 	readAny bool
 }
 
-// readDirectHead reads the response head up to the blank line; an oversized
-// head declines by its parsed status with the buffer already returned.
+// readDirectHead reads the final response head, skipping interim 1xx heads
+// (the final follows on the same connection — the ordinary client skips them
+// too); 101 and more than directMaxInterimHeads interims decline by status
+// with the buffer already returned.
 func readDirectHead(conn net.Conn) (*directHeadRead, error) {
 	hr := &directHeadRead{}
 	bufPtr := directBufPool.Get().(*[]byte)
 	buf := (*bufPtr)[:0]
-	headEnd := -1
-	for headEnd < 0 {
-		var scratch [2048]byte
-		n, err := conn.Read(scratch[:])
-		buf = append(buf, scratch[:n]...)
-		if headEnd = bytes.Index(buf, crlfcrlf); headEnd >= 0 {
-			break
+	scanFrom := 0
+	interims := 0
+	for {
+		// The buffered bytes are scanned before every read: an interim and
+		// the final head usually arrive together.
+		term := bytes.Index(buf[scanFrom:], crlfcrlf)
+		if term < 0 {
+			var scratch [2048]byte
+			n, err := conn.Read(scratch[:])
+			buf = append(buf, scratch[:n]...)
+			if term = bytes.Index(buf[scanFrom:], crlfcrlf); term < 0 {
+				if len(buf)-scanFrom > directHeadMaxBytes {
+					directBufPool.Put(bufPtr)
+					hr.readAny = true
+					if status, _, ok := parseDirectStatus(buf[scanFrom:]); ok {
+						hr.status = status
+						return hr, api.ErrDirectFetchShape
+					}
+					return hr, errDirectMalformed
+				}
+				if err != nil {
+					directBufPool.Put(bufPtr)
+					hr.readAny = len(buf) > 0
+					return hr, err
+				}
+				continue
+			}
 		}
-		if len(buf) > directHeadMaxBytes {
+		headEnd := scanFrom + term
+		status, lineEnd, ok := parseDirectStatus(buf[scanFrom:])
+		if !ok {
 			directBufPool.Put(bufPtr)
-			hr.readAny = true
-			if status, _, ok := parseDirectStatus(buf); ok {
+			hr.bufPtr = nil
+			hr.buf = nil
+			return hr, errDirectMalformed
+		}
+		if status >= 100 && status < 200 {
+			// 101 switches protocols — the bytes that follow are not a
+			// response head — and a flood of interims is an origin fault.
+			interims++
+			if status == 101 || interims > directMaxInterimHeads {
+				directBufPool.Put(bufPtr)
+				hr.readAny = true
 				hr.status = status
 				return hr, api.ErrDirectFetchShape
 			}
-			return hr, errDirectMalformed
+			scanFrom = headEnd + len(crlfcrlf)
+			continue
 		}
-		if err != nil {
-			directBufPool.Put(bufPtr)
-			hr.readAny = len(buf) > 0
-			return hr, err
-		}
+		hr.bufPtr = bufPtr
+		hr.buf = buf
+		hr.headEnd = headEnd + len(crlfcrlf)
+		hr.readAny = true
+		hr.status = status
+		hr.lineEnd = scanFrom + lineEnd
+		return hr, nil
 	}
-	hr.bufPtr = bufPtr
-	hr.buf = buf
-	hr.headEnd = headEnd + len(crlfcrlf)
-	hr.readAny = true
-	status, lineEnd, ok := parseDirectStatus(buf)
-	if !ok {
-		directBufPool.Put(bufPtr)
-		hr.bufPtr = nil
-		hr.buf = nil
-		return hr, errDirectMalformed
-	}
-	hr.status = status
-	hr.lineEnd = lineEnd
-	return hr, nil
 }
 
 // finishDirectConn clears the connection deadline (an idle connection with a

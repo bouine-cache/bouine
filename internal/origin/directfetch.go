@@ -83,6 +83,9 @@ func (c *PoolFastClient) DoDirectFetch(fr api.DirectFetchRequest) (*api.DirectFe
 	originStart := time.Now()
 
 	res, err := t.directFetch(c.pool, fr)
+	if res != nil {
+		res.Delay = time.Since(originStart)
+	}
 	if err != nil && !errors.Is(err, api.ErrDirectFetchShape) {
 		reason := classifyConnError(err)
 		if t.metrics != nil {

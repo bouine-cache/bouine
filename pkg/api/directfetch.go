@@ -43,6 +43,11 @@ type DirectFetchResult struct {
 	Body      []byte
 	Status    int
 	CloseConn bool
+	// Delay is the fetch's wall time (dispatch to completed head/body), the
+	// raw analogue of the ordinary client's measured fetch delay — the
+	// direct miss path feeds it into the corrected-age computation
+	// (RFC 9111 §4.2.3).
+	Delay time.Duration
 }
 
 // DirectFetcher performs the raw direct fetch for the h1 fast path's bypass

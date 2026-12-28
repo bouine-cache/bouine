@@ -409,6 +409,26 @@ func TestMissDirect_OriginAgeReplaced(t *testing.T) {
 	fp.Release(resp)
 }
 
+// TestMissDirect_NoContentServes pins the 204 shape end to end: served
+// directly with no Content-Length (RFC 9110 §8.6) and stored when the route
+// caches heuristic statuses, so the second request hits.
+func TestMissDirect_NoContentServes(t *testing.T) {
+	t.Parallel()
+	df := &fakeDirectFetcher{res: missFetchResult(204, "",
+		"Cache-Control: max-age=60\r\n",
+	)}
+	_, fp := missTestHandler(t, df)
+
+	resp, ok := fp.TryHit(rawGet("/gone"), time.Now())
+	require.True(t, ok, "a bodyless 204 must serve on the direct miss")
+	code, hdrs := parseDirectHead(t, resp)
+	assert.Equal(t, 204, code)
+	assert.Equal(t, "MISS", hdrs["x-cache"])
+	assert.NotContains(t, hdrs, "content-length", "204 must not carry Content-Length")
+	assert.Empty(t, resp.Buffers[2])
+	fp.Release(resp)
+}
+
 // TestMissDirect_MultiValueCC pins multi-line Cache-Control handling: the
 // cacheability verdict must see the joined directives, not the last line.
 func TestMissDirect_MultiValueCC(t *testing.T) {

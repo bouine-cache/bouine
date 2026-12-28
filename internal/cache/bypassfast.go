@@ -182,10 +182,14 @@ func (f *FastPathHandler) composeBypassDirectRaw(res *api.DirectFetchResult, req
 		hbuf = append(hbuf, line...)
 		hbuf = append(hbuf, '\r', '\n')
 	}
-	hbuf = append(hbuf, header.ContentLength...)
-	hbuf = append(hbuf, ": "...)
-	hbuf = strconv.AppendInt(hbuf, int64(len(res.Body)), 10)
-	hbuf = append(hbuf, '\r', '\n')
+	// RFC 9110 §8.6: no Content-Length on 1xx/204/304 — the ordinary client
+	// suppresses it for the same statuses.
+	if res.Status >= 200 && res.Status != 204 && res.Status != 304 {
+		hbuf = append(hbuf, header.ContentLength...)
+		hbuf = append(hbuf, ": "...)
+		hbuf = strconv.AppendInt(hbuf, int64(len(res.Body)), 10)
+		hbuf = append(hbuf, '\r', '\n')
+	}
 	hbuf = append(hbuf, header.XCache...)
 	hbuf = append(hbuf, ": BYPASS\r\n"...)
 

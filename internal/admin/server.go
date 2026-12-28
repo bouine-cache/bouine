@@ -763,6 +763,17 @@ func (s *Server) clusterPeers(ctx *fasthttp.RequestCtx) {
 	writeJSON(ctx, fasthttp.StatusOK, s.cfg.PeersFn())
 }
 
+// purgeBoth applies an invalidation to the two names a URL has in the cache: the scheme of the
+// URL and the other one bouine serves. The first failure stops it and is returned.
+func purgeBoth(apply func(api.Key) error, key, other api.Key) error {
+	for _, key := range [2]api.Key{key, other} {
+		if err := apply(key); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func (s *Server) purge(ctx *fasthttp.RequestCtx) {
 	var req struct {
 		URL string `json:"url"`
@@ -774,8 +785,10 @@ func (s *Server) purge(ctx *fasthttp.RequestCtx) {
 		ctx.Error("bad request: url field is required", fasthttp.StatusBadRequest)
 		return
 	}
-	key := cache.BuildKeyFromURL(req.URL, nil)
-	if err := s.cfg.PurgeFn(key); err != nil {
+	// A key starts with the scheme the request arrived on. Behind a proxy that terminates
+	// TLS that is not the scheme of the URL, so the purge reaches both names of the response.
+	key, other := cache.BuildKeysFromURL(req.URL, nil)
+	if err := purgeBoth(s.cfg.PurgeFn, key, other); err != nil {
 		s.recordOp("purge", req.URL, err.Error())
 		writeJSON(ctx, fasthttp.StatusInternalServerError, map[string]string{"error": err.Error()})
 		return
@@ -826,8 +839,8 @@ func (s *Server) purgeBatch(ctx *fasthttp.RequestCtx) {
 		s.recordOp("purge", fmt.Sprintf("batch of %d urls", len(req.URLs)), res)
 	} else {
 		for _, u := range req.URLs {
-			key := cache.BuildKeyFromURL(u, nil)
-			if err := s.cfg.PurgeFn(key); err != nil {
+			key, other := cache.BuildKeysFromURL(u, nil)
+			if err := purgeBoth(s.cfg.PurgeFn, key, other); err != nil {
 				failed++
 				s.recordOp("purge", u, err.Error())
 				continue
@@ -927,8 +940,9 @@ func (s *Server) refresh(ctx *fasthttp.RequestCtx) {
 		ctx.Error("bad request: url or surrogate_key field is required", fasthttp.StatusBadRequest)
 		return
 	}
-	key := cache.BuildKeyFromURL(req.URL, nil)
-	if err := s.cfg.RefreshFn(key); err != nil {
+	// As for a purge, the refresh reaches the response under both schemes bouine serves.
+	key, other := cache.BuildKeysFromURL(req.URL, nil)
+	if err := purgeBoth(s.cfg.RefreshFn, key, other); err != nil {
 		s.recordOp("refresh", req.URL, err.Error())
 		writeJSON(ctx, fasthttp.StatusInternalServerError, map[string]string{"error": err.Error()})
 		return

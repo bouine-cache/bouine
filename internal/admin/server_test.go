@@ -360,6 +360,62 @@ func TestRefresh_Valid(t *testing.T) {
 	require.Equal(t, fasthttp.StatusOK, code)
 }
 
+// TestURLInvalidation_ReachesBothNames pins what the purge or the refresh of a URL reaches: the
+// response under the scheme of the URL and under the other scheme bouine serves. Behind a proxy
+// that terminates TLS the copy sits under the second one.
+func TestURLInvalidation_ReachesBothNames(t *testing.T) {
+	t.Parallel()
+	named, other := cache.BuildKeysFromURL("https://example.com/reviews/1", nil)
+	for _, tc := range []struct{ name, path, body string }{
+		{"purge", "/v1/purge", `{"url":"https://example.com/reviews/1"}`},
+		{"purge batch", "/v1/purge/batch", `{"urls":["https://example.com/reviews/1"]}`},
+		{"refresh", "/v1/refresh", `{"url":"https://example.com/reviews/1"}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var keys []api.Key
+			apply := func(key api.Key) error {
+				keys = append(keys, key)
+				return nil
+			}
+			s := New(Config{
+				Token:     "secret",
+				Logger:    slog.New(slog.NewJSONHandler(io.Discard, nil)),
+				PurgeFn:   apply,
+				RefreshFn: apply,
+			})
+
+			code, _ := postWithToken(t, s, tc.path, tc.body)
+
+			require.Equal(t, fasthttp.StatusOK, code)
+			assert.Equal(t, []api.Key{named, other}, keys)
+		})
+	}
+}
+
+// TestURLInvalidation_ReportsTheFailureOfTheSecondName pins that a failure on the copy under
+// the other scheme is an error of the request, not a silent success.
+func TestURLInvalidation_ReportsTheFailureOfTheSecondName(t *testing.T) {
+	t.Parallel()
+	calls := 0
+	failing := errors.New("storage unavailable")
+	s := New(Config{
+		Token:  "secret",
+		Logger: slog.New(slog.NewJSONHandler(io.Discard, nil)),
+		PurgeFn: func(api.Key) error {
+			calls++
+			if calls == 2 {
+				return failing
+			}
+			return nil
+		},
+	})
+
+	code, body := postWithToken(t, s, "/v1/purge", `{"url":"https://example.com/reviews/1"}`)
+
+	require.Equal(t, fasthttp.StatusInternalServerError, code)
+	assert.Contains(t, string(body), failing.Error())
+}
+
 func TestBan_EmptyExpr(t *testing.T) {
 	t.Parallel()
 	s := New(Config{
@@ -409,7 +465,8 @@ func TestPurgeBatch_Success(t *testing.T) {
 	body := `{"urls":["https://a.com/","https://b.com/","https://c.com/"]}`
 	code, respBody := postWithToken(t, s, "/v1/purge/batch", body)
 	require.Equal(t, fasthttp.StatusOK, code)
-	require.Len(t, purgedKeys, 3)
+	// Two keys per URL: the scheme of the URL and the other one bouine serves.
+	require.Len(t, purgedKeys, 6)
 	require.True(t, bytes.Contains(respBody, []byte(`"count":3`)))
 	require.True(t, bytes.Contains(respBody, []byte(`"failed":0`)))
 }

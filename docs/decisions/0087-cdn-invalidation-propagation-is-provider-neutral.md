@@ -145,6 +145,15 @@ The mapping of bouine operations is:
   bans by path and has Fastly in front of bouine must give the
   origin's responses surrogate keys to purge by. The skip is counted
   and logged once.
+- An invalidation by URL that reaches bouine through the admin API or
+  the dashboard applies to the page under both schemes bouine serves.
+  A cache key starts with the scheme the request arrived on, so behind
+  a proxy that terminates TLS the page sits under `http` while the
+  public URL says `https`: before, a purge of the public URL reached
+  the CDN and missed the copy bouine held, which the CDN then fetched
+  again. A write on the data plane is still invalidated by the key of
+  the request bouine received, which is why `propagate.url_scheme`
+  exists for the URL it sends to the CDN.
 - A CDN that rewrites the `Host` header it sends to bouine breaks the
   URL of a write invalidation: bouine derives it from the request it
   received. The same was already true with Cloudflare. A setting that

@@ -301,6 +301,32 @@ func TestBuildKeyFromURL_Invalid(t *testing.T) {
 	assert.Equal(t, api.Key{}, BuildKeyFromURL("ht\x00tp://invalid", nil))
 }
 
+// TestBuildKeysFromURL pins the two names a URL has in the cache: a key starts with the
+// scheme the request arrived on, so the same page sits under http and under https. A URL
+// written with another scheme names the http one, as it always did.
+func TestBuildKeysFromURL(t *testing.T) {
+	t.Parallel()
+	https := BuildKey(requestInfoFromURL("GET", "https://example.com/foo?a=1"), nil)
+	http := BuildKey(requestInfoFromURL("GET", "http://example.com/foo?a=1"), nil)
+	require.NotEqual(t, https, http)
+
+	key, other := BuildKeysFromURL("https://example.com/foo?a=1", nil)
+	assert.Equal(t, https, key)
+	assert.Equal(t, http, other)
+
+	key, other = BuildKeysFromURL("http://example.com/foo?a=1", nil)
+	assert.Equal(t, http, key)
+	assert.Equal(t, https, other)
+
+	key, other = BuildKeysFromURL("ftp://example.com/foo?a=1", nil)
+	assert.Equal(t, http, key)
+	assert.Equal(t, https, other)
+
+	key, other = BuildKeysFromURL("", nil)
+	assert.Equal(t, api.Key{}, key)
+	assert.Equal(t, api.Key{}, other)
+}
+
 func TestBuildKeyFromURL_Valid(t *testing.T) {
 	t.Parallel()
 	expected := BuildKey(requestInfoFromURL("GET", "http://example.com/foo?a=1&b=2"), nil)

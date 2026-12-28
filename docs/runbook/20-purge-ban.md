@@ -49,11 +49,19 @@ curl -X POST http://127.0.0.1:9000/v1/purge \
 3. In a clustered setup, the purge is forwarded to the key's owner
    node via the consistent-hash ring.
 
+A key starts with the scheme the request arrived on, so one page has
+two keys, one for `http` and one for `https`. A purge removes both,
+whatever the scheme of the URL you give: behind a proxy that
+terminates TLS, bouine receives `http` for a page clients reach over
+`https`, and purging the public URL still finds it. A refresh marks
+both stale the same way.
+
 ### Caveats
 
-- Purge operates on the **exact URL**. Query parameter order matters
-  (keys are sorted during normalization, so `?a=1&b=2` and `?b=2&a=1`
-  produce the same key).
+- Purge operates on the **exact URL**: host, path and query matter,
+  the scheme does not. Query parameter order matters (keys are sorted
+  during normalization, so `?a=1&b=2` and `?b=2&a=1` produce the same
+  key).
 - `Vary`-based variants: all variants sharing the base key are purged.
 - Purge does **not** propagate to warm (disk) tier in the current
   implementation — warm entries expire naturally via TTL.

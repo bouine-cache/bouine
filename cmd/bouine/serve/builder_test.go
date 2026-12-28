@@ -910,6 +910,61 @@ func TestBuildInvalidationOps_Purge(t *testing.T) {
 	require.NoError(t, err)
 }
 
+// TestBuildInvalidationOps_PurgeReachesTheResponseBehindAProxy pins the purge of a URL behind a
+// proxy that terminates TLS: the response was stored under the scheme bouine received (http)
+// while the caller names the public URL (https). The purge of the public URL removes it, and
+// so does the batch purge of the admin API.
+func TestBuildInvalidationOps_PurgeReachesTheResponseBehindAProxy(t *testing.T) {
+	t.Parallel()
+	for _, name := range []string{"one url", "a batch"} {
+		t.Run(name, func(t *testing.T) {
+			e := newEngineForTest(&config.Config{})
+			store, handler := cacheBodyFixture(t)
+			rs := &runState{store: store, handlers: []*cache.Handler{handler}, cdn: cdn.NewPropagator()}
+			_, received := cache.BuildKeysFromURL("https://example.com/page", nil)
+			require.NoError(t, store.Put(context.Background(), received,
+				explainObject(received, "/page", 0, time.Hour, 0, 0).CloneForStorage(nil)))
+			require.True(t, explainURL(context.Background(), "http://example.com/page", rs).Stored.Present)
+
+			if name == "one url" {
+				require.NoError(t, e.buildInvalidationOps(context.Background(), rs).
+					PurgeFn(context.Background(), "https://example.com/page"))
+			} else {
+				purged, failed := e.purgeBatchFn(rs, context.Background())([]string{"https://example.com/page"})
+				require.Equal(t, 1, purged)
+				require.Equal(t, 0, failed)
+			}
+
+			assert.False(t, explainURL(context.Background(), "http://example.com/page", rs).Stored.Present,
+				"the copy stored under the scheme bouine received is gone")
+		})
+	}
+}
+
+// TestBuildInvalidationOps_RefreshReachesTheResponseBehindAProxy pins the soft purge of a URL
+// behind a proxy that terminates TLS: the copy stored under the scheme bouine received is the
+// one marked stale.
+func TestBuildInvalidationOps_RefreshReachesTheResponseBehindAProxy(t *testing.T) {
+	t.Parallel()
+	e := newEngineForTest(&config.Config{})
+	store, handler := cacheBodyFixture(t)
+	rs := &runState{store: store, handlers: []*cache.Handler{handler}, cdn: cdn.NewPropagator()}
+	_, received := cache.BuildKeysFromURL("https://example.com/page", nil)
+	// A response without a stale window is deleted by a refresh, since it could never be
+	// served stale; this one keeps a stale-while-revalidate window.
+	require.NoError(t, store.Put(context.Background(), received,
+		explainObject(received, "/page", 0, time.Hour, 10*time.Minute, 0).CloneForStorage(nil)))
+	fresh := explainURL(context.Background(), "http://example.com/page", rs)
+	require.Equal(t, "hit", fresh.Verdict)
+
+	require.NoError(t, e.buildInvalidationOps(context.Background(), rs).
+		RefreshFn(context.Background(), "https://example.com/page"))
+
+	stale := explainURL(context.Background(), "http://example.com/page", rs)
+	assert.True(t, stale.Stored.Present, "a refresh keeps the copy")
+	assert.NotEqual(t, "hit", stale.Verdict, "the copy stored under the scheme bouine received is stale")
+}
+
 func TestBuildInvalidationOps_Ban(t *testing.T) {
 	t.Parallel()
 	e := newEngineForTest(&config.Config{})

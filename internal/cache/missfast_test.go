@@ -386,6 +386,29 @@ func TestMissDirect_NotFoundServesUncacheable(t *testing.T) {
 	assert.False(t, h.unstorableMemo.bypass(key), "a plain 404 is not a directive refusal — no memo")
 }
 
+// TestMissDirect_OriginAgeReplaced pins RFC 9111 §4.2.3: the origin's own
+// Age line is replaced by the corrected one — exactly one Age header, never
+// the origin's and the computed one together.
+func TestMissDirect_OriginAgeReplaced(t *testing.T) {
+	t.Parallel()
+	past := time.Now().UTC().Add(-2 * time.Second).Format("Mon, 02 Jan 2006 15:04:05 GMT")
+	df := &fakeDirectFetcher{res: &api.DirectFetchResult{
+		Status: 200,
+		Head: []byte("Cache-Control: max-age=60\r\n" +
+			"Age: 999\r\n" +
+			"Date: " + past + "\r\n"),
+		Body: []byte("aged"),
+	}}
+	_, fp := missTestHandler(t, df)
+	resp, ok := fp.TryHit(rawGet("/aged-origin"), time.Now())
+	require.True(t, ok)
+	head := string(resp.Buffers[1])
+	assert.Equal(t, 1, strings.Count(head, "Age:"), "exactly one Age header: %q", head)
+	_, hdrs := parseDirectHead(t, resp)
+	assert.Equal(t, "999", hdrs["age"], "the origin's own Age stands (corrected age keeps it), exactly once")
+	fp.Release(resp)
+}
+
 // TestMissDirect_MultiValueCC pins multi-line Cache-Control handling: the
 // cacheability verdict must see the joined directives, not the last line.
 func TestMissDirect_MultiValueCC(t *testing.T) {

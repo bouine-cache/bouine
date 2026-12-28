@@ -296,6 +296,14 @@ func (f *FastPathHandler) fillMissDirect(h *Handler, req *api.RawRequest, ri Req
 	return resp, true
 }
 
+// skipMissForwardHeader excludes the bypass skip set plus Age: the
+// composed corrected Age is authoritative (setCorrectedAgeHeader's
+// overwrite, RFC 9111 §4.2.3) — forwarding the origin's line would emit
+// two Age headers.
+func skipMissForwardHeader(k []byte) bool {
+	return skipBypassForwardHeader(k) || string(k) == header.Age
+}
+
 // composeMissDirectRaw serializes the fetched response for the writev: the
 // origin head minus the skip set, the corrected Age, the exact
 // Content-Length, X-Cache: MISS, and the connection line; nil when the head
@@ -315,7 +323,7 @@ func (f *FastPathHandler) composeMissDirectRaw(res *api.DirectFetchResult, resMa
 			line, head = head[:lineEnd], head[lineEnd+2:]
 		}
 		colon := bytes.IndexByte(line, ':')
-		if colon > 0 && skipBypassForwardHeader(line[:colon]) {
+		if colon > 0 && skipMissForwardHeader(line[:colon]) {
 			continue
 		}
 		hbuf = append(hbuf, line...)

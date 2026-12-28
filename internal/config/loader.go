@@ -1306,9 +1306,6 @@ func validateRouteCache(ec *errCollector, path string, rc *RouteCache) {
 	if rc.MaxStreamingBufferBytes < 0 {
 		ec.addf(path+".max_streaming_buffer_bytes", "must be >= 0, got %s", rc.MaxStreamingBufferBytes)
 	}
-	if rc.MaxFetchConcurrency < 0 {
-		ec.addf(path+".max_fetch_concurrency", "must be >= 0, got %d", rc.MaxFetchConcurrency)
-	}
 	if rc.MaxVariants < 0 {
 		ec.addf(path+".max_variants", "must be >= 0, got %d", rc.MaxVariants)
 	}
@@ -1475,9 +1472,6 @@ func validateDisabledRouteCache(ec *errCollector, path string, rc *RouteCache) {
 	}
 	if rc.MaxStreamingBufferBytes < 0 {
 		ec.addf(path+".max_streaming_buffer_bytes", "must be >= 0, got %s", rc.MaxStreamingBufferBytes)
-	}
-	if rc.MaxFetchConcurrency < 0 {
-		ec.addf(path+".max_fetch_concurrency", "must be >= 0, got %d", rc.MaxFetchConcurrency)
 	}
 	if rc.FetchTimeout < 0 {
 		ec.addf(path+".fetch_timeout", "must be >= 0, got %v", rc.FetchTimeout)
@@ -1963,8 +1957,8 @@ func validatePoolDurations(ec *errCollector, i int, p *UpstreamPool) {
 	if p.Connect.ResponseHeaderTimeout >= maxFetchTimeout {
 		ec.addf(base+".connect.response_header_timeout", "pool %q: must be < %v (data plane safety-net WriteTimeout), got %v", p.Name, maxFetchTimeout, p.Connect.ResponseHeaderTimeout)
 	}
-	if p.Connect.MaxConnections < 0 {
-		ec.addf(base+".connect.max_connections", "pool %q: must be >= 0, got %v", p.Name, p.Connect.MaxConnections)
+	if p.Connect.MaxConcurrentFetches < 0 {
+		ec.addf(base+".connect.max_concurrent_fetches", "pool %q: must be >= 0, got %v", p.Name, p.Connect.MaxConcurrentFetches)
 	}
 	if p.Connect.HedgeTimeout < 0 {
 		ec.addf(base+".connect.hedge_timeout", "pool %q: must be >= 0, got %v", p.Name, p.Connect.HedgeTimeout)

@@ -22,7 +22,7 @@ func TestPoolConfig_AppliedDefaults(t *testing.T) {
 	c := p.ResolvedClientConfig()
 	require.Equal(t, defaultDialTimeout, c.DialTimeout)
 	require.Equal(t, defaultKeepAlive, c.KeepAlive)
-	require.Equal(t, defaultOriginMaxConnsPerHost, c.MaxConnsPerHost)
+	require.Equal(t, defaultMaxConcurrentFetches, c.MaxConcurrentFetches)
 	require.Equal(t, DefaultResponseHeaderTimeout, c.ResponseHeaderTimeout)
 	require.Equal(t, DefaultMaxIdleConnDuration, c.MaxIdleConnDuration)
 }
@@ -35,7 +35,7 @@ func TestPoolConfig_CustomValuesOverrideDefaults(t *testing.T) {
 		Logger:                newDiscardLogger(),
 		DialTimeout:           3 * time.Second,
 		KeepAlive:             7 * time.Second,
-		MaxConnsPerHost:       12,
+		MaxConcurrentFetches:  12,
 		ResponseHeaderTimeout: 45 * time.Second,
 		MaxIdleConnDuration:   60 * time.Second,
 	})
@@ -43,14 +43,42 @@ func TestPoolConfig_CustomValuesOverrideDefaults(t *testing.T) {
 	c := p.ResolvedClientConfig()
 	assert.Equal(t, 3*time.Second, c.DialTimeout)
 	assert.Equal(t, 7*time.Second, c.KeepAlive)
-	assert.Equal(t, 12, c.MaxConnsPerHost)
+	assert.Equal(t, 12, c.MaxConcurrentFetches)
 	assert.Equal(t, 45*time.Second, c.ResponseHeaderTimeout)
 	assert.Equal(t, 60*time.Second, c.MaxIdleConnDuration)
 }
 
+func TestPoolConfig_FetchSemSizedByMaxConcurrentFetches(t *testing.T) {
+	t.Parallel()
+	p, err := NewPool(PoolConfig{
+		Name:                 "sized",
+		Targets:              []string{"127.0.0.1:1"},
+		Logger:               newDiscardLogger(),
+		MaxConcurrentFetches: 42,
+	})
+	require.NoError(t, err)
+	require.Equal(t, 42, cap(p.FetchSem()))
+}
+
+func TestPoolConfig_FetchSemDefaultSize(t *testing.T) {
+	t.Parallel()
+	p := pool(t, "127.0.0.1:1")
+	require.Equal(t, defaultMaxConcurrentFetches, cap(p.FetchSem()))
+}
+
+func TestPoolConfig_ClientMaxConnsPerHostUnlimited(t *testing.T) {
+	t.Parallel()
+	p := pool(t, "127.0.0.1:1")
+	// The pool-level fetchSem is the single admission-control queue;
+	// fasthttp's MaxConnsPerHost must be 0 (unlimited) so a slot holder
+	// never queues a second time inside the client.
+	require.Zero(t, p.client.MaxConnsPerHost)
+	require.Zero(t, p.streamClient.MaxConnsPerHost)
+}
+
 // TestPoolClient_SharedAcrossHandlerAndClient verifies FastHandler and
-// FastClient share the pool-level client so connect.max_connections
-// applies per pool host, not per route handler (previously each
+// FastClient share the pool-level client so connect.max_concurrent_fetches
+// applies per pool, not per route handler (previously each
 // FastHandler/FastClient call built its own client).
 func TestPoolClient_SharedBetweenHandlerAndClient(t *testing.T) {
 	t.Parallel()

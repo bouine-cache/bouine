@@ -349,11 +349,11 @@ func TestBypassDirect_ShedServes503(t *testing.T) {
 	store := storage.NewHotStore(storage.HotConfig{MaxBytes: 1 << 20, NumShards: 2})
 	client := &blockingFastClient{entered: make(chan struct{}, 1), release: make(chan struct{})}
 	h := NewHandler(HandlerConfig{
-		Upstream:            origin200("unused"),
-		FastClient:          client,
-		Store:               store,
-		MaxFetchConcurrency: 1,
-		FetchWaitTimeout:    10 * time.Millisecond,
+		Upstream:         origin200("unused"),
+		FastClient:       client,
+		Store:            store,
+		FetchSem:         make(chan struct{}, 1),
+		FetchWaitTimeout: 10 * time.Millisecond,
 	})
 	fp := NewFastPathHandler(h)
 

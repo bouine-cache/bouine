@@ -1096,14 +1096,14 @@ func ruleConfigPoolNoTimeout(data InsightData) *Insight {
 
 func ruleConfigPoolNoMaxConnections(data InsightData) *Insight {
 	for _, pool := range data.Config.UpstreamPools {
-		if pool.Connect.MaxConnections == 0 {
+		if pool.Connect.MaxConcurrentFetches == 0 {
 			return &Insight{
 				ID:       "config-pool-no-max-connections",
 				Severity: SeverityLow,
 				Category: CategoryUpstream,
-				Title:    fmt.Sprintf("Pool %s has no max connections limit", pool.Name),
-				Detail:   "Without a connection limit, a slow origin can exhaust file descriptors",
-				Evidence: fmt.Sprintf("pool: %s, max_connections: 0", pool.Name),
+				Title:    fmt.Sprintf("Pool %s has no max concurrent fetches limit", pool.Name),
+				Detail:   "Without a fetch concurrency limit, a slow origin can exhaust file descriptors",
+				Evidence: fmt.Sprintf("pool: %s, max_concurrent_fetches: 0", pool.Name),
 				Action:   "/dashboard/config",
 			}
 		}

@@ -51,19 +51,30 @@ func testHandler(t *testing.T, upstream fasthttp.RequestHandler) *Handler {
 	})
 }
 
-// TestNewHandler_DefaultFetchConcurrency pins the built-in fetch-semaphore
-// size: unset MaxFetchConcurrency must resolve to the documented default
-// (256). The default is Little's-law-sized for realistic miss demand — the
-// historical 32-slot default shed by construction once miss-rate ×
-// origin-latency exceeded 32 (a 10% miss rate at 25k RPS against a 50 ms
-// origin needs 125 slots and 75% of its misses 503'd), so any change to
-// this number must re-justify the sizing math in the config docs and
-// runbook 53.
+// TestNewHandler_DefaultFetchConcurrency pins the fallback fetch-semaphore
+// size when no shared pool semaphore is wired (HandlerConfig.FetchSem nil):
+// the handler creates a private semaphore at defaultFetchConcurrency (256).
+// Production pool routes share the pool-level semaphore sized by
+// connect.max_concurrent_fetches instead.
 func TestNewHandler_DefaultFetchConcurrency(t *testing.T) {
 	t.Parallel()
 	h := testHandler(t, func(_ *fasthttp.RequestCtx) {})
 	require.Equal(t, defaultFetchConcurrency, cap(h.fetchSem))
 	require.Equal(t, 256, defaultFetchConcurrency)
+}
+
+// TestNewHandler_SharedFetchSem pins that a handler wired with
+// HandlerConfig.FetchSem uses the shared channel instead of creating a
+// private semaphore — all routes on the same pool share one queue.
+func TestNewHandler_SharedFetchSem(t *testing.T) {
+	t.Parallel()
+	shared := make(chan struct{}, 42)
+	h := NewHandler(HandlerConfig{FetchSem: shared})
+	require.Equal(t, 42, cap(h.fetchSem))
+	// The handler must use the exact same channel, not a copy.
+	shared <- struct{}{}
+	require.Equal(t, 1, len(h.fetchSem))
+	<-shared
 }
 
 // TestHandler_NoCacheWithETag_RevalidatesOnUse pins the cache-tests
@@ -2616,10 +2627,10 @@ func TestHandler_FetchSemaphoreBoundsConcurrentFetches(t *testing.T) {
 	}
 	store := storage.NewHotStore(storage.HotConfig{MaxBytes: 1 << 20, NumShards: 2})
 	h := NewHandler(HandlerConfig{
-		Upstream:            upstream,
-		FastClient:          &testFastClient{handler: upstream},
-		Store:               store,
-		MaxFetchConcurrency: maxConc,
+		Upstream:   upstream,
+		FastClient: &testFastClient{handler: upstream},
+		Store:      store,
+		FetchSem:   make(chan struct{}, maxConc),
 	})
 
 	var wg sync.WaitGroup

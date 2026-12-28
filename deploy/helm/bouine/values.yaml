@@ -99,7 +99,9 @@ config:
   #     connect:
   #       timeout: 10s                  # TCP dial timeout (default 10s)
   #       keep_alive: 30s               # TCP keep-alive probe interval (default 30s)
-  #       max_connections: 128          # per origin host (default 128)
+  #       max_concurrent_fetches: 256   # concurrent origin fetches across all routes on this pool (default 256);
+  #                                     # the single admission-control semaphore — replaces the old per-route
+  #                                     # cache.max_fetch_concurrency and connect.max_connections
   #       max_idle_conn_duration: 90s   # idle pooled-connection lifetime (default 90s);
   #                                     # keep below any LB idle timeout in the path (AWS NLB: 350s)
   #       response_header_timeout: 30s  # origin wait default inherited by routes without cache.fetch_timeout; keep < 5m (data plane safety net)

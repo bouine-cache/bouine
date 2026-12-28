@@ -50,10 +50,10 @@ func benchmarkColdBurst(b *testing.B, callers, fetchConcurrency int, originLaten
 		_, _ = ctx.WriteString("burst")
 	}
 	h := NewHandler(HandlerConfig{
-		Upstream:            origin,
-		FastClient:          &testFastClient{handler: origin},
-		Store:               storage.NewHotStore(storage.HotConfig{MaxBytes: 1 << 20, NumShards: 2}),
-		MaxFetchConcurrency: fetchConcurrency,
+		Upstream:   origin,
+		FastClient: &testFastClient{handler: origin},
+		Store:      storage.NewHotStore(storage.HotConfig{MaxBytes: 1 << 20, NumShards: 2}),
+		FetchSem:   make(chan struct{}, fetchConcurrency),
 	})
 
 	latencies := make([]time.Duration, callers)
@@ -190,10 +190,10 @@ func BenchmarkSingle_UnstorableBurstLatency(b *testing.B) {
 			_, _ = ctx.WriteString("unstorable")
 		}
 		h := NewHandler(HandlerConfig{
-			Upstream:            origin,
-			FastClient:          &testFastClient{handler: origin},
-			Store:               storage.NewHotStore(storage.HotConfig{MaxBytes: 1 << 20, NumShards: 2}),
-			MaxFetchConcurrency: slots,
+			Upstream:   origin,
+			FastClient: &testFastClient{handler: origin},
+			Store:      storage.NewHotStore(storage.HotConfig{MaxBytes: 1 << 20, NumShards: 2}),
+			FetchSem:   make(chan struct{}, slots),
 		})
 
 		// Wave 1 — the pre-amendment steady state: every wave on this
@@ -272,10 +272,10 @@ func BenchmarkSingle_UnstorableSteadyState(b *testing.B) {
 			_, _ = ctx.WriteString("unstorable")
 		}
 		h := NewHandler(HandlerConfig{
-			Upstream:            origin,
-			FastClient:          &testFastClient{handler: origin},
-			Store:               storage.NewHotStore(storage.HotConfig{MaxBytes: 1 << 20, NumShards: 2}),
-			MaxFetchConcurrency: 64,
+			Upstream:   origin,
+			FastClient: &testFastClient{handler: origin},
+			Store:      storage.NewHotStore(storage.HotConfig{MaxBytes: 1 << 20, NumShards: 2}),
+			FetchSem:   make(chan struct{}, 64),
 		})
 
 		// Arm the memo with one request (the key proves unstorable).

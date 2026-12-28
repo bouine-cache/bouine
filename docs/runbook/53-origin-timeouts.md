@@ -23,10 +23,10 @@ the pool knob).
 |---|---|---|---|
 | `cache.fetch_timeout` | route | inherit pool knob | Bound on the total fetch; must be < 5m (data-plane safety net). Both directions honored: can be below or above the pool knob. |
 | `connect.response_header_timeout` | pool | 30s | Fallback origin wait for routes without `fetch_timeout`; also bounds the never-cached `FastHandler` passthrough and active health probes use their own `health.active.timeout`. Must be < 5m. |
-| `fetch_wait_timeout` | route | 100 ms | Queue wait for a `max_fetch_concurrency` slot; independent of the fetch itself (issue #562). |
-| `max_fetch_concurrency` | route | 256 | Concurrent foreground origin fetches. Size from Little's law — see below. |
+| `fetch_wait_timeout` | route | 100 ms | Queue wait for a pool-level fetch-semaphore slot (`connect.max_concurrent_fetches`); independent of the fetch itself (issue #562). |
+| `connect.max_concurrent_fetches` | pool | 256 | Concurrent foreground origin fetches across all routes on the pool. Single shared semaphore — replaces the old per-route `max_fetch_concurrency` and `connect.max_connections`. Size from Little's law — see below. |
 
-## Sizing `max_fetch_concurrency` (Little's law)
+## Sizing `connect.max_concurrent_fetches` (Little's law)
 
 A miss holds a slot for `fetch_time ≈ origin latency (+ the store copy)`, so
 the sustainable miss rate is `slots / fetch_time`. The default 256 sustains
@@ -42,8 +42,11 @@ full `fetch_wait_timeout`).
 - Keep `slots × 2 × max_response_bytes` within about two thirds of
   `GOMEMLIMIT`: buffered misses are bounded per-fetch, and the default
   pairing (256 × 2 × 4 MiB = 2 GiB) assumes a ≥ 3 GiB runtime limit. On
-  smaller pods, lower `max_fetch_concurrency` or
+  smaller pods, lower `max_concurrent_fetches` or
   `max_response_bytes` together.
+- The semaphore is pool-level: all routes on the same pool share one queue.
+  The fasthttp client's `MaxConnsPerHost` is 0 (unlimited) — a slot holder
+  never waits a second time inside the client for a connection.
 
 ## Tuning
 

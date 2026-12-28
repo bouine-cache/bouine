@@ -647,7 +647,7 @@ func TestBuildPools_WiresConnectPolicy(t *testing.T) {
 				Connect: config.ConnectPolicy{
 					Timeout:               3 * time.Second,
 					KeepAlive:             7 * time.Second,
-					MaxConnections:        12,
+					MaxConcurrentFetches:  12,
 					ResponseHeaderTimeout: 45 * time.Second,
 					MaxIdleConnDuration:   60 * time.Second,
 				},
@@ -662,7 +662,7 @@ func TestBuildPools_WiresConnectPolicy(t *testing.T) {
 	c := p.ResolvedClientConfig()
 	require.Equal(t, 3*time.Second, c.DialTimeout)
 	require.Equal(t, 7*time.Second, c.KeepAlive)
-	require.Equal(t, 12, c.MaxConnsPerHost)
+	require.Equal(t, 12, c.MaxConcurrentFetches)
 	require.Equal(t, 45*time.Second, c.ResponseHeaderTimeout)
 	require.Equal(t, 60*time.Second, c.MaxIdleConnDuration)
 }
@@ -679,7 +679,7 @@ func TestBuildPools_DefaultsWhenUnset(t *testing.T) {
 	c := pools["defaults"].ResolvedClientConfig()
 	require.Equal(t, 10*time.Second, c.DialTimeout)
 	require.Equal(t, 30*time.Second, c.KeepAlive)
-	require.Equal(t, 128, c.MaxConnsPerHost)
+	require.Equal(t, 256, c.MaxConcurrentFetches)
 	require.Equal(t, 30*time.Second, c.ResponseHeaderTimeout)
 	require.Equal(t, 90*time.Second, c.MaxIdleConnDuration)
 }

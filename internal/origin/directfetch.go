@@ -81,6 +81,12 @@ func (c *PoolFastClient) DoDirectFetch(fr api.DirectFetchRequest) (*api.DirectFe
 	if t == nil {
 		return nil, errors.New("no healthy upstream")
 	}
+	// The raw fetch speaks plaintext HTTP/1.1 only: a TLS upstream would
+	// receive cleartext request bytes on its secure port. Decline; the
+	// ordinary client owns the TLS handshake.
+	if t.url != nil && t.url.Scheme != "" && t.url.Scheme != "http" {
+		return nil, api.ErrDirectFetchUnsupported
+	}
 	activeGauge := t.activeGaugeCached(c.pool.Name)
 	activeGauge.Inc()
 	defer activeGauge.Dec()

@@ -522,3 +522,19 @@ func TestDirectFetch_ManyFetchesStable(t *testing.T) {
 }
 
 var _ = io.Discard
+
+// TestDirectFetch_TLSTargetDeclines pins the scheme gate: the raw fetch
+// speaks plaintext HTTP/1.1 only, so a TLS upstream must decline to the
+// ordinary client instead of sending cleartext bytes to the secure port.
+func TestDirectFetch_TLSTargetDeclines(t *testing.T) {
+	t.Parallel()
+	p, err := NewPool(PoolConfig{
+		Name:    "tls-test",
+		Targets: []string{"https://127.0.0.1:9443"},
+		Logger:  testLogger(),
+	})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = p.Close(t.Context()) })
+	_, err = p.FastClient().DoDirectFetch(directReq("/p", 64))
+	require.ErrorIs(t, err, api.ErrDirectFetchUnsupported, "a TLS target must never receive a plaintext direct fetch")
+}

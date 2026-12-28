@@ -326,6 +326,7 @@ func (e *engine) buildRouter(rs *runState) *server.Router {
 		cfg := cache.HandlerConfig{
 			Upstream:                p.FastHandler(0),
 			FastClient:              p.FastClient(),
+			DirectFetch:             p.FastClient(),
 			StripPrefix:             rc.Request.StripPrefix,
 			PathRewrite:             buildPathRewrite(rc),
 			RequestHeaderSet:        rc.Request.HeaderSet,
@@ -810,6 +811,7 @@ func (e *engine) poolRouteBaseConfig(rs *runState, rc config.Route, p *origin.Po
 	return cache.HandlerConfig{
 		Upstream:                p.FastHandler(0),
 		FastClient:              p.FastClient(),
+		DirectFetch:             p.FastClient(),
 		StripPrefix:             rc.Request.StripPrefix,
 		PathRewrite:             buildPathRewrite(rc),
 		RequestHeaderSet:        rc.Request.HeaderSet,

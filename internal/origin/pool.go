@@ -110,6 +110,8 @@ type Target struct {
 	obsCache sync.Map // status string -> prometheus.Observer
 	// activeGauge is the fixed-label active-connections gauge, resolved once.
 	activeGauge atomic.Pointer[gaugeAdder]
+	// directIdle holds this target's idle direct-fetch connections.
+	directIdle directIdleConns
 }
 
 // passive5xxCountWindow bounds how recent a successful (non-5xx) fetch

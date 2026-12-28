@@ -1,0 +1,56 @@
+package api
+
+import (
+	"errors"
+	"time"
+)
+
+// ErrDirectFetchShape is returned by DirectFetcher when the origin response's
+// head proves the fetch unservable by the direct shape contract (unknown or
+// over-cap Content-Length, transfer encoding, event-stream content type): the
+// fetch completed to the head, the caller declines and the ordinary path
+// re-fetches.
+var ErrDirectFetchShape = errors.New("direct fetch: unservable response shape")
+
+// ErrDirectFetchUnsupported is returned by DirectFetcher implementations that
+// cannot serve a request raw (e.g. a hedge-configured pool); the caller falls
+// back to the ordinary fetch client.
+var ErrDirectFetchUnsupported = errors.New("direct fetch: unsupported for this pool")
+
+// DirectFetchRequest is one raw origin fetch: a complete request head minus
+// the request line and the Host line (the implementation owns both — it knows
+// the dialed target and the preserve-host policy), bounded by an absolute
+// deadline. Head holds zero or more complete header lines, each \r\n-
+// terminated; the implementation writes request line, Host line, Head, then
+// the final \r\n.
+type DirectFetchRequest struct {
+	Deadline time.Time
+	Host     string
+	Path     string
+	Query    string
+	Method   string
+	Head     []byte
+	MaxBody  int
+}
+
+// DirectFetchResult is the completed raw fetch. Head holds the response header
+// lines raw (no status line), each \r\n-terminated — the caller applies its own
+// skip set on the lines. Body is at most the declared Content-Length bytes
+// (truncation delivers what arrived, matching the ordinary path); CloseConn
+// reports the origin's connection-close token.
+type DirectFetchResult struct {
+	Head      []byte
+	Body      []byte
+	Status    int
+	CloseConn bool
+}
+
+// DirectFetcher performs the raw direct fetch for the h1 fast path's bypass
+// shape; implemented by the origin layer over the pool (target selection,
+// passive health, and per-target metrics recorded exactly like the ordinary
+// fetch client). Implementations must not retain Head or Host past the call.
+//
+// Unstable.
+type DirectFetcher interface {
+	DoDirectFetch(fr DirectFetchRequest) (*DirectFetchResult, error)
+}

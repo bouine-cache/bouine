@@ -229,6 +229,7 @@ type Handler struct {
 	flight       singleflight.Group
 	logger       observability.Logger
 	fastClient   FastClient
+	directFetch  api.DirectFetcher
 	// rewarmSem bounds shed-refill goroutines — deliberately not the foreground fetchSem: sharing
 	// it would starve the re-warm by the very demand it recovers from. Tracked by revalWg.
 	rewarmSem chan struct{}
@@ -405,6 +406,9 @@ type HandlerConfig struct {
 	// FastClient performs origin fetches via fasthttp into a pooled *fasthttp.Response — no
 	// intermediate header.Map or body allocations.
 	FastClient FastClient
+	// DirectFetch, when non-nil, serves the direct bypass path's fetches raw
+	// (api.DirectFetcher); nil keeps the fasthttp flow.
+	DirectFetch api.DirectFetcher
 	// StripPrefix is removed from the request URI before fetching; the cache key and every
 	// client-facing surface keep the original path (RouteRequest.StripPrefix). Empty = none.
 	StripPrefix string
@@ -820,6 +824,7 @@ func NewHandler(cfg HandlerConfig) *Handler {
 	h := &Handler{
 		upstream:                  cfg.Upstream,
 		fastClient:                cfg.FastClient,
+		directFetch:               cfg.DirectFetch,
 		stripPrefix:               []byte(cfg.StripPrefix),
 		pathRewrite:               cfg.PathRewrite,
 		store:                     cfg.Store,

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"strings"
 	"sync"
 	"testing"
@@ -473,4 +474,149 @@ func TestBypassDirect_Exclusions(t *testing.T) {
 
 	dots := rawNoStore("/a/../x", "")
 	declined("path needing normalization", dots)
+}
+
+// fakeDirectFetcher scripts a raw direct fetch for the cache-side tests.
+type fakeDirectFetcher struct {
+	res   *api.DirectFetchResult
+	err   error
+	calls int
+	// reqHead captures the last request's head lines.
+	reqHead []byte
+}
+
+func (f *fakeDirectFetcher) DoDirectFetch(fr api.DirectFetchRequest) (*api.DirectFetchResult, error) {
+	f.calls++
+	f.reqHead = append([]byte(nil), fr.Head...)
+	return f.res, f.err
+}
+
+// handlerWithDirect builds a capable handler around a scripted raw fetcher.
+func handlerWithDirect(t *testing.T, df api.DirectFetcher) *FastPathHandler {
+	t.Helper()
+	store := storage.NewHotStore(storage.HotConfig{MaxBytes: 1 << 20, NumShards: 2})
+	h := NewHandler(HandlerConfig{
+		Upstream:    origin200("slow-path-fallback"),
+		FastClient:  &testFastClient{handler: origin200("fasthttp-flow")},
+		DirectFetch: df,
+		Store:       store,
+	})
+	return NewFastPathHandler(h)
+}
+
+func TestBypassDirect_RawFetchServes(t *testing.T) {
+	t.Parallel()
+	df := &fakeDirectFetcher{res: &api.DirectFetchResult{
+		Status: 200,
+		Head:   []byte("X-Origin-Marker: yes\r\n"),
+		Body:   []byte("origin-body"),
+	}}
+	fp := handlerWithDirect(t, df)
+
+	resp, ok := fp.TryHit(rawNoStore("/raw", ""), time.Now())
+	require.True(t, ok, "the raw direct fetch must serve")
+	code, hdrs := parseDirectHead(t, resp)
+	assert.Equal(t, 200, code)
+	assert.Equal(t, "BYPASS", hdrs["x-cache"])
+	assert.Equal(t, "yes", hdrs["x-origin-marker"])
+	assert.Equal(t, "11", hdrs["content-length"])
+	assert.Equal(t, "origin-body", string(resp.Buffers[2]))
+	assert.Equal(t, string(api.SourceOrigin), resp.Source)
+	assert.False(t, resp.CloseConn)
+	fp.Release(resp)
+	require.Equal(t, 1, df.calls)
+}
+
+func TestBypassDirect_RawOriginClosePropagates(t *testing.T) {
+	t.Parallel()
+	df := &fakeDirectFetcher{res: &api.DirectFetchResult{
+		Status:    200,
+		Head:      []byte("X-Origin-Marker: yes\r\n"),
+		Body:      []byte("x"),
+		CloseConn: true,
+	}}
+	fp := handlerWithDirect(t, df)
+	resp, ok := fp.TryHit(rawNoStore("/raw", ""), time.Now())
+	require.True(t, ok)
+	_, hdrs := parseDirectHead(t, resp)
+	assert.Equal(t, "close", hdrs["connection"])
+	assert.True(t, resp.CloseConn)
+	fp.Release(resp)
+}
+
+func TestBypassDirect_RawShapeDeclines(t *testing.T) {
+	t.Parallel()
+	df := &fakeDirectFetcher{err: api.ErrDirectFetchShape}
+	fp := handlerWithDirect(t, df)
+	resp, ok := fp.TryHit(rawNoStore("/raw", ""), time.Now())
+	require.False(t, ok, "a shape decline must fall to the slow path")
+	require.Nil(t, resp)
+	require.Equal(t, 1, df.calls, "the raw fetcher must have been consulted")
+}
+
+func TestBypassDirect_RawUnsupportedFallsBack(t *testing.T) {
+	t.Parallel()
+	df := &fakeDirectFetcher{err: api.ErrDirectFetchUnsupported}
+	fp := handlerWithDirect(t, df)
+	resp, ok := fp.TryHit(rawNoStore("/raw", ""), time.Now())
+	require.True(t, ok, "unsupported pools keep the direct path via the fasthttp flow")
+	require.NotNil(t, resp)
+	assert.Equal(t, "fasthttp-flow", string(resp.Buffers[2]), "the fallback origin must have answered")
+	fp.Release(resp)
+}
+
+func TestBypassDirect_RawFetchErrors(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name string
+		err  error
+		code int
+		body string
+	}{
+		{"timeout", os.ErrDeadlineExceeded, 504, "upstream timeout"},
+		{"generic", errors.New("boom"), 502, "upstream error"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			fp := handlerWithDirect(t, &fakeDirectFetcher{err: tc.err})
+			resp, ok := fp.TryHit(rawNoStore("/raw", ""), time.Now())
+			require.True(t, ok)
+			code, hdrs := parseDirectHead(t, resp)
+			assert.Equal(t, tc.code, code)
+			assert.Equal(t, "BYPASS", hdrs["x-cache"])
+			assert.Equal(t, tc.body, string(resp.Buffers[2]))
+			assert.Equal(t, string(api.SourceOrigin), resp.Source)
+			fp.Release(resp)
+		})
+	}
+}
+
+// TestBuildDirectHead pins the raw head build: Host owned by the fetch client,
+// AE/AL bucketed like rewriteOutboundAE, everything else verbatim.
+func TestBuildDirectHead(t *testing.T) {
+	t.Parallel()
+	store := storage.NewHotStore(storage.HotConfig{MaxBytes: 1 << 20, NumShards: 2})
+	h := NewHandler(HandlerConfig{
+		Upstream:   origin200("x"),
+		FastClient: &testFastClient{handler: origin200("x")},
+		Store:      store,
+	})
+
+	req := rawNoStore("/h", "k=v")
+	req.Headers[1] = api.RawHeader{Key: header.Host, Value: "example.com:8080"}
+	req.Headers[2] = api.RawHeader{Key: header.AcceptEncoding, Value: "br, gzip;q=0.5"}
+	req.Headers[3] = api.RawHeader{Key: header.AcceptEncoding, Value: "deflate"}
+	req.Headers[4] = api.RawHeader{Key: header.AcceptLanguage, Value: "fr-CA, en;q=0.3"}
+	req.Headers[5] = api.RawHeader{Key: header.Cookie, Value: "sid=u"}
+	req.NHeaders = 6
+	req.RecomputeScanFlags()
+
+	head := string(h.buildDirectHead(req))
+	assert.Contains(t, head, "Cache-Control: no-store\r\n")
+	assert.Contains(t, head, "Cookie: sid=u\r\n")
+	assert.NotContains(t, head, "Host:", "the fetch client owns the Host line")
+	assert.Contains(t, head, "Accept-Encoding: br\r\n", "the AE bucket replaces all AE lines")
+	assert.NotContains(t, head, "deflate")
+	assert.Contains(t, head, "Accept-Language: fr-CA\r\n", "the AL first value buckets")
 }

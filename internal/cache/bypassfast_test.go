@@ -18,14 +18,8 @@ import (
 	"github.com/valyala/fasthttp"
 )
 
-// The direct bypass path's tests (bypassfast.go): parity with the slow
-// path's handleBypass surface, the framing and shape gates, the error
-// surfaces, and the exclusion set. The wire shape is asserted by parsing
-// the composed Buffers (status line, header block, body) the h1parser
-// writev would emit.
-
-// parseDirectHead splits a direct-path response into status code and a
-// lower-cased header map (last value wins — order is irrelevant to clients).
+// parseDirectHead parses the composed Buffers into the status code and a
+// lower-cased header map.
 func parseDirectHead(t *testing.T, resp *api.FastPathResponse) (int, map[string]string) {
 	t.Helper()
 	require.NotNil(t, resp)
@@ -60,10 +54,8 @@ func rawNoStore(path, query string) *api.RawRequest {
 	return req
 }
 
-// TestBypassDirect_NoStoreTriggerServesOrigin pins the no-store trigger:
-// TryHit serves a BYPASS-direct response with the origin's content, never
-// reading the store — mirroring the slow path where evaluate's first check
-// bypasses before any lookup.
+// TestBypassDirect_NoStoreTriggerServesOrigin pins the no-store trigger: a
+// BYPASS-direct serve with the origin's content, never a store read.
 func TestBypassDirect_NoStoreTriggerServesOrigin(t *testing.T) {
 	t.Parallel()
 	// Per-path origin: the store never holds /bypass, so any body other
@@ -92,9 +84,8 @@ func TestBypassDirect_NoStoreTriggerServesOrigin(t *testing.T) {
 	fp.Release(resp)
 }
 
-// TestBypassDirect_SlowPathParity compares the direct response against what
-// the slow path serves for the same no-store GET: same status, same body,
-// same X-Cache attribution, and the same origin headers forwarded.
+// TestBypassDirect_SlowPathParity pins direct-vs-slow-path response parity
+// (status, body, attribution, origin headers) for the same no-store GET.
 func TestBypassDirect_SlowPathParity(t *testing.T) {
 	t.Parallel()
 	upstream := func(ctx *fasthttp.RequestCtx) {
@@ -126,9 +117,8 @@ func TestBypassDirect_SlowPathParity(t *testing.T) {
 	fp.Release(resp)
 }
 
-// TestBypassDirect_OriginSeesRequest pins the origin-bound request build:
-// method, path, query, Host, and every request header line (cookies included)
-// cross to the origin exactly as the slow path's doFetchStream sends them.
+// TestBypassDirect_OriginSeesRequest pins the origin-bound request build
+// (method, path, query, Host, every request header line).
 func TestBypassDirect_OriginSeesRequest(t *testing.T) {
 	t.Parallel()
 	var mu sync.Mutex
@@ -166,8 +156,7 @@ func TestBypassDirect_OriginSeesRequest(t *testing.T) {
 }
 
 // TestBypassDirect_OriginXCacheSpoofDropped pins the attribution skip: an
-// origin-supplied X-Cache (or legacy X-Cache-Source) must never reach the
-// client — bouine's own BYPASS line is authoritative.
+// origin-supplied X-Cache must never reach the client.
 func TestBypassDirect_OriginXCacheSpoofDropped(t *testing.T) {
 	t.Parallel()
 	h := testHandler(t, func(ctx *fasthttp.RequestCtx) {
@@ -185,9 +174,8 @@ func TestBypassDirect_OriginXCacheSpoofDropped(t *testing.T) {
 	fp.Release(resp)
 }
 
-// TestBypassDirect_ConnectionClose pins the connection-line composition:
-// the request's close token and the origin's both propagate, matching
-// appendDynamicHeaders' contract on the hit path.
+// TestBypassDirect_ConnectionClose pins the connection-line composition
+// (request's close token and origin's both propagate).
 func TestBypassDirect_ConnectionClose(t *testing.T) {
 	t.Parallel()
 	h := testHandler(t, origin200("x"))
@@ -216,10 +204,8 @@ func TestBypassDirect_ConnectionClose(t *testing.T) {
 	fp.Release(resp2)
 }
 
-// TestBypassDirect_TruncatedStreamResetsCL pins the truncated-CL reset: a
-// stream shorter than the declared Content-Length serves what arrived with
-// the composed Content-Length matching the bytes held (identity framing is
-// always self-consistent).
+// TestBypassDirect_TruncatedStreamResetsCL pins the truncated-CL reset: the
+// composed Content-Length always matches the bytes held.
 func TestBypassDirect_TruncatedStreamResetsCL(t *testing.T) {
 	t.Parallel()
 	store := storage.NewHotStore(storage.HotConfig{MaxBytes: 1 << 20, NumShards: 2})
@@ -237,9 +223,8 @@ func TestBypassDirect_TruncatedStreamResetsCL(t *testing.T) {
 	fp.Release(resp)
 }
 
-// TestBypassDirect_ShapeDeclines pins the post-fetch framing gates: unknown
-// length (chunked), over-threshold bodies, and event-stream content types
-// decline to the slow path's streaming — never a mis-framed writev.
+// TestBypassDirect_ShapeDeclines pins the post-fetch framing gates (unknown
+// length, over-threshold, event-stream) declining to the slow path.
 func TestBypassDirect_ShapeDeclines(t *testing.T) {
 	t.Parallel()
 	cases := []struct {
@@ -283,9 +268,8 @@ func (c *errFastClient) DoDeadline(_ *fasthttp.Request, _ *fasthttp.Response, _ 
 	return c.Do(context.Background(), nil, nil)
 }
 
-// TestBypassDirect_FetchErrors pins the error surfaces: timeout → 504,
-// otherwise 502, both with X-Cache: BYPASS and the origin attribution (a
-// fetch was dispatched), mirroring writeUpstreamError parity.
+// TestBypassDirect_FetchErrors pins the error surfaces (504 timeout / 502,
+// X-Cache BYPASS, origin attribution).
 func TestBypassDirect_FetchErrors(t *testing.T) {
 	t.Parallel()
 	cases := []struct {
@@ -320,9 +304,7 @@ func TestBypassDirect_FetchErrors(t *testing.T) {
 	}
 }
 
-// TestBypassDirect_OverCap502 pins the maxResponseBytes gate: a declared
-// Content-Length over the cap answers the slow path's 502 (writeUpstreamError
-// parity), not a buffered serve.
+// TestBypassDirect_OverCap502 pins the maxResponseBytes over-cap 502.
 func TestBypassDirect_OverCap502(t *testing.T) {
 	t.Parallel()
 	store := storage.NewHotStore(storage.HotConfig{MaxBytes: 1 << 20, NumShards: 2})
@@ -359,10 +341,8 @@ func (c *blockingFastClient) DoDeadline(req *fasthttp.Request, resp *fasthttp.Re
 	return c.Do(context.Background(), req, resp)
 }
 
-// TestBypassDirect_ShedServes503 pins the fetch-shed surface: when the
-// fetch-semaphore wait exceeds fetchWaitTimeout, the direct path answers
-// 503 + Retry-After with the "bouine" source (writeShed503 parity — the
-// origin was never reached).
+// TestBypassDirect_ShedServes503 pins the shed 503 + Retry-After with the
+// bouine source (the origin was never reached).
 func TestBypassDirect_ShedServes503(t *testing.T) {
 	t.Parallel()
 	store := storage.NewHotStore(storage.HotConfig{MaxBytes: 1 << 20, NumShards: 2})
@@ -398,9 +378,8 @@ func TestBypassDirect_ShedServes503(t *testing.T) {
 	<-done
 }
 
-// TestBypassDirect_Exclusions pins the pre-fetch decline set: every shape
-// the direct path cannot serve byte-faithfully falls to the slow path
-// exactly as before the direct path existed.
+// TestBypassDirect_Exclusions pins the decline set: every shape the direct
+// path cannot serve byte-faithfully falls to the slow path.
 func TestBypassDirect_Exclusions(t *testing.T) {
 	t.Parallel()
 

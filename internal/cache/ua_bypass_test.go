@@ -251,9 +251,7 @@ func TestUABypass_InvalidatingMethodStillInvalidates(t *testing.T) {
 // keep the normal fast path.
 func TestUABypass_FastPathDeclinesMatchingRequests(t *testing.T) {
 	t.Parallel()
-	// Per-path origin content: the stored /fp body is "shared"; a matching-UA
-	// direct fetch on /bypass must answer "origin-bypass", proving the serve
-	// never came from the store.
+	// Per-path origin content makes a wrong store serve detectable.
 	h := testHandlerBypassOnUA(t, []string{"*ShoppingFeedBot*"}, func(ctx *fasthttp.RequestCtx) {
 		if string(ctx.Path()) == "/bypass" {
 			_, _ = ctx.Write([]byte("origin-bypass"))
@@ -269,7 +267,7 @@ func TestUABypass_FastPathDeclinesMatchingRequests(t *testing.T) {
 
 	fp := NewFastPathHandler(h)
 
-	// Matching UA: TryHit serves the direct bypass with BYPASS attribution.
+	// Matching UA: served direct with BYPASS attribution.
 	matching := &api.RawRequest{
 		Method:      "GET",
 		Path:        "/bypass",

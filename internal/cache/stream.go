@@ -348,14 +348,8 @@ func (h *Handler) streamBypass(ctx *fasthttp.RequestCtx, xCacheHeader string) {
 		return
 	}
 
-	// Small known-length bodies (the dominant bypass shape: tiny no-store
-	// API responses): read the stream once and serve buffered with identity
-	// framing. This skips the SetBodyStreamWriter + per-chunk flush +
-	// chunked-encode/decode round trip (and, on the metrics tail, the
-	// stream-consume) per request — one read, one write, exact Content-Length.
-	// Event-stream responses keep the streaming shape whatever their length
-	// so progressive delivery survives, and larger bodies stream as before;
-	// bypass bodies are never stored, so the buffer is purely transient.
+	// Small known-length non-event bodies serve buffered, skipping the
+	// per-chunk stream writer; the buffer is transient (bypass never stores).
 	if !header.IsEventStreamContentType(sf.resp.Header.Peek(header.ContentType)) {
 		if cl := sf.resp.Header.ContentLength(); cl >= 0 && cl <= bypassBufferMaxBytes {
 			body := make([]byte, cl)
@@ -366,10 +360,7 @@ func (h *Handler) streamBypass(ctx *fasthttp.RequestCtx, xCacheHeader string) {
 					"upstream_pool", h.logUpstreamPool(), "route", h.routeName,
 					"error", readErr)
 			}
-			// Partial reads deliver what arrived (the same truncated
-			// body the streaming path would deliver); the declared
-			// Content-Length is reset to the bytes actually held so
-			// the framing always matches the body.
+			// Truncation resets the declared Content-Length to the bytes held.
 			ctx.Response.SetBodyRaw(body)
 			ctx.Response.Header.SetContentLength(n)
 			releaseStreamFetch(sf)
@@ -389,11 +380,8 @@ func (h *Handler) streamBypass(ctx *fasthttp.RequestCtx, xCacheHeader string) {
 	})
 }
 
-// bypassBufferMaxBytes bounds the small-known-length bypass body that is
-// served buffered instead of through the stream writer. 256 KiB covers the
-// overwhelmingly common no-store response sizes while keeping the transient
-// buffer memory bounded (concurrent bypasses × threshold) inside the fetch
-// budget; anything larger keeps the streaming path.
+// bypassBufferMaxBytes bounds the buffered bypass body; anything larger keeps
+// the streaming path (concurrent bypasses × threshold stay inside the fetch budget).
 const bypassBufferMaxBytes = 256 << 10
 
 // streamMiss fetches the origin response, streaming it to the client while buffering for storage;

@@ -191,25 +191,20 @@ func (f *FastPathHandler) WithNearCache(n *NearCache) *FastPathHandler {
 
 // TryHit attempts a hit from the parsed request (api.FastPathHandler has the full contract).
 func (f *FastPathHandler) TryHit(req *api.RawRequest, now time.Time) (*api.FastPathResponse, bool) {
-	// Cookie bypass (ADR-0054 presence, #768 named): decline before the store Get so cookied
-	// requests never read or serve from the cache. The named trigger scans RawRequest Cookie
-	// lines (kept individually) — any line's match bypasses. UA bypass (#771, ADR-0055): same
-	// position, the scan reads the parsed array and the match is allocation-free.
+	// Gates before the store Get: cookied requests never read the cache
+	// (ADR-0054, #768, #771, ADR-0055).
 	gated := (f.bypassOnCookie || !f.bypassCookieNames.empty()) &&
 		cookieBypassTriggeredRaw(f.bypassOnCookie, f.bypassCookieNames, req)
 	if !gated && f.uaBypass != nil {
 		gated = f.uaBypass.matchString(req.Header(header.UserAgent))
 	}
-	// Request CC parsed once here (the fused scan's last-wins raw value); it feeds
-	// the hit qualification and both bypass triggers below.
 	var reqCC Directives
 	if req.CacheControlRaw != "" {
 		reqCC = ParseCacheControl(req.CacheControlRaw)
 	}
-	// A gate hit, or the request's own no-store (evaluate's first check — reached
-	// before any store read on the slow path, deterministically bypassing), is a
-	// definite bypass: serve it from the direct path when the shape qualifies,
-	// otherwise decline and the slow path runs handleBypass exactly as before.
+	// A gate hit or the request's own no-store is a definite bypass (evaluate's
+	// first check on the slow path): the direct path serves it, else the decline
+	// runs handleBypass as before.
 	if gated || reqCC.NoStore {
 		return f.tryBypassDirect(req, reqCC)
 	}
@@ -429,11 +424,9 @@ func (f *FastPathHandler) peerGateMatchesVary(req *api.RawRequest, peerObj *api.
 	return varyKeyMatches(vary, varyAssertSrc{r: req}, f.policy, peerObj.VaryKey)
 }
 
-// qualifiesForFastPath checks the request-level conditions before any store Get.
-// reqCC is the request's parsed Cache-Control (TryHit parses it once for the
-// bypass triggers and threads it through); no-store never reaches here — it is
-// a bypass trigger in TryHit. Reads the h1parser's fused-scan flags instead of
-// re-scanning (hand-built RawRequests must call req.RecomputeScanFlags first).
+// qualifiesForFastPath checks the request-level conditions before any store Get,
+// on the pre-parsed reqCC (no-store is a TryHit bypass trigger, never here) and
+// the fused-scan flags (hand-built RawRequests must RecomputeScanFlags first).
 func qualifiesForFastPath(req *api.RawRequest, reqCC Directives) bool {
 	if req.Method != "GET" && req.Method != "HEAD" {
 		return false
@@ -441,9 +434,7 @@ func qualifiesForFastPath(req *api.RawRequest, reqCC Directives) bool {
 	if req.ScanFlags&api.DisqualifyFastPath != 0 {
 		return false
 	}
-	// A spelling normalization would change (percent escapes, dot segments, fragments, non-origin
-	// forms) must take the slow path so both paths key identically — and the origin (normalized via
-	// canonicalOriginTarget) and the key never claim two identities (#847, AUD-04).
+	// The origin and the key must never claim two identities (#847, AUD-04).
 	if pathNeedsNormalization(req.Path) {
 		return false
 	}

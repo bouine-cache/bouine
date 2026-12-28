@@ -41,10 +41,8 @@ const otelUserValueKey = "otel.ctx"
 // per fetch on the miss path.
 var tracerEnabled atomic.Bool
 
-// Enabled reports whether InitTracer configured a real exporter. Data-plane
-// fast paths read it to decline spans they cannot parent correctly (no
-// middleware ran to extract the client context); the middleware itself keeps
-// its own zero-alloc inline check.
+// Enabled reports whether InitTracer configured a real exporter; fast paths
+// read it to decline spans they cannot parent (no middleware ran here).
 func Enabled() bool {
 	return tracerEnabled.Load()
 }

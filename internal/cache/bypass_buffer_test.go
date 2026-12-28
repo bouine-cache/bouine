@@ -15,11 +15,9 @@ import (
 	"github.com/valyala/fasthttp"
 )
 
-// streamedFastClient is a test FastClient that answers every fetch with a
-// body-stream response carrying an explicit Content-Length — the production
-// shape every doFetchStream fetch produces (client StreamBody=true): header
-// parsed with known CL, body still unread on a stream. The buffered
-// testFastClient (Response.CopyTo) cannot reach the stream branches.
+// streamedFastClient answers with a known-CL body-stream response — the
+// production doFetchStream shape; the buffered testFastClient cannot reach
+// the stream branches.
 type streamedFastClient struct {
 	// cl is the declared Content-Length; -1 leaves it unset (chunked).
 	cl int
@@ -81,11 +79,8 @@ func cookiedBypassCtx() *fasthttp.RequestCtx {
 	return ctx
 }
 
-// A small known-length streamed bypass response must be served buffered with
-// identity framing: one read into an exact-size buffer instead of the
-// SetBodyStreamWriter + chunked machinery. This is the dominant bypass shape
-// (tiny no-store API responses) and the core of the bypass leg of the
-// origin-fetch overhead fix.
+// A small known-length streamed bypass response serves buffered with identity
+// framing (the dominant bypass shape).
 func TestBypassBuffer_SmallKnownLengthServedBuffered(t *testing.T) {
 	t.Parallel()
 	const body = "bypass small body" // 17 bytes
@@ -101,8 +96,8 @@ func TestBypassBuffer_SmallKnownLengthServedBuffered(t *testing.T) {
 	assert.Equal(t, body, string(ctx.Response.Body()))
 }
 
-// Event-stream responses keep the streaming shape whatever their length: the
-// buffered branch would defer events to EOF and break SSE semantics.
+// Event-stream responses keep the streaming shape (buffering would defer
+// events to EOF).
 func TestBypassBuffer_EventStreamStaysStreamed(t *testing.T) {
 	t.Parallel()
 	const body = "data: hi\n\n" // 11 bytes
@@ -145,10 +140,8 @@ func TestBypassBuffer_UnknownLengthStaysStreamed(t *testing.T) {
 	assert.True(t, ctx.Response.IsBodyStream(), "unknown-CL bypass must stream")
 }
 
-// A truncated origin (declared CL beyond what the stream yields) delivers the
-// bytes that arrived with framing reset to what is actually held — never a
-// declared CL longer than the body (which would hang the client waiting for
-// the missing bytes).
+// A truncated origin delivers the bytes that arrived with the declared CL
+// reset to what is held — never a CL longer than the body.
 func TestBypassBuffer_TruncatedBodyResetsFraming(t *testing.T) {
 	t.Parallel()
 	h := bypassHandlerWith(t, &streamedFastClient{cl: 40, body: "only ten!!"})

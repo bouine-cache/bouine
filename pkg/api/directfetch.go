@@ -22,7 +22,16 @@ var ErrDirectFetchUnsupported = errors.New("direct fetch: unsupported for this p
 // the dialed target and the preserve-host policy), bounded by an absolute
 // deadline. Head holds zero or more complete header lines, each \r\n-
 // terminated; the implementation writes request line, Host line, Head, then
-// the final \r\n.
+// the final \r\n. Body holds the request body bytes (framed by Head's own
+// Content-Length line) written after the head — nil for bodyless requests.
+//
+// Own marks a fetch the caller cannot re-issue (a non-idempotent request):
+// the stale-idle retry applies only to idempotent methods (GET, HEAD, PUT,
+// QUERY — the ordinary client's retry set; a POST or DELETE is never
+// re-sent), and unservable response shapes are read tolerantly instead of
+// declined — a chunked body is decoded and a close-framed body read to EOF,
+// both bounded by MaxBody (over-cap and malformed framing still error, with
+// the connection closed).
 type DirectFetchRequest struct {
 	Deadline time.Time
 	Host     string
@@ -30,7 +39,9 @@ type DirectFetchRequest struct {
 	Query    string
 	Method   string
 	Head     []byte
+	Body     []byte
 	MaxBody  int
+	Own      bool
 }
 
 // DirectFetchResult is the completed raw fetch. Head holds the response header

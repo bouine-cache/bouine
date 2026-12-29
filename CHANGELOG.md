@@ -198,6 +198,147 @@ the curated, human-readable summary.
   match. Existing slab behavior is unchanged for body sizes that do not
   fall in the new classes.
 
+- The raw pooled direct fetch now carries the request body: the head's
+  own Content-Length line frames a body written in the same single Write,
+  and an Own fetch — one the caller cannot re-issue, a POST or DELETE —
+  owns every response shape instead of declining it: a chunked body is
+  decoded in place (strict CRLF framing, trailers discarded and bounded,
+  malformed framing and over-cap bodies error with the connection closed)
+  and a close-framed body read to EOF, both bounded by the fetch's
+  max-body cap. Own-mode connections never return to the idle list, and
+  the single stale-connection retry applies only to idempotent methods
+  (GET, HEAD, PUT, QUERY — the ordinary client's retry set). A duplicate
+  Content-Length is now refused on every direct fetch, HEAD responses
+  read no body, and 1xx/204/304 stay structurally bodyless.
+- Invalidating requests (POST, PUT, DELETE) and background
+  revalidations on direct-capable routes now fetch through the raw pooled
+  client, removing the ordinary client's request rebuild and response
+  re-parse from both paths. A qualifying invalidating request (declared
+  length, body under 64 KiB, origin-form target, no rewrites, forwarded,
+  or tracing) writes head and body in one Write on the parser-side
+  goroutine and materializes the fetched head and body into the response
+  the downstream code already serves — the streaming gate, over-cap 502
+  surface, invalidation fan-out, and reusable POST store are unchanged. A
+  background revalidation (GET or HEAD) serializes the revalidation
+  request the slow path already built, so the conditional fetch is
+  faithful by construction, and every unservable shape declines to the
+  ordinary re-fetch, which stays safe for an idempotent method. Routes
+  with request or response header policies, path rewrites, strip_prefix,
+  forwarded, or tracing keep the ordinary client, as do chunked uploads,
+  absolute-form targets, hedge pools, and TLS upstreams.
+- Synchronous revalidations on direct-capable routes now run on the H1
+  fast path's parser goroutine, the direct miss's fetch twin for stale
+  objects: the conditional head is serialized from the raw request plus
+  the stored object's validators, the raw pooled fetch replaces the slow
+  path's request rebuild and response re-parse, and the response serves
+  through the fast path's pooled writev — skipping the fall-through's
+  RequestCtx construction, request re-parse, and second store lookup.
+  Every revalidation remains one origin fetch, exactly the slow path's
+  count. A 304 refreshes the stored object through the slow path's own
+  merge, drift check, and store — in place when the entry is still the
+  object the request read (the anchor identity is the proof the 304's
+  confirmation applies to the stored bytes; the body is neither copied
+  nor re-allocated), the ordinary Put otherwise, storing safe bytes on
+  the fallback — then serves the stored body as REVALIDATED; a full fresh response (a 200, or a 5xx past the
+  stale-fallback gate) runs the write-through ctx-free — the same store
+  gate with the drift check inside it, the same fill sequence and
+  variant resolver, and the direct miss's compose — as a MISS; fetch
+  errors and 5xx serve stale exactly where the slow path serves stale
+  (the stayin-alive override and the stale-fallback gate), else keep the
+  ordinary 502/504 MISS surface. An unservable fetch shape re-fetches
+  through the ordinary client inside the revalidation flight, so joined
+  followers see a real result; concurrent revalidations collapse on the
+  slow path's own flight key, so the fast and slow paths share
+  in-flight revalidations of the same key. HEAD, only-if-cached, and
+  routes with rewrites, header policies, forwarded, tracing,
+  compression, sync CDC, or cluster machinery keep today's revalidate()
+  byte-for-byte.
+- Review hardening of the direct reval arc: a metadata refresh on a
+  store without the in-place capability (the two-tier store) fell back
+  to the ordinary Put reading the refreshed object's Body — which on
+  the fast path aliases the stored entry's body, slab memory a
+  concurrent eviction may have recycled during the revalidation fetch.
+  The fallback now stores the safe copy the caller owns (the slow
+  path's owned object, the fast path's handed-apart copy); the nil
+  safeBody contract — the slow path's owned copy stored as is — is
+  pinned by test. The HEAD revalidation's §4.3.5 freshen took the same
+  aliased-body Put on every store (storeObject); it now refreshes
+  through the same anchor-checked path as the 304, keeping the stored
+  body in place on the hot store and storing the safe copy otherwise.
+  Both are pinned by end-to-end regressions that evict and overwrite
+  the entry's region mid-flight: the fallback stores the bytes the
+  lookup read, never the recycled region's current contents — the
+  shape that served another object's bytes under this key.
+
+  Also bounds the direct chunked reader's line buffer: a chunk-size or
+  trailer line that never terminates now errors as malformed past the
+  head cap instead of growing the buffer without bound.
+- Variant misses and HEAD exchanges on direct-capable routes now run
+  on the H1 fast path's parser goroutine, closing the last two
+  fall-through classes of the direct-miss arc.
+
+  A variant miss (a Vary route's resolver present, the requested
+  variant absent) fetches through the raw pooled client on the direct
+  miss's own core: the flight parks under the variant's lookup key
+  exactly like fetchAndStore's byte-handoff flight, the fill re-derives
+  the variant store key from the primary key, reserves the variant slot,
+  stores the variant, and re-stores the resolver — the same
+  store/variant-resolver sequence streamMissBuffered runs. Concurrent
+  arrivals for the same variant decline to the slow path, which parks as
+  the follower and receives the leader's bytes under the proven-key
+  rule. A validator-bearing ADR-0068 resolver first runs the RFC 9111
+  §4.3.1 validator-reuse attempt, revalidateResolverMiss's ctx-free
+  twin: the fill fetch carries the resolver's entity-tag (a client
+  conditional never reaches the fast path, so the union is the stored
+  tag alone, exactly the slow path's no-client-conditional shape), and
+  a 304 naming the resolver's representation serves the mirror
+  variant's body as REVALIDATED without re-storing (RFC 9111 §4.3.4);
+  a full response fills through the write-through's own gates with no
+  second fetch, and an ambiguous 304 or an error takes the unconditional
+  fill leading the flight when free — never a decline, which would
+  re-run the spent attempt. Legacy resolvers (pre-ADR-0068 blobs, no
+  PairedKey) and every other request shape keep the slow path
+  unchanged.
+
+  A HEAD miss fetches as HEAD over the raw client (bodyless by method)
+  and serves through the pooled writev with the origin's Content-Length
+  forwarded verbatim — the line describes the GET representation
+  (RFC 9110 §9.3.2), exactly as the slow path serves it. A HEAD
+  exchange never stores (#752) and never arms the unstorable memo; the
+  flight is fetchAndStore's own — the fill flight on include-free routes
+  (fill followers re-enter the pipeline and never receive the leader's
+  bytes), the HEAD-split byte-handoff space on declared-dimensions
+  routes.
+
+  A HEAD revalidation revalidates inline on the direct reval's own
+  machinery, in the HEAD-split flight space (headRevalKeySuffix): a 304
+  refreshes the stored entry in place and serves it bodyless as
+  REVALIDATED; a bodyless 200/410 with matching validators freshens the
+  stored headers and freshness per RFC 9111 §4.3.5 (freshenFromHead's
+  ctx-free twin — the stored body and status stay, the client gets the
+  HEAD's own status); any other full response is the bodyless
+  write-through, never stored. GET revalidations, only-if-cached, and
+  routes with rewrites, header policies, forwarded, tracing,
+  compression, sync CDC, or cluster machinery keep today's paths
+  byte-for-byte.
+
+  Also fixes two latent raw-direct-fetch defects the conformance
+  parity run surfaced. Exotic origin statuses (600-999, e.g.
+  cache-tests' 999 "304 Not Generated" sentinel) were treated as a
+  malformed response and surfaced a bogus 502: a well-formed head
+  outside the non-Own range now declines by a distinct
+  ErrDirectFetchExotic — the direct miss and bypass decline to the slow
+  path's own fetch, which serves the origin's status line and reason
+  phrase verbatim; the synchronous revalidation keeps it as the fetch
+  error, where the slow path's >= 500 stale gates own it (exactly the
+  pre-direct behavior); an Own fetch (the invalidating POST path, which
+  cannot re-issue) parses and serves the exotic status directly. And the
+  direct revalidation's declined-shape re-fetch built its request by
+  mutating the fasthttp URI object without setting the request line —
+  the origin received a blank target and answered its default page,
+  which the revalidation then served as a MISS: the re-fetch now carries
+  the raw path and query, pinned by regression tests.
+
 ### Removed
 
 - Origin-fetch admission control unified into a single pool-level semaphore,

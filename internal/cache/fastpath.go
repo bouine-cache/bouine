@@ -212,6 +212,8 @@ func (f *FastPathHandler) TryHit(req *api.RawRequest, now time.Time) (*api.FastP
 }
 
 // tryHit serves the qualified hit path (TryHit gates the bypasses first; split for gocyclo).
+//
+//nolint:gocyclo // the hit/stale/revalidate/miss branches mirror tryPeerFetch; each case is a single dispatch
 func (f *FastPathHandler) tryHit(req *api.RawRequest, reqCC Directives, now time.Time) (*api.FastPathResponse, bool) {
 	if !qualifiesForFastPath(req, reqCC) {
 		return nil, false
@@ -275,6 +277,12 @@ func (f *FastPathHandler) tryHit(req *api.RawRequest, reqCC Directives, now time
 			f.onStale(req, lookupKey, ownedObject(obj, body))
 		}
 		return resp, true
+	case Revalidate:
+		// A stale object with validators revalidates inline on a
+		// direct-capable route (the direct miss's fetch twin); every
+		// gate decline keeps the slow path's revalidate() and owns
+		// the stored body's release.
+		return f.tryRevalDirect(req, lookupKey, obj, body, src, now)
 	default:
 		storage.ReleaseBody(body)
 		return nil, false

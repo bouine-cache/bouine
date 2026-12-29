@@ -138,7 +138,11 @@ func (f *FastPathHandler) settleRevalDirect(req *api.RawRequest, lookupKey api.K
 		refreshed := h.refreshFrom304(stale, res, ri, now)
 		// Drift check before the store (ADR-0058), exactly the slow path's order.
 		h.detectVaryDrift(context.Background(), stale, ri, res.StatusCode, refreshed.VaryValue)
-		h.storeObject(context.Background(), lookupKey, refreshed, ri, false, 0, false)
+		// In place when the entry is still the object the lookup read (no
+		// body copy). The fallback stores the pooled copy's bytes:
+		// refreshed.Body aliases the entry's body, which a concurrent
+		// eviction may have recycled — it must never be read.
+		h.storeRefreshObject(context.Background(), lookupKey, refreshed, ri, stale, revalSafeBody(stale, body))
 		resp := f.serializeResponse(req, refreshed, body, src, now, "REVALIDATED")
 		if resp == nil {
 			storage.ReleaseBody(body)
@@ -201,6 +205,18 @@ func (f *FastPathHandler) serveRevalWriteThrough(req *api.RawRequest, lookupKey 
 		return nil, false // head over the pool cap: stored; the slow path re-serves idempotently
 	}
 	return resp, true
+}
+
+// revalSafeBody returns the bytes the refresh fallback may read: the pooled
+// copy the store handed apart when the stored body is recyclable slab memory,
+// the object's own body when it is heap (heap bodies outlive eviction). The
+// refreshed object's Body field aliases the entry's body either way and is
+// never read on the fallback path.
+func revalSafeBody(stale *api.Object, body *[]byte) []byte {
+	if body == nil {
+		return stale.Body
+	}
+	return *body
 }
 
 // fetchResultComposeHead re-shapes a fetchResult (a flight follower's shared

@@ -576,6 +576,81 @@ func (h *HotStore) PutOwned(_ context.Context, key api.Key, obj *api.Object) err
 	return h.putStored(key, obj.CloneForStorage(ownedBody), bodySlab)
 }
 
+// PutRefresh stores a metadata refresh — a 304's freshened object whose body
+// the origin confirmed unchanged: when the entry at key is still the exact
+// object the caller read before the revalidation (anchor — not replaced,
+// reaped, or evicted since), the entry's metadata swaps in place and its body
+// is neither read nor copied nor re-allocated; the anchor's identity is the
+// proof the 304's confirmation applies to the stored bytes. Anything else —
+// a nil anchor, an absent or different entry — is the ordinary Put, storing
+// safeBody's bytes when given: obj.Body may alias slab memory a concurrent
+// eviction already recycled and must never be read on that path.
+func (h *HotStore) PutRefresh(ctx context.Context, key api.Key, obj *api.Object, anchor *api.Object, safeBody []byte) error {
+	if anchor == nil {
+		return h.putRefreshFallback(ctx, key, obj, safeBody)
+	}
+	s := h.shard(key)
+	shardIdx := int(key.Hash64() & h.mask) //nolint:gosec // mask < len(shards) ≤ 64, never overflows int
+	perShardMax := h.maxBytes / int64(len(h.shards))
+
+	s.mu.Lock()
+	e, exists := s.entries[key]
+	if !exists || e.obj != anchor {
+		s.mu.Unlock()
+		return h.putRefreshFallback(ctx, key, obj, safeBody)
+	}
+	// The anchor is the entry's own object, so its Body is the entry's body
+	// — kept, never read. An empty stored body passes an empty slice so
+	// CloneForStorage never falls back to copying obj.Body.
+	body := e.obj.Body
+	if body == nil {
+		body = []byte{}
+	}
+	stored := obj.CloneForStorage(body)
+	size := objSize(stored)
+	s.bytes += size - objSize(e.obj)
+	// The refreshed headers may carry different surrogate tags.
+	if h.surrIdx != nil {
+		h.surrIdx.remove(key, e.obj)
+	}
+	e.obj = stored
+	if h.surrIdx != nil {
+		h.surrIdx.add(stored, key)
+	}
+	// One sweep of protection on refresh, mirroring the insert path (#484).
+	e.entry.MarkVisited()
+	// The replace path starts a fresh window and a fresh backup schedule.
+	e.windowHits.Store(0)
+	if e.hasBackup {
+		s.backedCount--
+		e.hasBackup = false
+		if h.onEvict != nil {
+			// Tombstone the warm backup exactly like the replace path;
+			// the slab body stays — the in-place swap frees nothing.
+			h.onEvict(key)
+		}
+	}
+	over := s.bytes > perShardMax
+	s.mu.Unlock()
+	if over {
+		select {
+		case h.evictSignal <- shardIdx:
+		default:
+		}
+	}
+	return nil
+}
+
+// putRefreshFallback stores the refresh the ordinary way: the full Put with
+// safeBody's bytes (never obj.Body, which the in-place contract allows to be
+// unreadable slab memory).
+func (h *HotStore) putRefreshFallback(ctx context.Context, key api.Key, obj *api.Object, safeBody []byte) error {
+	if safeBody == nil {
+		return h.Put(ctx, key, obj)
+	}
+	return h.Put(ctx, key, obj.CloneForStorage(safeBody))
+}
+
 //nolint:funlen // 52 statements: eviction loop is inherently linear; extracting would harm readability
 func (h *HotStore) putStored(key api.Key, stored *api.Object, bodySlab bool) error {
 	size := objSize(stored)

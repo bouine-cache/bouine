@@ -1528,7 +1528,7 @@ func (h *Handler) ServeRequest(ctx *fasthttp.RequestCtx) {
 			return
 		}
 		ri := requestInfoFromCtx(ctx)
-		h.revalidate(ctx, primaryKey, key, ownedObject(obj, body), now, src, ri)
+		h.revalidate(ctx, primaryKey, key, ownedObject(obj, body), now, src, ri, obj)
 	case Bypass:
 		if h.logCacheKeys {
 			ctx.SetUserValue("cacheKey", key)
@@ -2633,7 +2633,9 @@ func (h *Handler) fetchAndStoreStayinAlive(ctx *fasthttp.RequestCtx, lookupKey, 
 // revalidate sends a conditional request and refreshes the stored object. lookupKey (possibly
 // a variant key) drives singleflight dedup and stores the 304-refreshed object; primaryKey is
 // the canonical key for variant storage in writeAndMaybeStore.
-func (h *Handler) revalidate(ctx *fasthttp.RequestCtx, primaryKey api.Key, lookupKey api.Key, stale *api.Object, now time.Time, src api.Source, ri RequestInfo) {
+// anchor is the store object the request read before the revalidation —
+// nil when unavailable; the 304's refresh stores in place only against it.
+func (h *Handler) revalidate(ctx *fasthttp.RequestCtx, primaryKey api.Key, lookupKey api.Key, stale *api.Object, now time.Time, src api.Source, ri RequestInfo, anchor *api.Object) {
 	revalReq := fasthttp.AcquireRequest()
 	defer fasthttp.ReleaseRequest(revalReq)
 	revalReq.Header.SetMethodBytes(ctx.Method())
@@ -2711,7 +2713,9 @@ func (h *Handler) revalidate(ctx *fasthttp.RequestCtx, primaryKey api.Key, looku
 		// Drift check before the store (ADR-0058): refreshed.VaryValue carries the merged 304
 		// declaration; purging first removes the old resolver even if the variant re-lands.
 		h.detectVaryDrift(ctx, stale, ri, res.StatusCode, refreshed.VaryValue)
-		h.storeObject(ctx, lookupKey, refreshed, ri, false, 0, false)
+		// safeBody nil: the slow path's refreshed.Body is ownedObject's
+		// copy (or a heap body that outlives eviction) — safe to read.
+		h.storeRefreshObject(ctx, lookupKey, refreshed, ri, anchor, nil)
 		// RFC 9111 §4.3.1: a 304 means the stored conditionals are satisfied. The client's own
 		// conditional is evaluated against the freshened validators — the complement of the rule
 		// that a 304 whose ETag is not in the client's list MUST produce a 200. A matching
@@ -3616,6 +3620,35 @@ func (h *Handler) buildLocationKey(ctx *fasthttp.RequestCtx, loc string) (api.Ke
 // keep the cloning Put.
 type ownedBodyStore interface {
 	PutOwned(ctx context.Context, key api.Key, obj *api.Object) error
+}
+
+// refreshInPlaceStore is the optional store capability for metadata-only
+// refreshes: a 304's freshened object whose body the origin confirmed
+// unchanged. The anchor is the object the caller read from the store before
+// the revalidation — the refresh lands in place only when the entry is still
+// that exact object; safeBody is the fallback Put's body bytes (nil when the
+// object's own Body is safe to read). Declared in the consumer per the same
+// layering rule as ownedBodyStore.
+type refreshInPlaceStore interface {
+	PutRefresh(ctx context.Context, key api.Key, obj *api.Object, anchor *api.Object, safeBody []byte) error
+}
+
+// storeRefreshObject stores a 304's freshened object — in place when the
+// store still holds the anchor entry (no body copy), the ordinary Put
+// otherwise. The scheduler bookkeeping mirrors storeObject's.
+func (h *Handler) storeRefreshObject(ctx context.Context, key api.Key, refreshed *api.Object, ri RequestInfo, anchor *api.Object, safeBody []byte) {
+	// In strong mode only the owner stores: the same gate as storeObject.
+	if h.ownerFn != nil {
+		if _, isLocal := h.ownerFn(key); !isLocal {
+			return
+		}
+	}
+	if rs, ok := h.store.(refreshInPlaceStore); ok {
+		_ = rs.PutRefresh(ctx, key, refreshed, anchor, safeBody)
+	} else {
+		_ = h.store.Put(ctx, key, refreshed)
+	}
+	h.registerRefresh(key, refreshed, ri, false, 0)
 }
 
 // storeObject stores obj under key and, under refresh-before-expiry, registers the key and

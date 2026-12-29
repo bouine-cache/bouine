@@ -11,6 +11,270 @@ the curated, human-readable summary.
 
 ## [Unreleased]
 
+## [0.9.0] - 2026-12-29
+
+### Added
+
+- Invalidations can be forwarded to Fastly as they already were to
+  Cloudflare. A `fastly:` block with `service_id` and an API token
+  (`FASTLY_API_TOKEN` or `api_token`) turns it on: purges, bans by
+  surrogate key, refreshes and, opt-in, data-plane writes reach the
+  Fastly cache. A refresh is a soft purge there. Bans by path or by host
+  have no Fastly equivalent and are counted as skipped.
+
+  `GET /v1/cdn/status` lists every configured CDN and
+  `POST /v1/cdn/propagate` sends a purge to every one of them. The
+  Cloudflare routes keep working. The dashboard shows the status of
+  every CDN.
+
+  A URL purge at Fastly is a `PURGE` request sent to the URL itself, up to
+  eight at a time, and carries no API token: the token is for the purge
+  API alone. A URL purge has to be an `https://` URL, since Fastly purges
+  nothing over plain HTTP on a service that forces HTTPS.
+- Warn on strong-mode-only options set in eventual or single-node mode.
+  Options like `cluster.hop_limit`, `cluster.peer_fetch_concurrency`,
+  `cluster.peer_max_conns_per_host`, `cluster.peer_max_idle_conn_duration`,
+  `cluster.peer_tcp_fast_open`, `cluster.tls`, and
+  `experimental.near_cache.enabled` are silently inert outside strong
+  consistency mode — peer fetch never runs, HTTP invalidation fan-out
+  never fires, and the near-cache branch lives inside the peer-ask path.
+  These now surface as non-fatal config advisories (`Config.Warnings`)
+  logged at startup and on config reload, plus matching dashboard
+  insights, instead of being silently ignored. The previous one-off
+  `hop_limit` log warning in `initCluster` is removed in favour of the
+  unified validation path.
+
+### Changed
+
+- Request-side definite bypasses — cookie/UA-gated requests
+  (bypass_on_cookie, bypass_on_cookie_names, bypass_on_user_agent) and requests
+  carrying `Cache-Control: no-store` — are now served directly from the H1 fast
+  path when the route config allows it: the origin fetch runs on the parser
+  goroutine with the route's client (bounded by fetch_timeout and the fetch
+  semaphore exactly like a fall-through miss) and the response is composed into
+  the fast path's pooled writev, skipping the fall-through's request-head
+  rebuild, fasthttp re-parse, RequestCtx construction, and per-chunk
+  SetBodyStreamWriter round trip. X-Cache: BYPASS attribution, the error
+  surfaces (503 + Retry-After on fetch-shed, 502/504 on fetch failure, the
+  max_response_bytes 502), and the small-known-length buffered shape (≤ 256 KiB,
+  event-stream excluded) match the slow path byte-for-byte; metrics record
+  cache_result BYPASS with the origin (or bouine, on shed) source through the
+  existing fast-path hook. Routes with request/response rewrites, strip_prefix,
+  path_rewrite, a forwarded policy, tracing enabled, or no fast client keep the
+  slow path, as do SSE-intent, conditional, HEAD, only-if-cached, body-framing,
+  and non-canonical-path requests. A post-fetch decline (unknown or oversized
+  Content-Length, event-stream content type) re-fetches on the slow path — the
+  shapes are rare on no-store GETs.
+- The code that forwards invalidations to a CDN is shared by every CDN
+  and lives under `internal/cdn`; Cloudflare is one provider of it
+  (ADR-0089). Three things are visible to operators:
+
+  - The metrics of a CDN are exported once its block is configured. An
+    installation without a `cloudflare:` block no longer exports the
+    zero-valued `bouine_cloudflare_*` series.
+  - A `cloudflare:` block that has a zone or a token but not both is
+    reported with one warning at startup. It was skipped silently.
+  - A call refused by the circuit breaker is counted as
+    `circuit_open` in `bouine_cloudflare_purge_total`. It was counted as
+    `network_error`.
+  - A block that misses a field is listed by `GET /v1/cdn/status` and the
+    dashboard as a provider that is not enabled, instead of vanishing.
+  - A batch holds at most 10000 items per kind (`batch.max_pending`); an
+    item past that is refused and counted `batch_full`, so a slow CDN
+    bounds what piles up behind it.
+- Plain single-node GET misses on direct-capable routes are now fetched
+  and served on the H1 fast path's parser goroutine, the same single-parse
+  treatment request-side bypasses got: the raw pooled fetch replaces the
+  fall-through's request rebuild, fasthttp re-parse, and RequestCtx, and the
+  response is composed into the fast path's pooled writev with the corrected
+  Age header and X-Cache: MISS. A cacheable response is stored through the
+  ordinary fill sequence (same buildObject/storeObject/variant-resolver path,
+  same TTL/Age/Date computation), directive-refused responses arm the
+  unstorable memo, and concurrent misses collapse on the existing inflight
+  flight — the fast path only ever leads a flight, never parks as a follower,
+  so concurrent arrivals behind a leader fall through to the slow path
+  unchanged. Every decline keeps today's path byte-for-byte: routes with
+  rewrites, strip_prefix, path rewrite, forwarded, tracing, compression, sync
+  CDC, or cluster machinery; hedge pools; HEAD and only-if-cached requests;
+  and unservable response shapes (chunked, over-cap, event-stream), which the
+  slow path re-fetches.
+- Definite bypasses served by the direct bypass path now fetch from the origin
+  over a raw pooled HTTP/1.1 connection when the origin pool has a non-hedged
+  target: the request head is written once from the pool's buffer, the response
+  head is parsed inline with a CL/TE/connection-token scan, and a small
+  known-length body is read in one copy. Unsuitable shapes (chunked,
+  over-cap, event-stream, duplicate Content-Length, oversized head) decline to
+  the fasthttp flow before any body bytes are read, hedge pools fall back to
+  the fasthttp client, and a stale pooled connection is retried once on the
+  same request. Fetch health, passive-5xx ejection, and per-target metrics are
+  recorded identically to the regular fetch path.
+- Hot-tier statistics counters (hits, misses, evictions, graceHolds,
+  graceSkips) moved from global atomics on `HotStore` into the per-shard
+  `shard` struct. Previously every core contended on the same cache line
+  on every cache Get, causing a measured 3.3–4.4× parallel slowdown as
+  GOMAXPROCS scaled from 1 to 8. With per-shard counters (and the shard
+  struct padded to 128 bytes / two cache lines to prevent false sharing
+  between adjacent shards), the parallel slowdown drops to 1.9–2.4×.
+  At 4 CPUs the parallel Get latency improves from ~161 ns/op to ~66
+  ns/op (2.4× faster). Single-threaded latency is unchanged. `Stats()`
+  aggregates across shards with lock-free atomic loads. The
+  `evictPreferBacked`/`evictPreferNonGraced` signatures lose their
+  `*hotStats` parameter since grace-skip counting now lives on the shard
+  receiver.
+- perf: stream the fall-through response head and stop materializing streamed bodies in the metrics tail
+
+  Miss-path latency fix: the data-plane metrics tail called `len(ctx.Response.Body())` on every fall-through response before the socket write. fasthttp's `Response.Body()` reads the entire body stream into memory, so on the streamed miss path (every cacheable fill, every SSE response, every unbuffered passthrough) the client's first byte waited for the full origin body, and an endless stream (SSE) hung the request forever — zero bytes delivered. The tail now derives the byte count without touching the stream (declared Content-Length for content-length framed fills, 0 for chunked/SSE).
+
+  Two companion fixes restore the streaming the body materialization was silently defeating:
+
+  - The fall-through write now sets `ImmediateHeaderFlush` for streamed responses, so the response head reaches the client at origin-header time instead of batching with the body in fasthttp's write bufio (measured: slow-origin fill TTFB 1.002s → 0.0007s; default-buffered NGINX pays the full 1s on the same shape).
+  - `stageBodyStreamWriter` restores the declared Content-Length after `SetBodyStreamWriter` (which resets it to -1/chunked): fills whose length the origin declared keep identity framing instead of silently leaving the proxy as chunked (per-response framing bytes plus a terminator write).
+
+  Measured on the local A/B rig (macOS loopback, raw-TCP closed-loop loadgen, ~40B bodies, alternating legs): SSE through bouine delivers events progressively (previously zero bytes); slow-origin miss TTFB now beats default-buffered NGINX; small-body cacheable-miss p50 is at parity with pure-proxy NGINX (within run-to-run noise, previously consistently +15-20µs behind).
+
+  Also pins `slabHeaderSize` for non-Linux builds so the storage test package typechecks on darwin (pre-existing main breakage that blocked the bench gate on macOS; tests still skip off Linux).
+- Miss-path allocations reduced by pooling the transient `streamFetchResult`
+  struct across origin fetches. The struct is request-scoped and never stored
+  in the cache; all reference fields are nil'd on release before the struct
+  returns to the pool, so a reused struct never aliases a released fasthttp
+  response, an ended tracing span, or a stored body. `releaseStreamFetch` is
+  now idempotent (fields nil'd after release). Also replaces the
+  `fmt.Errorf("no fast client configured")` allocation with the `ErrNoFastClient`
+  sentinel, and rewrites `headerLookup.GetAll` to use a single `strings.Builder`
+  instead of a `[]string` parts slice plus `strings.Join` for multi-value
+  headers. Cacheable-miss allocations drop from 16 to 15 allocs/op (~3,210 to
+  ~3,046 B/op); the zero-alloc hit path is unchanged.
+- Origin-fetch overhead reduced on the always-origin paths (bypass proxies
+  and every pool fetch): small known-length bypass responses are now read
+  once into an exact-size buffer and served with identity framing instead of
+  going through the `SetBodyStreamWriter` + per-chunk-flush + chunked framing
+  round trip per request; event-stream responses and bodies over 256 KiB
+  keep the streaming shape. A truncated origin now resets the declared
+  Content-Length to the bytes actually delivered instead of leaving a
+  length longer than the body. Per-fetch Prometheus label resolution
+  (`WithLabelValues`, three calls per fetch: active-connections gauge ×2,
+  duration observer ×1) is cached per target and status, removing the label
+  concatenation + map read from the hot fetch path on both the cache client
+  and the proxy `FastHandler` path; the cached collectors are the canonical
+  vector children, so no metric series changes.
+- POST/PUT/DELETE always-origin responses (invalidateAndProxy) are no longer
+  full-buffered before delivery: when the origin body length is known
+  (Content-Length present), within max_response_bytes, and the response is
+  not reusable (no Content-Location), the origin body stream is forwarded
+  straight to the client via SetBodyStream — preserving the origin's
+  fixed-length Content-Length framing — instead of waiting for the entire
+  body, copying it, and re-framing. Time-to-first-byte on large dynamic
+  responses drops to the first origin chunk; per-request buffer
+  allocation and copy are removed for that shape.
+- Slab allocator gains two intermediate size classes, 2 KiB and 128 KiB,
+  reducing slab memory overhead by 44.5% on the measured production
+  body-size distribution (CF-observed traffic: 70% of bodies are 1 KiB,
+  20% are 10 KiB, 9% are 100 KiB, 1% are 1 MiB). Previously a 1 KiB body
+  occupied a 4 KiB slot (4x waste) and a 100 KiB body occupied a 256 KiB
+  slot (2.56x waste); they now occupy 2 KiB and 128 KiB slots
+  respectively. The class lookup changed from O(1) bit manipulation to
+  binary search over 9 classes, with no measurable effect on Put or Get
+  latency. `bodyCopySizes` (the GetWithBody copy pools) was updated to
+  match. Existing slab behavior is unchanged for body sizes that do not
+  fall in the new classes.
+
+### Removed
+
+- Origin-fetch admission control unified into a single pool-level semaphore,
+  eliminating the double queue where a request held a per-route fetch-semaphore
+  slot while waiting a second time inside fasthttp's client for a connection
+  (MaxConnsPerHost). The pool now owns one `fetchSem` channel sized by
+  `connect.max_concurrent_fetches` (default 256), shared by every route handler
+  wired to that pool via `HandlerConfig.FetchSem`. The fasthttp client's
+  `MaxConnsPerHost` is set to 0 (unlimited) on both the general and SSE stream
+  clients — a slot holder never queues inside the client.
+
+  Breaking config changes:
+  - `routes[].cache.max_fetch_concurrency` removed; concurrency is now bounded
+    per pool, not per route.
+  - `upstreams[].connect.max_connections` renamed to
+    `upstreams[].connect.max_concurrent_fetches` (default changed from 128 to
+    256). The old knob capped fasthttp connections per host; the new knob sizes
+    the pool-wide fetch semaphore that replaces both it and the per-route
+    semaphore.
+  - `routes[].cache.fetch_wait_timeout` is unchanged but now bounds the wait for
+    the shared pool-level semaphore slot.
+
+### Fixed
+
+- Shutdown cancelled the CDN propagation before flushing it, so every
+  pod stop discarded the invalidations that were still waiting: the
+  current batch, the calls in flight and the queue of failed purges.
+  The propagation now stops accepting invalidations first and then sends
+  what it holds within its five-second budget, the batches before the
+  queue. What is still not delivered is counted by its error type in
+  `bouine_<cdn>_purge_total` and, when `retry` is on, in
+  `bouine_<cdn>_dlq_dropped_total`.
+- With batching on, a purge the CDN kept refusing was retried without end:
+  each retry handed it back to a batch, and a batch that failed put it in
+  the queue again as a new item. The item is now retried on its own, and
+  the retries a full or open circuit breaker refuses no longer count as
+  attempts: the items of an outage wait for the breaker and are sent once
+  it lets a call through, then dropped once `retry.max_retries` is
+  reached. This also changes the Cloudflare propagation.
+- A Cloudflare `batch.max_batch_size` above the number of operations the
+  API accepts in one request sent requests the API refused. Batches are
+  now split at 100 items, the limit the Cloudflare purge API documents.
+- With several Cloudflare API tokens configured, the first rate limit
+  that set a token aside deadlocked the goroutine that was purging: the
+  rotation callback ran with the token pool locked while it read the
+  pool. Every later Cloudflare purge then waited forever.
+- The raw direct fetch now reads the final response past interim 1xx heads
+  (100/102/103…) instead of serving the interim as final: an interim served
+  as final stalls clients waiting for the real response and leaves the parked
+  connection one response out of frame, so the next fetch on that connection
+  served the previous request's response. A 101 upgrade handshake and interim
+  floods (more than 8) decline to the ordinary client, which owns those shapes.
+  A response body that stops short of its declared Content-Length is now a
+  fetch error (502 upstream error, the ordinary client's behavior) instead of
+  a short body framed as complete.
+- Requests carrying a bare LF or stray CR inside a header value or the
+  request line now disqualify the H1 fast path. The parser keeps those bytes
+  inside the parsed value, and the direct miss/bypass paths re-serialize
+  header values verbatim to the origin — a hidden line an LF-tolerant origin
+  (nginx, Go) parses as its own request: request smuggling against the
+  configured upstream, with the desynced pooled response poisoning the next
+  request's cache entry. Disqualified requests fall through to the fallback,
+  whose parser rejects them with a 400 — the slow path's existing treatment
+  of the same bytes. The raw direct fetch also declines on TLS upstreams
+  (https:// pool targets): it speaks plaintext HTTP/1.1 only and would
+  otherwise send cleartext request bytes to the origin's secure port.
+- The three CDN panels of the operations dashboard queried metric names
+  that were never exported and stayed empty. They read the exported
+  metrics now and cover every configured CDN.
+- A purge or a refresh of a URL sent to the admin API, or made from the
+  dashboard, reached the page under one scheme only. A cache key starts
+  with the scheme the request arrived on, so behind a proxy that
+  terminates TLS the page sits under `http` while the URL purged says
+  `https`: the purge reported success and the page stayed in the cache.
+  An invalidation by URL now reaches the page under both schemes, and a
+  batch purge counts a URL as purged once both are.
+- The ordinary origin client now heals past a stale pooled connection: when
+  the origin reaps an idle keep-alive connection (Node closes idle
+  connections after five seconds), an idempotent fetch (GET/HEAD/PUT/DELETE/
+  OPTIONS/TRACE) that lands on the dead socket gets one refetch on a cleared
+  idle list instead of surfacing ErrConnectionClosed as a 502. The client's
+  built-in retries walk the stale idle list LIFO, so without the clear they
+  can exhaust themselves on dead sockets. This mirrors the raw direct fetch's
+  forced-fresh-dial retry for stale connections.
+
+### Security
+
+- The answer of `POST /v1/config/reload` listed the old and the new value
+  of every cold field that changed, tokens and TLS keys included. It now
+  names the path alone and shows `<redacted>` in place of the values, as
+  the configuration view already did.
+- `GET /v1/config` returned the extra Cloudflare API tokens
+  (`cloudflare.api_tokens`) in clear, and the dashboard config page
+  printed the whole configuration file, admin token and CDN API tokens
+  included, whenever they were set in the file. Both surfaces now show a
+  copy of the configuration with every secret emptied.
+
 ## [0.8.1] - 2026-12-24
 
 ### Added
@@ -4582,7 +4846,8 @@ First public release. A horizontally-scalable, observability-first HTTP/1.1
 - Data-plane authentication and per-route rate limiting.
 - AI traffic-analysis insights.
 
-[Unreleased]: https://github.com/bouine-cache/bouine/compare/v0.8.1...HEAD
+[Unreleased]: https://github.com/bouine-cache/bouine/compare/v0.9.0...HEAD
+[0.9.0]: https://github.com/bouine-cache/bouine/releases/tag/v0.9.0
 [0.8.1]: https://github.com/bouine-cache/bouine/releases/tag/v0.8.1
 [0.8.0]: https://github.com/bouine-cache/bouine/releases/tag/v0.8.0
 [0.7.6]: https://github.com/bouine-cache/bouine/releases/tag/v0.7.6

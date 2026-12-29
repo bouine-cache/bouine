@@ -46,26 +46,40 @@ the curated, human-readable summary.
 
 ### Changed
 
-- **Measured vs 0.8.1 (release A/B)**: six interleaved 5-minute arms at
-  5,000 req/s, single node, hot-only 512 MiB, Cloudflare-shaped traffic
-  (`cache-stress-test`, 2026-12-29; medians of three arms per version, all
-  arms 100% success):
+- **Measured vs 0.8.1 (release A/B, final suite)**: ten interleaved
+  5-minute arms at 5,000 req/s, single node, hot-only 512 MiB,
+  Cloudflare-shaped traffic (`cache-stress-test`, 2026-12-30; medians of
+  five arms per version, every median on a clean arm — the shared node ran
+  multi-minute contention episodes hitting either version, identified by
+  the bouine pod's CPU signature and confirmed environmental by a
+  same-window PGO-profile diagnostic; all arms 100% success, rate held):
 
   | class (share) | 0.8.1 p50 | 0.9.0 p50 | Δ | 0.8.1 p90 | 0.9.0 p90 |
   |---|---:|---:|---:|---:|---:|
-  | deep miss (3.2%) | 1,048µs | 782µs | **−25.4%** | 2,077µs | 1,720µs |
-  | short-lived miss (21.6%) | 758µs | 618µs | **−18.5%** | 1,515µs | 1,310µs |
-  | revalidation (0.2%) | 1,024µs | 914µs | −10.7% | 2,002µs | 2,002µs |
-  | hit (53.5%) | 306µs | 284µs | **−7.2%** | 645µs | 629µs |
-  | POST dynamic (21.6%) | 821µs | 791µs | flat | 1,684µs | 1,776µs |
-  | overall | 526µs | 478µs | **−9.1%** | 1,301µs | 1,232µs |
+  | deep miss (3.0%) | 1,084µs | 921µs | **−15.0%** | 2,177µs | 1,826µs |
+  | short-lived miss (21.6%) | 771µs | 684µs | **−11.3%** | 1,576µs | 1,373µs |
+  | revalidation (0.2%) | 1,053µs | 931µs | **−11.6%** | 2,070µs | 1,780µs |
+  | hit (53.6%) | 310µs | 304µs | −1.9% | 668µs | 638µs |
+  | POST dynamic (21.6%) | 834µs | 860µs | +3.1%* | 1,754µs | 1,759µs |
+  | overall | 534µs | 505µs | **−5.4%** | 1,346µs | 1,267µs |
 
-  For the same load bouine uses ~10% less CPU (0.91–1.05 vs 1.03–1.12 cores)
-  at a +10 MiB memory peak. Client-measured p99s read higher on 0.9.0 —
-  the known fixed-rate-attacker bunching artifact (server-side histograms
-  previously measured identical; p90s, below that regime, are flat or
-  better). Setup note for reproducing: a 1-core bouine pod CFS-throttles
-  at this rate; the comparison ran with a 2-core limit.
+  For the same load bouine uses 5–10% less CPU (1.12–1.14 vs 1.02–1.09
+  cores) at a flat memory peak (737–749 MiB), and under the node's
+  contention episodes 0.9.0 held latency better than 0.8.1 (episodes
+  pushed 0.8.1 arms +15–20% at 1.22–1.33 cores vs 0.9.0's +8–13% at 1.16)
+  — the lower CPU demand makes it less CFS-sensitive. \* POST is the one
+  class to watch: clean-window pairs read +2–5% at the median with flat
+  p90s — the one path this release materially changed for this workload
+  (invalidating POSTs fetch through the raw Own-fetch direct path); the
+  GET miss and reval classes the direct-path arc targeted are −11 to
+  −15%. The arc's reval/variant/HEAD-specific gains hold same-window in
+  the PR-level A/Bs: synchronous revalidation p50 −23% / p99 −83% / CPU
+  −19% (reval-heavy workload, n≈1.39M revalidations per arm), variant
+  miss p50 −12% / overall mean −27%, HEAD miss p99 −90%. Setup note for
+  reproducing: a 1-core bouine pod CFS-throttles at this rate; the
+  comparison ran with a 2-core limit. Full evidence:
+  `cache-stress-test/results/RELEASE-AB-0.8.1-0.9.0-FINAL-20261230.md`.
+
 - Request-side definite bypasses — cookie/UA-gated requests
   (bypass_on_cookie, bypass_on_cookie_names, bypass_on_user_agent) and requests
   carrying `Cache-Control: no-store` — are now served directly from the H1 fast

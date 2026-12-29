@@ -7,8 +7,11 @@ through the fast path's pooled writev — skipping the fall-through's
 RequestCtx construction, request re-parse, and second store lookup.
 Every revalidation remains one origin fetch, exactly the slow path's
 count. A 304 refreshes the stored object through the slow path's own
-merge, drift check, and store, then serves the stored body as
-REVALIDATED; a full fresh response (a 200, or a 5xx past the
+merge, drift check, and store — in place when the entry is still the
+object the request read (the anchor identity is the proof the 304's
+confirmation applies to the stored bytes; the body is neither copied
+nor re-allocated), the ordinary Put otherwise, storing safe bytes on
+the fallback — then serves the stored body as REVALIDATED; a full fresh response (a 200, or a 5xx past the
 stale-fallback gate) runs the write-through ctx-free — the same store
 gate with the drift check inside it, the same fill sequence and
 variant resolver, and the direct miss's compose — as a MISS; fetch

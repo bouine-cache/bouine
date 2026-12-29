@@ -3645,8 +3645,13 @@ func (h *Handler) storeRefreshObject(ctx context.Context, key api.Key, refreshed
 	}
 	if rs, ok := h.store.(refreshInPlaceStore); ok {
 		_ = rs.PutRefresh(ctx, key, refreshed, anchor, safeBody)
-	} else {
+	} else if safeBody == nil {
 		_ = h.store.Put(ctx, key, refreshed)
+	} else {
+		// The fast reval hands the entry object, not an owned copy: its
+		// Body may alias slab memory a concurrent eviction already
+		// recycled. The fallback stores the safe copy the caller owns.
+		_ = h.store.Put(ctx, key, refreshed.CloneForStorage(safeBody))
 	}
 	h.registerRefresh(key, refreshed, ri, false, 0)
 }

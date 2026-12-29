@@ -310,18 +310,18 @@ func TestMissDirect_Gates(t *testing.T) {
 	df := &fakeDirectFetcher{res: missFetchResult(200, "gated", "Cache-Control: max-age=60\r\n")}
 	_, fp := missTestHandler(t, df)
 
-	head := rawGet("/head")
-	head.Method = "HEAD"
+	head := rawHead("/head")
 	resp, ok := fp.TryHit(head, time.Now())
-	require.False(t, ok, "HEAD must keep the slow path (head-led fills)")
-	require.Nil(t, resp)
+	require.True(t, ok, "HEAD takes the bodyless direct miss twin")
+	require.NotNil(t, resp)
+	fp.Release(resp)
 
 	oic := rawGet("/oic", api.RawHeader{Key: header.CacheControl, Value: "only-if-cached"})
 	oic.RecomputeScanFlags()
 	resp, ok = fp.TryHit(oic, time.Now())
 	require.False(t, ok, "only-if-cached must keep the slow path's 504 surface")
 	require.Nil(t, resp)
-	assert.Equal(t, 0, df.calls, "declined requests never fetch")
+	assert.Equal(t, 1, df.calls, "only the HEAD fetched; the declined only-if-cached never does")
 }
 
 // TestMissDirect_AgeHeader pins the corrected Age: a two-second-old origin
@@ -466,4 +466,340 @@ func TestMissDirect_PersonalRequestNoFlight(t *testing.T) {
 	mu.Lock()
 	assert.Equal(t, 1, df.calls)
 	mu.Unlock()
+}
+
+// rawHead builds a plain HEAD RawRequest.
+func rawHead(path string) *api.RawRequest {
+	req := rawGet(path)
+	req.Method = "HEAD"
+	return req
+}
+
+// TestMissDirect_VariantMissFillsDirect pins the variant miss: a Vary route
+// with one stored variant fills a second variant on the parser goroutine —
+// the flight parks under the variant's lookup key, the fill re-derives the
+// variant store key from the primary, and the resolver keeps both variants
+// servable.
+func TestMissDirect_VariantMissFillsDirect(t *testing.T) {
+	t.Parallel()
+	df := &scriptDirectFetcher{results: []*api.DirectFetchResult{
+		missFetchResult(200, "gzip-variant",
+			"Cache-Control: max-age=60\r\n",
+			"Vary: Accept-Encoding\r\n"),
+		missFetchResult(200, "br-variant",
+			"Cache-Control: max-age=60\r\n",
+			"Vary: Accept-Encoding\r\n"),
+	}}
+	_, fp := missTestHandler(t, df)
+	gzipReq := rawGet("/vary-route", api.RawHeader{Key: header.AcceptEncoding, Value: "gzip"})
+	brReq := rawGet("/vary-route", api.RawHeader{Key: header.AcceptEncoding, Value: "br"})
+
+	// First arrival: primary miss fills the gzip variant and the resolver.
+	resp, ok := fp.TryHit(gzipReq, time.Now())
+	require.True(t, ok)
+	_, hdrs := parseDirectHead(t, resp)
+	assert.Equal(t, "MISS", hdrs["x-cache"])
+	assert.Equal(t, "gzip-variant", string(resp.Buffers[2]))
+	fp.Release(resp)
+	require.Equal(t, 1, df.calls)
+
+	// Second encoding bucket: variant miss, filled direct.
+	resp2, ok := fp.TryHit(brReq, time.Now())
+	require.True(t, ok, "the variant miss must fill on the direct path")
+	_, hdrs2 := parseDirectHead(t, resp2)
+	assert.Equal(t, "MISS", hdrs2["x-cache"])
+	assert.Equal(t, "br-variant", string(resp2.Buffers[2]))
+	fp.Release(resp2)
+	require.Equal(t, 2, df.calls)
+	assert.Equal(t, "GET", df.reqs[1].Method, "the variant miss fetches the client's method")
+
+	// Both variants now serve as HITs without further fetches.
+	hitBr, ok := fp.TryHit(brReq, time.Now())
+	require.True(t, ok)
+	_, hb := parseDirectHead(t, hitBr)
+	assert.Equal(t, "HIT", hb["x-cache"])
+	assert.Equal(t, "br-variant", string(hitBr.Buffers[2]))
+	fp.Release(hitBr)
+
+	hitGzip, ok := fp.TryHit(gzipReq, time.Now())
+	require.True(t, ok, "the resolver must keep the first variant servable")
+	_, hg := parseDirectHead(t, hitGzip)
+	assert.Equal(t, "HIT", hg["x-cache"])
+	assert.Equal(t, "gzip-variant", string(hitGzip.Buffers[2]))
+	fp.Release(hitGzip)
+	require.Equal(t, 2, df.calls)
+}
+
+// TestMissDirect_VariantMissLeaderOnly pins the variant flight rule: while
+// the variant-miss leader fetches, a concurrent arrival for the same variant
+// declines to the slow path (which parks as the byte-handoff follower).
+func TestMissDirect_VariantMissLeaderOnly(t *testing.T) {
+	t.Parallel()
+	gate := make(chan struct{})
+	calls := atomic.Int32{}
+	df := variantGatedFetcher{gate: gate, calls: &calls}
+	_, fp := missTestHandler(t, df)
+	gzipReq := rawGet("/vary-gate", api.RawHeader{Key: header.AcceptEncoding, Value: "gzip"})
+	brReq := rawGet("/vary-gate", api.RawHeader{Key: header.AcceptEncoding, Value: "br"})
+
+	// Fill the gzip variant through the primary-miss direct path.
+	resp, ok := fp.TryHit(gzipReq, time.Now())
+	require.True(t, ok)
+	fp.Release(resp)
+	require.Equal(t, int32(1), calls.Load())
+
+	leaderDone := make(chan struct{})
+	var leaderOK bool
+	go func() {
+		defer close(leaderDone)
+		r, lok := fp.TryHit(brReq, time.Now())
+		if lok {
+			fp.Release(r)
+		}
+		leaderOK = lok
+	}()
+	require.Eventually(t, func() bool { return calls.Load() == 2 },
+		2*time.Second, time.Millisecond, "the variant-miss leader must enter its fetch")
+	_, cok := fp.TryHit(brReq, time.Now())
+	require.False(t, cok, "a concurrent arrival for the in-flight variant must decline")
+	// A different variant has no flight contention: it fills its own.
+	resp3, ok := fp.TryHit(rawGet("/vary-gate", api.RawHeader{Key: header.AcceptEncoding, Value: "zstd"}), time.Now())
+	require.True(t, ok)
+	fp.Release(resp3)
+
+	close(gate)
+	<-leaderDone
+	require.True(t, leaderOK)
+}
+
+// variantGatedFetcher scripts the per-bucket variant bodies and blocks the
+// second fetch until its gate closes.
+type variantGatedFetcher struct {
+	gate  chan struct{}
+	calls *atomic.Int32
+}
+
+func (v variantGatedFetcher) DoDirectFetch(fr api.DirectFetchRequest) (*api.DirectFetchResult, error) {
+	body := "gzip-variant"
+	if n := v.calls.Add(1); n == 2 {
+		<-v.gate
+		body = "br-variant"
+	} else if n > 2 {
+		body = "zstd-variant"
+	}
+	return missFetchResult(200, body,
+		"Cache-Control: max-age=60\r\n", "Vary: Accept-Encoding\r\n"), nil
+}
+
+// TestMissDirect_HeadMissServesBodyless pins the direct HEAD miss: fetched as
+// HEAD, served bodyless with the origin's Content-Length forwarded verbatim
+// (the GET representation's, RFC 9110 §9.3.2), X-Cache: MISS, never stored,
+// memo untouched.
+func TestMissDirect_HeadMissServesBodyless(t *testing.T) {
+	t.Parallel()
+	df := &scriptDirectFetcher{results: []*api.DirectFetchResult{
+		missFetchResult(200, "",
+			"Cache-Control: max-age=60\r\n",
+			"Content-Length: 11\r\n",
+			"ETag: \"v1\"\r\n"),
+	}}
+	h, fp := missTestHandler(t, df)
+
+	resp, ok := fp.TryHit(rawHead("/head-miss"), time.Now())
+	require.True(t, ok, "the direct HEAD miss must serve")
+	code, hdrs := parseDirectHead(t, resp)
+	assert.Equal(t, 200, code)
+	assert.Equal(t, "MISS", hdrs["x-cache"])
+	assert.Equal(t, "11", hdrs["content-length"], "the origin's Content-Length is forwarded verbatim")
+	assert.Equal(t, `"v1"`, hdrs["etag"])
+	assert.Contains(t, hdrs, "age")
+	assert.Empty(t, resp.Buffers[2], "a HEAD serve is bodyless")
+	assert.Zero(t, resp.BytesOut)
+	fp.Release(resp)
+	require.Equal(t, 1, df.calls)
+	assert.Equal(t, "HEAD", df.reqs[0].Method, "the fetch goes out as HEAD, exactly the slow path")
+
+	// Nothing was stored: the next GET still misses, and the memo never armed.
+	key := buildKeyFromRaw(rawGet("/head-miss"), h.policy)
+	assert.False(t, h.unstorableMemo.bypass(key), "a HEAD miss never arms the unstorable memo")
+	resp2, ok := fp.TryHit(rawGet("/head-miss"), time.Now())
+	require.True(t, ok)
+	_, hdrs2 := parseDirectHead(t, resp2)
+	assert.Equal(t, "MISS", hdrs2["x-cache"])
+	fp.Release(resp2)
+	require.Equal(t, 2, df.calls, "a HEAD exchange stores nothing — the GET re-fetches")
+}
+
+// TestMissDirect_HeadMissParityVsSlowPath pins the client-visible parity for
+// the HEAD miss: same status, same Content-Length, same X-Cache, bodyless.
+func TestMissDirect_HeadMissParityVsSlowPath(t *testing.T) {
+	t.Parallel()
+	// CL set explicitly: the fake origin computes it at serialization time only,
+	// where a real origin's head line is already on the wire — an explicit Set
+	// is the shape the slow path's client parses back.
+	origin := func(ctx *fasthttp.RequestCtx) {
+		ctx.Response.Header.Set(header.CacheControl, "max-age=60")
+		ctx.Response.Header.Set(header.ETag, `"p1"`)
+		ctx.Response.Header.Set(header.ContentLength, "11")
+		ctx.SetStatusCode(200)
+		_, _ = ctx.WriteString("parity-head")
+	}
+	slow := testHandler(t, origin)
+	slowReq := testCtx("HEAD", "http://example.com/head-parity")
+	slow.ServeRequest(slowReq)
+	require.Equal(t, "MISS", respHeader(slowReq, header.XCache))
+	require.Equal(t, "11", string(slowReq.Response.Header.Peek(header.ContentLength)), "slow path: origin CL forwarded")
+	require.Empty(t, slowReq.Response.Body(), "slow path: bodyless for HEAD")
+
+	df := &scriptDirectFetcher{results: []*api.DirectFetchResult{
+		missFetchResult(200, "",
+			"Cache-Control: max-age=60\r\n",
+			"Content-Length: 11\r\n",
+			"ETag: \"p1\"\r\n"),
+	}}
+	_, fp := missTestHandler(t, df)
+	resp, ok := fp.TryHit(rawHead("/head-parity"), time.Now())
+	require.True(t, ok)
+	code, hdrs := parseDirectHead(t, resp)
+	assert.Equal(t, 200, code)
+	assert.Equal(t, respHeader(slowReq, header.XCache), hdrs["x-cache"])
+	assert.Equal(t, string(slowReq.Response.Header.Peek(header.ContentLength)), hdrs["content-length"])
+	assert.Empty(t, resp.Buffers[2])
+	fp.Release(resp)
+}
+
+// TestMissDirect_VariantMissValidatorReuse304 pins the RFC 9111 §4.3.1
+// twin: a validator-bearing resolver conditions the variant-miss fetch, and a
+// 304 naming the resolver's representation serves the mirror variant's body
+// as REVALIDATED — no re-store, the requested variant stays absent.
+func TestMissDirect_VariantMissValidatorReuse304(t *testing.T) {
+	t.Parallel()
+	df := &scriptDirectFetcher{results: []*api.DirectFetchResult{
+		missFetchResult(200, "gzip-variant-body",
+			"Cache-Control: max-age=60\r\n",
+			"ETag: \"v1\"\r\n",
+			"Vary: Accept-Encoding\r\n"),
+		missFetchResult(304, "",
+			"Cache-Control: max-age=60\r\n",
+			"ETag: \"v1\"\r\n"),
+	}}
+	_, fp := missTestHandler(t, df)
+	gzipReq := rawGet("/vary-reval", api.RawHeader{Key: header.AcceptEncoding, Value: "gzip"})
+	brReq := rawGet("/vary-reval", api.RawHeader{Key: header.AcceptEncoding, Value: "br"})
+
+	// Fill the gzip variant (ETag-bearing): the resolver carries the tag.
+	resp, ok := fp.TryHit(gzipReq, time.Now())
+	require.True(t, ok)
+	fp.Release(resp)
+	require.Equal(t, 1, df.calls)
+
+	resp2, ok := fp.TryHit(brReq, time.Now())
+	require.True(t, ok, "the variant miss must run the validator-reuse attempt")
+	code, hdrs := parseDirectHead(t, resp2)
+	assert.Equal(t, 200, code)
+	assert.Equal(t, "REVALIDATED", hdrs["x-cache"], "a matching 304 serves the mirror's body")
+	assert.Equal(t, "gzip-variant-body", string(resp2.Buffers[2]),
+		"the 304 proves the resolver's representation current — the mirror's bytes serve")
+	fp.Release(resp2)
+	require.Equal(t, 2, df.calls)
+	assert.Contains(t, string(df.reqs[1].Head), "If-None-Match: \"v1\"\r\n",
+		"the resolver's validator conditions the variant-miss fetch")
+	assert.NotContains(t, string(df.reqs[1].Head), "If-Modified-Since",
+		"no Last-Modified on the resolver — no IMS line")
+
+	// Nothing was re-stored: the br variant still misses (a fresh attempt),
+	// and the gzip variant still hits its own body.
+	_, ok = fp.TryHit(brReq, time.Now())
+	require.True(t, ok)
+	require.Equal(t, 3, df.calls, "the 304 serve never stores — the variant miss repeats")
+	hit, ok := fp.TryHit(gzipReq, time.Now())
+	require.True(t, ok)
+	_, hh := parseDirectHead(t, hit)
+	assert.Equal(t, "HIT", hh["x-cache"])
+	assert.Equal(t, "gzip-variant-body", string(hit.Buffers[2]))
+	fp.Release(hit)
+}
+
+// TestMissDirect_VariantMissValidatorReuseFullResponse pins the full-response
+// outcome: the conditional attempt returns a fresh 200 and fills the ordinary
+// way — one fetch total, the variant stored, the resolver updated.
+func TestMissDirect_VariantMissValidatorReuseFullResponse(t *testing.T) {
+	t.Parallel()
+	df := &scriptDirectFetcher{results: []*api.DirectFetchResult{
+		missFetchResult(200, "gzip-variant-body",
+			"Cache-Control: max-age=60\r\n",
+			"ETag: \"v1\"\r\n",
+			"Vary: Accept-Encoding\r\n"),
+		missFetchResult(200, "br-variant-body",
+			"Cache-Control: max-age=60\r\n",
+			"ETag: \"v2\"\r\n",
+			"Vary: Accept-Encoding\r\n"),
+	}}
+	_, fp := missTestHandler(t, df)
+	gzipReq := rawGet("/vary-full", api.RawHeader{Key: header.AcceptEncoding, Value: "gzip"})
+	brReq := rawGet("/vary-full", api.RawHeader{Key: header.AcceptEncoding, Value: "br"})
+
+	resp, ok := fp.TryHit(gzipReq, time.Now())
+	require.True(t, ok)
+	fp.Release(resp)
+
+	resp2, ok := fp.TryHit(brReq, time.Now())
+	require.True(t, ok)
+	_, hdrs := parseDirectHead(t, resp2)
+	assert.Equal(t, "MISS", hdrs["x-cache"], "a full response fills as an ordinary miss")
+	assert.Equal(t, "br-variant-body", string(resp2.Buffers[2]))
+	fp.Release(resp2)
+	require.Equal(t, 2, df.calls, "the attempt's response IS the fill — no second fetch")
+
+	hit, ok := fp.TryHit(brReq, time.Now())
+	require.True(t, ok, "the full response stored the variant")
+	_, hh := parseDirectHead(t, hit)
+	assert.Equal(t, "HIT", hh["x-cache"])
+	assert.Equal(t, "br-variant-body", string(hit.Buffers[2]))
+	fp.Release(hit)
+	require.Equal(t, 2, df.calls)
+}
+
+// TestMissDirect_VariantMissValidatorReuseAmbiguous304 pins the ambiguous 304:
+// the origin names a representation other than the resolver's — nothing is
+// proven, the unconditional fill runs as the second fetch.
+func TestMissDirect_VariantMissValidatorReuseAmbiguous304(t *testing.T) {
+	t.Parallel()
+	df := &scriptDirectFetcher{results: []*api.DirectFetchResult{
+		missFetchResult(200, "gzip-variant-body",
+			"Cache-Control: max-age=60\r\n",
+			"ETag: \"v1\"\r\n",
+			"Vary: Accept-Encoding\r\n"),
+		missFetchResult(304, "",
+			"Cache-Control: max-age=60\r\n",
+			"ETag: \"v9\"\r\n"),
+		missFetchResult(200, "br-variant-body",
+			"Cache-Control: max-age=60\r\n",
+			"ETag: \"v2\"\r\n",
+			"Vary: Accept-Encoding\r\n"),
+	}}
+	_, fp := missTestHandler(t, df)
+	gzipReq := rawGet("/vary-amb", api.RawHeader{Key: header.AcceptEncoding, Value: "gzip"})
+	brReq := rawGet("/vary-amb", api.RawHeader{Key: header.AcceptEncoding, Value: "br"})
+
+	resp, ok := fp.TryHit(gzipReq, time.Now())
+	require.True(t, ok)
+	fp.Release(resp)
+
+	resp2, ok := fp.TryHit(brReq, time.Now())
+	require.True(t, ok, "the ambiguous 304 falls to the unconditional fill")
+	_, hdrs := parseDirectHead(t, resp2)
+	assert.Equal(t, "MISS", hdrs["x-cache"])
+	assert.Equal(t, "br-variant-body", string(resp2.Buffers[2]))
+	fp.Release(resp2)
+	require.Equal(t, 3, df.calls, "conditional attempt, ambiguous 304, then the unconditional fill")
+	assert.Contains(t, string(df.reqs[1].Head), "If-None-Match: \"v1\"\r\n")
+	assert.NotContains(t, string(df.reqs[2].Head), "If-None-Match",
+		"the refill is unconditional")
+
+	hit, ok := fp.TryHit(brReq, time.Now())
+	require.True(t, ok)
+	_, hh := parseDirectHead(t, hit)
+	assert.Equal(t, "HIT", hh["x-cache"])
+	fp.Release(hit)
 }

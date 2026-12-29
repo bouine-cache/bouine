@@ -17,6 +17,13 @@ var ErrDirectFetchShape = errors.New("direct fetch: unservable response shape")
 // back to the ordinary fetch client.
 var ErrDirectFetchUnsupported = errors.New("direct fetch: unsupported for this pool")
 
+// ErrDirectFetchExotic is returned when the origin's response head is
+// well-formed HTTP but its status (600-999) is outside the range the direct
+// paths serve. The direct miss declines so the slow path's own fetch serves
+// the status line verbatim; the direct revalidation keeps it as the fetch
+// error, where the slow path's >= 500 stale gates own it.
+var ErrDirectFetchExotic = errors.New("direct fetch: exotic response status")
+
 // DirectFetchRequest is one raw origin fetch: a complete request head minus
 // the request line and the Host line (the implementation owns both — it knows
 // the dialed target and the preserve-host policy), bounded by an absolute

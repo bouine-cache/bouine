@@ -232,6 +232,10 @@ func (f *FastPathHandler) tryHit(req *api.RawRequest, reqCC Directives, now time
 		if f.missDirectOwner() && missQualifiesDirect(req, reqCC) {
 			return f.tryMissDirect(req, key, now)
 		}
+		// The HEAD miss's bodyless twin: fetch, serve, never store.
+		if f.missDirectOwner() && headMissQualifiesDirect(req, reqCC) {
+			return f.tryHeadMissDirect(req, key, now)
+		}
 		// Local miss: a strong-cluster node asks the owner before falling through.
 		return f.tryPeerFetch(ctx, req, key, now, reqCC)
 	}
@@ -243,6 +247,12 @@ func (f *FastPathHandler) tryHit(req *api.RawRequest, reqCC Directives, now time
 			vobj, vbody, vsrc := f.get(ctx, vk)
 			storage.ReleaseBody(body)
 			if vobj == nil {
+				// A variant miss fetches on the parser goroutine like
+				// a primary miss (the resolver is obj); every other
+				// shape keeps the slow path's fetchAndStore.
+				if f.missDirectOwner() && missQualifiesDirect(req, reqCC) {
+					return f.tryVariantMissDirect(req, key, vk, obj, src, now)
+				}
 				return nil, false
 			}
 			obj, body, src = vobj, vbody, vsrc

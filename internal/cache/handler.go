@@ -2287,7 +2287,7 @@ func (h *Handler) collapsedRevalidateBg(ctx context.Context, req *fasthttp.Reque
 		sfKey = collapseFlightKey(h, primaryKey, lookupKey, stale, ri)
 	}
 	if sfKey == (api.Key{}) {
-		res := h.doFetchBg(ctx, req)
+		res := h.doFetchBgDirect(ctx, req)
 		res.Header = res.Header.ownedClone()
 		return res
 	}
@@ -2296,7 +2296,7 @@ func (h *Handler) collapsedRevalidateBg(ctx context.Context, req *fasthttp.Reque
 		suffix = headRevalKeySuffix
 	}
 	v, _, shared := h.flight.Do(sfKey.SingleFlightKey(suffix), func() (any, error) {
-		res := h.doFetchBg(ctx, req)
+		res := h.doFetchBgDirect(ctx, req)
 		return res, nil
 	})
 	res := v.(fetchResult)
@@ -2304,7 +2304,7 @@ func (h *Handler) collapsedRevalidateBg(ctx context.Context, req *fasthttp.Reque
 		// ADR-0067: a full 200 carrying client state is per-caller, as is a 206: every shared
 		// caller re-issues its own conditional fetch. A 304 never leaks client state:
 		// MergeHeaders304 excludes it, and the follower's response is served from the object.
-		res = h.doFetchBg(ctx, req)
+		res = h.doFetchBgDirect(ctx, req)
 	}
 	res.Header = res.Header.ownedClone()
 	return res
@@ -3269,31 +3269,64 @@ func (h *Handler) invalidateAndProxy(ctx *fasthttp.RequestCtx) {
 		}
 	}()
 
-	req.Header.SetMethodBytes(ctx.Method())
-	req.SetRequestURIBytes(h.originURI(ctx.RequestURI()))
-	req.Header.SetHostBytes(ctx.Host())
-	copyOutboundHeaders(&req.Header, &ctx.Request.Header)
-	// Client-identity headers (request.forwarded, issue #769) on the
-	// outbound copy only — see applyForwardedCtx.
-	h.applyForwardedCtx(&req.Header, ctx)
-	if ctx.Request.Body() != nil {
-		body := ctx.Request.Body()
-		req.SetBodyRaw(body)
+	// Direct raw fetch (api.DirectFetcher): one connection, one Write of the
+	// whole request, one head read — the fetch-machinery slice the direct
+	// miss/bypass paths removed, for the non-reissuable methods. The
+	// materialized response feeds the ordinary branches below unchanged;
+	// every decline is pre-fetch, and the fetch owns the response shapes.
+	direct := false
+	if directPostCapable(h) && postDirectQualifies(ctx) {
+		dresp, derr := h.fetchDirectPost(ctx)
+		if derr != nil {
+			tracing.RecordError(span, derr)
+			if directPostOverCap(derr) {
+				h.logger.Warn("upstream response exceeded max_response_bytes, aborting",
+					"upstream_pool", h.logUpstreamPool(), "route", h.routeName,
+					"key", h.buildKey(ctx), "limit", h.maxResponseBytes)
+				ctx.Response.Header.SetCanonical(header.S2b(header.XCache), header.S2b("MISS"))
+				ctx.SetUserValue(header.XBouineSource, "origin")
+				h.applyResponseRewrites(&ctx.Response.Header)
+				ctx.Error("upstream response too large", fasthttp.StatusBadGateway)
+				return
+			}
+			writeUpstreamError(ctx, derr)
+			ctx.Response.Header.SetCanonical(header.S2b(header.XCache), header.S2b("MISS"))
+			ctx.SetUserValue(header.XBouineSource, "origin")
+			h.applyResponseRewrites(&ctx.Response.Header)
+			return
+		}
+		fasthttp.ReleaseResponse(resp)
+		resp = dresp
+		direct = true
 	}
-	tracing.InjectFastHTTP(fetchCtx, req)
 
-	// StreamBody lets the common path forward origin bytes as they arrive;
-	// buffer-only paths below still recover the body via resp.Body().
-	resp.StreamBody = true
-	if err := h.doFastFetch(req, resp); err != nil {
-		tracing.RecordError(span, err)
-		// writeUpstreamError first: ctx.Error resets the response, so the attribution headers go
-		// after it — the same order as the sibling 50x branches.
-		writeUpstreamError(ctx, err)
-		ctx.Response.Header.SetCanonical(header.S2b(header.XCache), header.S2b("MISS"))
-		ctx.SetUserValue(header.XBouineSource, "origin")
-		h.applyResponseRewrites(&ctx.Response.Header)
-		return
+	if !direct {
+		req.Header.SetMethodBytes(ctx.Method())
+		req.SetRequestURIBytes(h.originURI(ctx.RequestURI()))
+		req.Header.SetHostBytes(ctx.Host())
+		copyOutboundHeaders(&req.Header, &ctx.Request.Header)
+		// Client-identity headers (request.forwarded, issue #769) on the
+		// outbound copy only — see applyForwardedCtx.
+		h.applyForwardedCtx(&req.Header, ctx)
+		if ctx.Request.Body() != nil {
+			body := ctx.Request.Body()
+			req.SetBodyRaw(body)
+		}
+		tracing.InjectFastHTTP(fetchCtx, req)
+
+		// StreamBody lets the common path forward origin bytes as they arrive;
+		// buffer-only paths below still recover the body via resp.Body().
+		resp.StreamBody = true
+		if err := h.doFastFetch(req, resp); err != nil {
+			tracing.RecordError(span, err)
+			// writeUpstreamError first: ctx.Error resets the response, so the attribution headers go
+			// after it — the same order as the sibling 50x branches.
+			writeUpstreamError(ctx, err)
+			ctx.Response.Header.SetCanonical(header.S2b(header.XCache), header.S2b("MISS"))
+			ctx.SetUserValue(header.XBouineSource, "origin")
+			h.applyResponseRewrites(&ctx.Response.Header)
+			return
+		}
 	}
 
 	// Streaming is safe only with a known, within-cap length and no

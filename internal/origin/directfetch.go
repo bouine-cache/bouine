@@ -132,13 +132,26 @@ func (c *PoolFastClient) DoDirectFetch(fr api.DirectFetchRequest) (*api.DirectFe
 // directFetch runs the raw fetch against t.addr with one retry when a reused
 // idle connection dies before yielding any response byte (a stale-connection
 // death — EOF or reset — never a deadline: an expired fetch is not retryable).
+// An Own fetch retries only an idempotent method (GET, HEAD, PUT, QUERY — the
+// ordinary client's retry set): re-sending a POST or DELETE that the origin
+// may have already acted on would repeat the side effect.
 func (t *Target) directFetch(p *Pool, fr api.DirectFetchRequest) (*api.DirectFetchResult, error) {
 	res, readAny, err := t.directFetchOnce(p, fr, true)
-	if err == nil || readAny || !retryableStaleConn(err) {
+	if err == nil || readAny || !retryableStaleConn(err) || (fr.Own && !directIdempotent(fr.Method)) {
 		return res, err
 	}
 	res, _, err = t.directFetchOnce(p, fr, false)
 	return res, err
+}
+
+// directIdempotent mirrors the ordinary client's retry set: the methods it
+// re-sends on a stale connection.
+func directIdempotent(method string) bool {
+	switch method {
+	case "GET", "HEAD", "PUT", "QUERY":
+		return true
+	}
+	return false
 }
 
 // retryableStaleConn reports whether a zero-byte error is a dead reused
@@ -194,15 +207,66 @@ func (t *Target) directFetchOnce(p *Pool, fr api.DirectFetchRequest, allowIdle b
 	}
 	// 1xx/204/304 are structurally bodyless (RFC 9110 §15.3.5, §15.4.5):
 	// no body read and no length requirement, whatever a stray
-	// Content-Length claims — the ordinary client treats them the same.
-	bodyless := hr.status < 200 || hr.status == 204 || hr.status == 304
-	if te || eventStream || (!bodyless && (cl < 0 || cl > fr.MaxBody)) {
-		directBufPool.Put(hr.bufPtr)
-		t.finishDirectConn(conn, true)
-		return &api.DirectFetchResult{Status: hr.status}, true, api.ErrDirectFetchShape
-	}
+	// Content-Length claims — the ordinary client treats them the same. A
+	// HEAD response is bodyless by method: the Content-Length line may
+	// describe the GET representation, but the origin sends no body for
+	// the HEAD (RFC 9110 §9.3.2).
+	bodyless := hr.status < 200 || hr.status == 204 || hr.status == 304 || fr.Method == "HEAD"
 	if bodyless {
 		cl = 0
+	}
+	if fr.Own && te && !bodyless {
+		// The caller cannot re-issue the request: own the response. Chunked
+		// framing is decoded, bounded by MaxBody; a parse anomaly or an
+		// over-cap body errors with the connection closed — the caller's
+		// error surface matches the ordinary client's.
+		body, chunkErr := readDirectChunked(conn, hr.buf[hr.headEnd:], fr.MaxBody)
+		if chunkErr != nil {
+			directBufPool.Put(hr.bufPtr)
+			t.finishDirectConn(conn, true)
+			return &api.DirectFetchResult{Status: hr.status}, true, chunkErr
+		}
+		head := make([]byte, len(lines))
+		copy(head, lines)
+		directBufPool.Put(hr.bufPtr)
+		t.finishDirectConn(conn, true)
+		return &api.DirectFetchResult{
+			Status: hr.status,
+			Head:   head,
+			Body:   body,
+			// Own-mode connections never return to the idle list: a
+			// keep-alive desync past a decoded chunked body would poison the
+			// next fetch silently.
+			CloseConn: true,
+		}, true, nil
+	}
+	if te || (!fr.Own && eventStream) || (!bodyless && (cl < 0 || cl > fr.MaxBody)) {
+		if !fr.Own || cl >= 0 {
+			// Non-Own: a shape decline, the caller re-fetches. Own with a
+			// declared over-cap length: the ordinary client's
+			// max-response error surface.
+			directBufPool.Put(hr.bufPtr)
+			t.finishDirectConn(conn, true)
+			return &api.DirectFetchResult{Status: hr.status}, true, api.ErrDirectFetchShape
+		}
+		// Own mode with a lengthless body: close-framed — read to EOF,
+		// bounded by MaxBody.
+		body, eofErr := readDirectToEOF(conn, hr.buf[hr.headEnd:], fr.MaxBody)
+		if eofErr != nil {
+			directBufPool.Put(hr.bufPtr)
+			t.finishDirectConn(conn, true)
+			return &api.DirectFetchResult{Status: hr.status}, true, eofErr
+		}
+		head := make([]byte, len(lines))
+		copy(head, lines)
+		directBufPool.Put(hr.bufPtr)
+		t.finishDirectConn(conn, true)
+		return &api.DirectFetchResult{
+			Status:    hr.status,
+			Head:      head,
+			Body:      body,
+			CloseConn: true,
+		}, true, nil
 	}
 
 	body, bodyErr := readDirectBody(conn, hr.buf[hr.headEnd:], cl)
@@ -225,7 +289,9 @@ func (t *Target) directFetchOnce(p *Pool, fr api.DirectFetchRequest, allowIdle b
 }
 
 // writeDirectRequest serializes and writes the origin request; the scratch
-// buffer is returned to the pool before the response read.
+// buffer is returned to the pool before the response read. A request body
+// (Own fetches) is appended into the same buffer — one Write carries the
+// whole request.
 func (t *Target) writeDirectRequest(conn net.Conn, p *Pool, fr api.DirectFetchRequest) error {
 	reqPtr := directBufPool.Get().(*[]byte)
 	req := t.appendDirectRequest((*reqPtr)[:0], p, fr)
@@ -256,6 +322,169 @@ func readDirectBody(conn net.Conn, leftover []byte, cl int) ([]byte, error) {
 		return body[:n+m], io.ErrUnexpectedEOF
 	}
 	return body[:n+m], err
+}
+
+// errDirectTrailerOversize bounds a chunked response's trailer section: a
+// origin that never ends it would otherwise read forever.
+var errDirectTrailerOversize = errors.New("direct fetch: chunked trailer section over size")
+
+// directChunkScratch is the per-read scratch for the tolerant readers.
+var directChunkScratch = sync.Pool{
+	New: func() any {
+		b := make([]byte, 4096)
+		return &b
+	},
+}
+
+// readDirectChunked decodes one chunked body (RFC 9112 §7.1) starting at the
+// bytes already read past the head. It is strict: any framing anomaly is an
+// error (the connection is closed by the caller — a desynced connection must
+// never return to the idle list), an over-cap body is api.ErrDirectFetchShape
+// (the caller's max-response surface), and a truncated body is an EOF error
+// like readDirectBody's. Trailer fields are read and discarded, bounded.
+func readDirectChunked(conn net.Conn, leftover []byte, max int) ([]byte, error) {
+	scratchPtr := directChunkScratch.Get().(*[]byte)
+	scratch := *scratchPtr
+	defer directChunkScratch.Put(scratchPtr)
+
+	body := make([]byte, 0, 4096)
+	buf := leftover
+	fill := func() error {
+		n, err := conn.Read(scratch)
+		buf = append(buf, scratch[:n]...)
+		return err
+	}
+	line := func() ([]byte, error) {
+		for {
+			if i := bytes.Index(buf, crlf); i >= 0 {
+				out := buf[:i]
+				buf = buf[i+2:]
+				return out, nil
+			}
+			if err := fill(); err != nil {
+				return nil, unexpectedAtEOF(err)
+			}
+		}
+	}
+	want := func(n int) ([]byte, error) {
+		for len(buf) < n {
+			if err := fill(); err != nil {
+				return nil, unexpectedAtEOF(err)
+			}
+		}
+		out := buf[:n]
+		buf = buf[n:]
+		return out, nil
+	}
+	for {
+		sizeLine, err := line()
+		if err != nil {
+			return nil, err
+		}
+		size, ok := parseChunkSize(sizeLine)
+		if !ok {
+			return nil, errDirectMalformed
+		}
+		if size == 0 {
+			return body, readDirectTrailers(line)
+		}
+		if len(body)+size > max {
+			return nil, api.ErrDirectFetchShape
+		}
+		chunk, err := want(size + 2) // data + trailing CRLF
+		if err != nil {
+			return nil, err
+		}
+		if !bytes.HasSuffix(chunk, crlf) {
+			return nil, errDirectMalformed
+		}
+		body = append(body, chunk[:size]...)
+	}
+}
+
+// unexpectedAtEOF turns a mid-body EOF into the truncation error the ordinary
+// client reports; every other error crosses unchanged.
+func unexpectedAtEOF(err error) error {
+	if err == io.EOF {
+		return io.ErrUnexpectedEOF
+	}
+	return err
+}
+
+// readDirectTrailers consumes the trailer section after the terminal zero
+// chunk: header lines until an empty line (RFC 9112 §7.1.3), discarded like
+// the ordinary client discards them, bounded by directHeadMaxBytes.
+func readDirectTrailers(line func() ([]byte, error)) error {
+	trailer := 0
+	for {
+		tl, err := line()
+		if err != nil {
+			return err
+		}
+		if len(tl) == 0 {
+			return nil
+		}
+		trailer += len(tl)
+		if trailer > directHeadMaxBytes {
+			return errDirectTrailerOversize
+		}
+	}
+}
+
+// parseChunkSize parses a chunk-size line: one or more hex digits, an
+// optional ";ext" suffix ignored per RFC 9112 §7.1.1, no leading/trailing
+// junk.
+func parseChunkSize(line []byte) (int, bool) {
+	if i := bytes.IndexByte(line, ';'); i >= 0 {
+		line = line[:i]
+	}
+	line = bytes.TrimRight(line, " \t")
+	if len(line) == 0 || len(line) > 8 {
+		return 0, false
+	}
+	n := 0
+	for _, c := range line {
+		var d int
+		switch {
+		case '0' <= c && c <= '9':
+			d = int(c - '0')
+		case 'a' <= c && c <= 'f':
+			d = int(c-'a') + 10
+		case 'A' <= c && c <= 'F':
+			d = int(c-'A') + 10
+		default:
+			return 0, false
+		}
+		n = n<<4 | d
+		if n > 1<<30 {
+			return 0, false // absurd size: treat as malformed, not an overflow
+		}
+	}
+	return n, true
+}
+
+// readDirectToEOF reads a close-framed body (no Content-Length, no chunked
+// framing — the origin closes to delimit) starting at the bytes already read
+// past the head. Over-cap is api.ErrDirectFetchShape (the caller's
+// max-response surface); the connection is closed by the caller either way.
+func readDirectToEOF(conn net.Conn, leftover []byte, max int) ([]byte, error) {
+	body := append(make([]byte, 0, 4096), leftover...)
+	scratchPtr := directChunkScratch.Get().(*[]byte)
+	scratch := *scratchPtr
+	defer directChunkScratch.Put(scratchPtr)
+	for {
+		n, err := conn.Read(scratch)
+		body = append(body, scratch[:n]...)
+		if len(body) > max {
+			return nil, api.ErrDirectFetchShape
+		}
+		if err == io.EOF {
+			return body, nil
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
 }
 
 // directHeadRead is one origin response head. On a non-nil error the pooled
@@ -376,6 +605,7 @@ func (t *Target) appendDirectRequest(buf []byte, p *Pool, fr api.DirectFetchRequ
 	buf = append(buf, crlf...)
 	buf = append(buf, fr.Head...)
 	buf = append(buf, crlf...)
+	buf = append(buf, fr.Body...)
 	return buf
 }
 

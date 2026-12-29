@@ -64,7 +64,8 @@ func (h *Handler) doFetchBgDirect(ctx context.Context, req *fasthttp.Request) (r
 		Deadline: deadline,
 	})
 	if err != nil {
-		if errors.Is(err, api.ErrDirectFetchUnsupported) || errors.Is(err, api.ErrDirectFetchShape) {
+		if errors.Is(err, api.ErrDirectFetchUnsupported) || errors.Is(err, api.ErrDirectFetchShape) ||
+			errors.Is(err, api.ErrDirectFetchExotic) {
 			// Safe for an idempotent method: the ordinary client re-fetches.
 			return h.doFetchBg(ctx, req)
 		}

@@ -538,3 +538,33 @@ func TestDirectFetch_TLSTargetDeclines(t *testing.T) {
 	_, err = p.FastClient().DoDirectFetch(directReq("/p", 64))
 	require.ErrorIs(t, err, api.ErrDirectFetchUnsupported, "a TLS target must never receive a plaintext direct fetch")
 }
+
+func TestDirectFetch_ExoticStatusDeclines(t *testing.T) {
+	t.Parallel()
+	// A 999 (cache-tests' "304 Not Generated" sentinel, chunked like node
+	// sends it) is a well-formed head outside the direct path's range: the
+	// fetch declines by shape so the ordinary client serves the origin's
+	// status line verbatim — never a malformed-error 502.
+	ro := newRawOrigin(t, func([]byte) []byte {
+		return []byte("HTTP/1.1 999 304 Not Generated\r\n" +
+			"Content-Type: text/plain\r\n" +
+			"Transfer-Encoding: chunked\r\n" +
+			"Date: Tue, 29 Dec 2026 19:00:00 GMT\r\n\r\n" +
+			"24\r\n0123456789abcdef0123456789abcdef\r\n0\r\n\r\n")
+	})
+	c := directPool(t, ro.ln.Addr().String())
+	res, err := c.DoDirectFetch(directReq("/p", 64))
+	require.ErrorIs(t, err, api.ErrDirectFetchExotic)
+	require.NotNil(t, res)
+	assert.Equal(t, 999, res.Status, "the exotic status is still recorded for metrics")
+}
+
+func TestDirectFetch_GarbageHeadStillMalformed(t *testing.T) {
+	t.Parallel()
+	ro := newRawOrigin(t, func([]byte) []byte {
+		return []byte("garbage garbage\r\nX: y\r\n\r\n")
+	})
+	c := directPool(t, ro.ln.Addr().String())
+	_, err := c.DoDirectFetch(directReq("/p", 64))
+	require.ErrorIs(t, err, errDirectMalformed, "non-HTTP bytes stay malformed, not a decline")
+}

@@ -96,7 +96,7 @@ func (c *PoolFastClient) DoDirectFetch(fr api.DirectFetchRequest) (*api.DirectFe
 	if res != nil {
 		res.Delay = time.Since(originStart)
 	}
-	if err != nil && !errors.Is(err, api.ErrDirectFetchShape) {
+	if err != nil && !errors.Is(err, api.ErrDirectFetchShape) && !errors.Is(err, api.ErrDirectFetchExotic) {
 		reason := classifyConnError(err)
 		if t.metrics != nil {
 			t.metrics.incConnectionError(c.pool.Name, t.addr, reason)
@@ -181,7 +181,7 @@ func (t *Target) directFetchOnce(p *Pool, fr api.DirectFetchRequest, allowIdle b
 		return nil, false, err
 	}
 
-	hr, err := readDirectHead(conn)
+	hr, err := readDirectHead(conn, fr.Own)
 	if err != nil {
 		t.finishDirectConn(conn, true)
 		if hr.status > 0 {
@@ -361,6 +361,12 @@ func readDirectChunked(conn net.Conn, leftover []byte, max int) ([]byte, error) 
 				buf = buf[i+2:]
 				return out, nil
 			}
+			// A chunk-size or trailer line never legitimately spans
+			// the head cap: an origin that never ends its line would
+			// otherwise grow the buffer without bound.
+			if len(buf) > directHeadMaxBytes {
+				return nil, errDirectMalformed
+			}
 			if err := fill(); err != nil {
 				return nil, unexpectedAtEOF(err)
 			}
@@ -503,12 +509,21 @@ type directHeadRead struct {
 // (the final follows on the same connection — the ordinary client skips them
 // too); 101 and more than directMaxInterimHeads interims decline by status
 // with the buffer already returned.
-func readDirectHead(conn net.Conn) (*directHeadRead, error) {
+// readDirectHead reads the response head, skipping interim 1xx heads. The
+// status bound is the caller's: an Own fetch (the caller cannot re-issue the
+// request) parses exotic statuses (600-999) and serves them — a POST the
+// origin already acted on must see its own answer; a non-Own fetch declines
+// them by shape so the ordinary client serves the status line verbatim.
+func readDirectHead(conn net.Conn, own bool) (*directHeadRead, error) {
 	hr := &directHeadRead{}
 	bufPtr := directBufPool.Get().(*[]byte)
 	buf := (*bufPtr)[:0]
 	scanFrom := 0
 	interims := 0
+	maxStatus := 599
+	if own {
+		maxStatus = 999
+	}
 	for {
 		// The buffered bytes are scanned before every read: an interim and
 		// the final head usually arrive together.
@@ -521,11 +536,9 @@ func readDirectHead(conn net.Conn) (*directHeadRead, error) {
 				if len(buf)-scanFrom > directHeadMaxBytes {
 					directBufPool.Put(bufPtr)
 					hr.readAny = true
-					if status, _, ok := parseDirectStatus(buf[scanFrom:]); ok {
-						hr.status = status
-						return hr, api.ErrDirectFetchShape
-					}
-					return hr, errDirectMalformed
+					status, err := headOverCap(buf[scanFrom:], maxStatus, own)
+					hr.status = status
+					return hr, err
 				}
 				if err != nil {
 					directBufPool.Put(bufPtr)
@@ -536,12 +549,9 @@ func readDirectHead(conn net.Conn) (*directHeadRead, error) {
 			}
 		}
 		headEnd := scanFrom + term
-		status, lineEnd, ok := parseDirectStatus(buf[scanFrom:])
+		status, lineEnd, ok := parseDirectStatusRanged(buf[scanFrom:], maxStatus)
 		if !ok {
-			directBufPool.Put(bufPtr)
-			hr.bufPtr = nil
-			hr.buf = nil
-			return hr, errDirectMalformed
+			return settleUnparseableHead(buf[scanFrom:], bufPtr, own)
 		}
 		if status >= 100 && status < 200 {
 			// 101 switches protocols — the bytes that follow are not a
@@ -640,6 +650,63 @@ func (t *Target) acquireDirectConn(allowIdle bool, deadline time.Time) (net.Conn
 // parseDirectStatus parses "HTTP/1.x NNN ..." and returns the status plus the
 // offset of the first header byte.
 func parseDirectStatus(buf []byte) (int, int, bool) {
+	return parseDirectStatusRanged(buf, 599)
+}
+
+// settleUnparseableHead settles a final status line the bounded parse
+// rejected: a well-formed out-of-range line (600-999, non-Own) declines by
+// the exotic sentinel so the ordinary client serves it verbatim; anything
+// else is malformed.
+func settleUnparseableHead(buf []byte, bufPtr *[]byte, own bool) (*directHeadRead, error) {
+	if exotic, decline := exoticStatusDecline(buf, own); decline {
+		directBufPool.Put(bufPtr)
+		return &directHeadRead{readAny: true, status: exotic}, api.ErrDirectFetchExotic
+	}
+	directBufPool.Put(bufPtr)
+	return &directHeadRead{}, errDirectMalformed
+}
+
+// headOverCap settles a head that blew past the size cap: the status (when
+// parseable) still reports the decline by its class; anything else is
+// malformed.
+func headOverCap(buf []byte, maxStatus int, own bool) (int, error) {
+	if status, _, ok := parseDirectStatusRanged(buf, maxStatus); ok {
+		return status, api.ErrDirectFetchShape
+	}
+	if exotic, decline := exoticStatusDecline(buf, own); decline {
+		return exotic, api.ErrDirectFetchExotic
+	}
+	return 0, errDirectMalformed
+}
+
+// exoticStatusDecline reports whether buf holds a well-formed status line
+// outside the non-Own direct path's supported range (600-999): valid HTTP
+// the ordinary client serves verbatim — the direct path declines it instead
+// of erroring. Own fetches never decline: the caller cannot re-issue the
+// request, and the exotic status is parsed and served directly.
+func exoticStatusDecline(buf []byte, own bool) (int, bool) {
+	if own {
+		return 0, false
+	}
+	if loose := parseDirectStatusLoose(buf); loose > 0 {
+		return loose, true
+	}
+	return 0, false
+}
+
+// parseDirectStatusLoose recognizes a well-formed status line whose code
+// falls outside parseDirectStatus's supported range (an origin's 600-999):
+// valid HTTP the ordinary client can serve verbatim — the direct path
+// declines it instead of erroring. 0 = not a status line at all.
+func parseDirectStatusLoose(buf []byte) int {
+	status, _, ok := parseDirectStatusRanged(buf, 999)
+	if !ok {
+		return 0
+	}
+	return status
+}
+
+func parseDirectStatusRanged(buf []byte, max int) (int, int, bool) {
 	if len(buf) < 14 || !bytes.HasPrefix(buf, httpPrefix1x) {
 		return 0, 0, false
 	}
@@ -648,7 +715,7 @@ func parseDirectStatus(buf []byte) (int, int, bool) {
 		return 0, 0, false
 	}
 	status, err := strconv.Atoi(string(buf[sp+1 : sp+4]))
-	if err != nil || status < 100 || status > 599 {
+	if err != nil || status < 100 || status > max {
 		return 0, 0, false
 	}
 	lineEnd := bytes.Index(buf, crlf)

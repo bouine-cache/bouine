@@ -258,3 +258,19 @@ func TestDirectFetch_Conditional304(t *testing.T) {
 		t.Fatal("origin saw no request")
 	}
 }
+
+// TestDirectFetchOwn_ChunkedUnterminatedSizeLineBounded: a chunk-size line
+// that never ends must not grow the read buffer without bound — past the
+// head cap it is a malformed response.
+func TestDirectFetchOwn_ChunkedUnterminatedSizeLineBounded(t *testing.T) {
+	t.Parallel()
+	ro := newRawOrigin(t, func([]byte) []byte {
+		return []byte("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n" +
+			strings.Repeat("a", directHeadMaxBytes+8*1024))
+	})
+	c := directPool(t, ro.ln.Addr().String())
+
+	_, err := c.DoDirectFetch(directReqOwn("b", 1<<20))
+	require.Error(t, err)
+	assert.NotErrorIs(t, err, api.ErrDirectFetchShape, "an unterminated size line is malformed, not over-cap")
+}

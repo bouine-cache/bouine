@@ -82,8 +82,8 @@ func (f *FastPathHandler) directBypassFetchRaw(h *Handler, req *api.RawRequest) 
 			return nil, false, true
 		}
 		<-h.fetchSem
-		if errors.Is(err, api.ErrDirectFetchShape) {
-			return nil, false, false //nolint:nilerr // shape decline, not an error
+		if errors.Is(err, api.ErrDirectFetchShape) || errors.Is(err, api.ErrDirectFetchExotic) {
+			return nil, false, false //nolint:nilerr // shape/exotic decline, not an error
 		}
 		// A fetch was dispatched: attribution is the origin's (writeUpstreamError parity).
 		if isUpstreamTimeout(err) {

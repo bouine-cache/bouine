@@ -3,6 +3,7 @@ package cache
 import (
 	"context"
 	"errors"
+	"strconv"
 	"time"
 
 	"github.com/valyala/fasthttp"
@@ -52,7 +53,10 @@ func (f *FastPathHandler) tryRevalDirect(req *api.RawRequest, lookupKey api.Key,
 		storage.ReleaseBody(body)
 		return nil, false
 	}
-	if req.Method != "GET" || !f.revalDirectOwner() {
+	if req.Method != "GET" && req.Method != "HEAD" {
+		return decline()
+	}
+	if !f.revalDirectOwner() {
 		return decline()
 	}
 	ri := missRequestInfoFromRaw(req)
@@ -80,13 +84,19 @@ func (f *FastPathHandler) tryRevalDirect(req *api.RawRequest, lookupKey api.Key,
 
 	// Same flight keying as collapsedRevalidateBg: concurrent revalidations
 	// of the same key collapse across the fast and slow paths; authorized
-	// requests never share (ADR-0052).
+	// requests never share (ADR-0052). HEAD-led revalidations park in the
+	// HEAD-split space (headRevalKeySuffix) so a bodyless HEAD result never
+	// reaches a GET follower (#752).
+	suffix := revalKeySuffix
+	if req.Method == "HEAD" {
+		suffix = headRevalKeySuffix
+	}
 	var res fetchResult
 	var raw *api.DirectFetchResult
 	if collapseDenied(ri) {
 		res, raw = fetch()
 	} else {
-		v, _, _ := h.flight.Do(lookupKey.SingleFlightKey(revalKeySuffix), func() (any, error) {
+		v, _, _ := h.flight.Do(lookupKey.SingleFlightKey(suffix), func() (any, error) {
 			// The leader's raw compose result escapes the closure; a
 			// follower never runs this and composes from the shared
 			// fetchResult below.
@@ -97,6 +107,9 @@ func (f *FastPathHandler) tryRevalDirect(req *api.RawRequest, lookupKey api.Key,
 		res = v.(fetchResult)
 	}
 	res.Header = res.Header.ownedClone()
+	if req.Method == "HEAD" {
+		return f.settleHeadRevalDirect(req, lookupKey, stale, body, src, ri, res, raw, now)
+	}
 	return f.settleRevalDirect(req, lookupKey, stale, body, src, ri, res, raw, now)
 }
 
@@ -107,31 +120,8 @@ func (f *FastPathHandler) settleRevalDirect(req *api.RawRequest, lookupKey api.K
 	res fetchResult, raw *api.DirectFetchResult, now time.Time) (*api.FastPathResponse, bool) {
 	h := f.owner
 
-	serveStale := func() (*api.FastPathResponse, bool) {
-		resp := f.serializeResponse(req, stale, body, src, now, "STALE")
-		if resp == nil {
-			storage.ReleaseBody(body)
-			return nil, false
-		}
-		return resp, true
-	}
-
 	if res.Err != nil {
-		if h.stayinAlive && h.stayinLog.shouldLog() {
-			h.logger.Info("stayin-alive: upstream unreachable, serving stale indefinitely",
-				"upstream_pool", h.logUpstreamPool(), "route", h.routeName,
-				"error", res.Err, "key", stale.Key)
-		}
-		if h.stayinAlive || staleFallbackAllowed(stale) {
-			return serveStale()
-		}
-		storage.ReleaseBody(body)
-		if isUpstreamTimeout(res.Err) {
-			return f.composeMissError(fasthttp.StatusGatewayTimeout,
-				"upstream timeout", api.SourceOrigin, false, req.ConnectionClose), true
-		}
-		return f.composeMissError(fasthttp.StatusBadGateway,
-			"upstream error", api.SourceOrigin, false, req.ConnectionClose), true
+		return f.settleRevalFetchError(req, stale, body, src, now, res)
 	}
 
 	if res.StatusCode == fasthttp.StatusNotModified {
@@ -152,22 +142,179 @@ func (f *FastPathHandler) settleRevalDirect(req *api.RawRequest, lookupKey api.K
 	}
 
 	if res.StatusCode >= 500 {
-		if h.stayinAlive {
-			if h.stayinLog.shouldLog() {
-				h.logger.Info("stayin-alive: upstream 5xx, serving stale indefinitely",
-					"upstream_pool", h.logUpstreamPool(), "route", h.routeName,
-					"status", res.StatusCode, "key", stale.Key)
-			}
-			return serveStale()
-		}
-		if staleFallbackAllowed(stale) {
-			return serveStale()
+		if resp, handled := f.settleReval5xxStale(req, stale, body, src, now, res.StatusCode); handled {
+			return resp, true
 		}
 	}
 
 	// A full fresh response (a 200, or a 5xx past the stale-fallback gate):
 	// the write-through, ctx-free.
 	return f.serveRevalWriteThrough(req, lookupKey, stale, body, ri, res, raw, now)
+}
+
+// settleRevalFetchError settles a failed revalidation fetch (res.Err set):
+// stayin-alive or the stale-fallback gate serves the stale object, else the
+// slow path's 502/504 MISS surface.
+func (f *FastPathHandler) settleRevalFetchError(req *api.RawRequest, stale *api.Object,
+	body *[]byte, src api.Source, now time.Time, res fetchResult) (*api.FastPathResponse, bool) {
+	h := f.owner
+	if h.stayinAlive && h.stayinLog.shouldLog() {
+		h.logger.Info("stayin-alive: upstream unreachable, serving stale indefinitely",
+			"upstream_pool", h.logUpstreamPool(), "route", h.routeName,
+			"error", res.Err, "key", stale.Key)
+	}
+	if h.stayinAlive || staleFallbackAllowed(stale) {
+		return f.serveRevalStale(req, stale, body, src, now)
+	}
+	storage.ReleaseBody(body)
+	if isUpstreamTimeout(res.Err) {
+		return f.composeMissError(fasthttp.StatusGatewayTimeout,
+			"upstream timeout", api.SourceOrigin, false, req.ConnectionClose), true
+	}
+	return f.composeMissError(fasthttp.StatusBadGateway,
+		"upstream error", api.SourceOrigin, false, req.ConnectionClose), true
+}
+
+// settleReval5xxStale applies the 5xx stale gates (the stayin-alive override
+// and the stale-fallback gate); handled=false when neither applies and the
+// full response settles as the write-through.
+func (f *FastPathHandler) settleReval5xxStale(req *api.RawRequest, stale *api.Object,
+	body *[]byte, src api.Source, now time.Time, status int) (*api.FastPathResponse, bool) {
+	h := f.owner
+	if h.stayinAlive {
+		if h.stayinLog.shouldLog() {
+			h.logger.Info("stayin-alive: upstream 5xx, serving stale indefinitely",
+				"upstream_pool", h.logUpstreamPool(), "route", h.routeName,
+				"status", status, "key", stale.Key)
+		}
+		return f.serveRevalStale(req, stale, body, src, now)
+	}
+	if staleFallbackAllowed(stale) {
+		return f.serveRevalStale(req, stale, body, src, now)
+	}
+	return nil, false
+}
+
+// serveRevalStale serves the stale object (X-Cache: STALE), releasing the
+// stored body on a compose decline.
+func (f *FastPathHandler) serveRevalStale(req *api.RawRequest, stale *api.Object,
+	body *[]byte, src api.Source, now time.Time) (*api.FastPathResponse, bool) {
+	resp := f.serializeResponse(req, stale, body, src, now, "STALE")
+	if resp == nil {
+		storage.ReleaseBody(body)
+		return nil, false
+	}
+	return resp, true
+}
+
+// settleHeadRevalDirect routes the HEAD revalidation's result through the
+// slow path's outcome order: the error and 304 outcomes are the GET settle's
+// own (the 304 refreshes and serves the stored entry bodyless); a full
+// 200/410 freshens the stored entry per RFC 9111 §4.3.5 (freshenFromHead's
+// ctx-free twin) and serves the freshened headers under the HEAD's status;
+// any other full response is the bodyless write-through — never stored
+// (writeAndMaybeStore's HEAD guard, #752).
+func (f *FastPathHandler) settleHeadRevalDirect(req *api.RawRequest, lookupKey api.Key,
+	stale *api.Object, body *[]byte, src api.Source, ri RequestInfo,
+	res fetchResult, raw *api.DirectFetchResult, now time.Time) (*api.FastPathResponse, bool) {
+	h := f.owner
+
+	if res.Err != nil {
+		return f.settleRevalFetchError(req, stale, body, src, now, res)
+	}
+
+	if res.StatusCode == fasthttp.StatusNotModified {
+		refreshed := h.refreshFrom304(stale, res, ri, now)
+		// Drift check before the store (ADR-0058), exactly the slow path's order.
+		h.detectVaryDrift(context.Background(), stale, ri, res.StatusCode, refreshed.VaryValue)
+		h.storeRefreshObject(context.Background(), lookupKey, refreshed, ri, stale, revalSafeBody(stale, body))
+		resp := f.serializeResponse(req, refreshed, body, src, now, "REVALIDATED")
+		if resp == nil {
+			storage.ReleaseBody(body)
+			return nil, false // head over the pool cap: the slow path re-serves idempotently
+		}
+		return resp, true
+	}
+
+	if res.StatusCode >= 500 {
+		if resp, handled := f.settleReval5xxStale(req, stale, body, src, now, res.StatusCode); handled {
+			return resp, true
+		}
+	}
+
+	// RFC 9111 §4.3.5: a bodyless 200/410 with matching validators freshens
+	// the stored headers and freshness; the stored body stays (#752).
+	if (res.StatusCode == fasthttp.StatusOK || res.StatusCode == fasthttp.StatusGone) &&
+		len(res.Body) == 0 && headFreshenAllowed(stale, res) {
+		refreshed := h.refreshFrom304(stale, res, ri, now)
+		h.detectVaryDrift(context.Background(), stale, ri, res.StatusCode, refreshed.VaryValue)
+		// The anchor swap keeps the stored body untouched; the fallback
+		// stores the safe copy — refreshed.Body aliases the entry's
+		// body, which a concurrent eviction may have recycled.
+		h.storeRefreshObject(context.Background(), lookupKey, refreshed, ri, stale, revalSafeBody(stale, body))
+		resp := f.composeHeadFreshened(req, refreshed, res.StatusCode, body, src, now)
+		if resp == nil {
+			storage.ReleaseBody(body)
+			return nil, false // head over the pool cap: the slow path re-serves idempotently
+		}
+		return resp, true
+	}
+
+	// The write-through, bodyless and never stored; the origin's
+	// Content-Length (the GET representation) is forwarded verbatim.
+	storage.ReleaseBody(body)
+	if raw == nil {
+		raw = fetchResultComposeHead(res) // a follower or a declined shape composes from the result
+	}
+	resp := f.composeHeadMissRaw(raw, res.Header.ToMap(), req, now)
+	if resp == nil {
+		return nil, false // head over the pool cap: the slow path re-serves idempotently
+	}
+	return resp, true
+}
+
+// composeHeadFreshened serializes the freshened stored entry for the HEAD
+// client (RFC 9111 §4.3.5): the refreshed headers, the recomputed Age,
+// X-Cache: REVALIDATED, and the HEAD's own status (a 410 write-through
+// status while the stored entry keeps its own); the body stays stored and
+// is never written (#752).
+func (f *FastPathHandler) composeHeadFreshened(req *api.RawRequest, refreshed *api.Object, status int,
+	body *[]byte, src api.Source, now time.Time) *api.FastPathResponse {
+	bufPtr := fastPathHeaderPool.Get().(*[]byte)
+	hbuf := (*bufPtr)[:0]
+
+	hbuf = appendStatusLine(hbuf, status)
+	for k, v := range getOrComputeFastHeader(refreshed).All() {
+		hbuf = append(hbuf, k...)
+		hbuf = append(hbuf, ": "...)
+		hbuf = append(hbuf, v...)
+		hbuf = append(hbuf, '\r', '\n')
+	}
+	hbuf = append(hbuf, header.Age...)
+	hbuf = append(hbuf, ": "...)
+	hbuf = strconv.AppendInt(hbuf, int64(ComputeAge(refreshed, now).Seconds()), 10)
+	hbuf = append(hbuf, '\r', '\n')
+	hbuf = append(hbuf, header.XCache...)
+	hbuf = append(hbuf, ": REVALIDATED\r\n"...)
+
+	closeConn := req.ConnectionClose
+	if closeConn {
+		hbuf = append(hbuf, "Connection: close\r\n"...)
+	} else {
+		hbuf = append(hbuf, "Connection: keep-alive\r\n"...)
+	}
+	hbuf = append(hbuf, '\r', '\n')
+
+	if cap(hbuf) > maxFastPathHeaderBytes {
+		*bufPtr = hbuf
+		fastPathHeaderPool.Put(bufPtr)
+		return nil
+	}
+	resp := buildFastPathResponse(hbuf, bufPtr, nil, status, req, "REVALIDATED", src, f.poolName, closeConn)
+	if resp != nil {
+		resp.BodyPtr = body
+	}
+	return resp
 }
 
 // serveRevalWriteThrough settles a full fresh response exactly the slow
@@ -275,9 +422,16 @@ func (h *Handler) fetchRevalBg(req *api.RawRequest, stale *api.Object) fetchResu
 	revalReq := fasthttp.AcquireRequest()
 	defer fasthttp.ReleaseRequest(revalReq)
 	revalReq.Header.SetMethodBytes([]byte(req.Method))
-	uri := revalReq.URI()
-	uri.SetPathBytes([]byte(req.Path))
-	uri.SetQueryStringBytes([]byte(req.Query))
+	// The request line comes from SetRequestURIBytes: mutating the URI object
+	// alone leaves the header's requestURI empty, and the origin would see a
+	// blank target. The target is the raw path + query, exactly the line the
+	// raw fetch writes (appendDirectRequest).
+	target := []byte(req.Path)
+	if req.Query != "" {
+		target = append(target, '?')
+		target = append(target, req.Query...)
+	}
+	revalReq.SetRequestURIBytes(target)
 	revalReq.Header.SetHostBytes([]byte(req.Host))
 	for i := 0; i < req.NHeaders; i++ {
 		rh := &req.Headers[i]

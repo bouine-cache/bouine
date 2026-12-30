@@ -74,3 +74,30 @@ func TestGroup_NilLoggerAllowed(t *testing.T) {
 	err := g.Wait()
 	require.NoError(t, err, "wait")
 }
+
+// TestGroup_ContextCancelledOnError pins the derived-context contract:
+// Context() is cancelled the moment the first member returns an error.
+func TestGroup_ContextCancelledOnError(t *testing.T) {
+	t.Parallel()
+	g := NewGroup(context.Background(), quietLogger())
+
+	done := make(chan struct{})
+	g.Go("fail", func(_ context.Context) error {
+		defer close(done)
+		return errors.New("boom")
+	})
+	g.Go("watch", func(ctx context.Context) error {
+		<-ctx.Done()
+		return nil
+	})
+	err := g.Wait()
+	require.ErrorContains(t, err, "fail: boom")
+
+	select {
+	case <-g.Context().Done():
+		// expected: derived context cancelled once a member failed
+	default:
+		t.Fatal("derived context must be cancelled once a member failed")
+	}
+	<-done
+}

@@ -1594,17 +1594,14 @@ func TestRunCompaction_CompactError(t *testing.T) {
 	ts.runCompaction("compact-error-test", true)
 }
 
-// TestCompactLoop_30sTickPerSegmentCompaction verifies that the
-// compactLoop 30s check tick triggers per-segment compaction in the
-// background goroutine. This test waits ~35s for the tick to fire,
-// covering the checkTicker.C → per-segment compaction loop path.
-//
-// NOT t.Parallel — uses a 35s sleep and should run in the integration
-// test suite, not the short suite.
-func TestCompactLoop_30sTickPerSegmentCompaction(t *testing.T) {
-	if testing.Short() {
-		t.Skip("skipping 30s tick test in short mode")
-	}
+// TestCompactLoop_CheckTickPerSegmentCompaction verifies that the
+// compactLoop check tick triggers per-segment compaction in the background
+// goroutine, covering the checkTicker.C → per-segment compaction loop path.
+// The tick interval is injected (CompactCheckInterval) so the test runs in
+// milliseconds instead of waiting out the production 30s tick — and is
+// therefore part of the short suite too.
+func TestCompactLoop_CheckTickPerSegmentCompaction(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	dir := t.TempDir()
 	ts, err := NewTieredStore(TieredConfig{
@@ -1613,8 +1610,9 @@ func TestCompactLoop_30sTickPerSegmentCompaction(t *testing.T) {
 		WALDir:                 filepath.Join(dir, "index.wal"),
 		BodyThreshold:          0,
 		TombstoneDrainInterval: -1,
-		CompactStartupDelay:    -1, // start immediately
-		CompactInterval:        -1, // disable periodic; rely on 30s tick only
+		CompactStartupDelay:    -1,                    // start immediately
+		CompactInterval:        -1,                    // disable periodic; rely on the check tick only
+		CompactCheckInterval:   20 * time.Millisecond, // fast check tick instead of the 30s default
 	})
 	require.NoError(t, err, "NewTieredStore")
 	t.Cleanup(func() { _ = ts.Close(ctx) })
@@ -1633,9 +1631,8 @@ func TestCompactLoop_30sTickPerSegmentCompaction(t *testing.T) {
 	_, needsBefore := ts.warm.NeedsSegmentCompaction()
 	require.True(t, needsBefore, "should need compaction before tick")
 
-	// Wait for the 30s check tick to fire and run per-segment
-	// compaction. The tick fires every 30s, so 35s gives it time.
-	poll.Eventually(t, 45*time.Second, 500*time.Millisecond, func() bool {
+	// Wait for the check tick to fire and run per-segment compaction.
+	poll.Eventually(t, 10*time.Second, 20*time.Millisecond, func() bool {
 		_, needs := ts.warm.NeedsSegmentCompaction()
 		return !needs
 	})

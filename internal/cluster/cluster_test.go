@@ -26,6 +26,13 @@ func defaultConfig(t *testing.T, name, addr string) Config {
 		BindAddr: addr,
 		Mode:     "strong",
 		Logger:   observability.NoopLogger{},
+		// Disable the background reconcile loop: tests inject stale peers
+		// with addPeer and assert on Members() right after, and a reconcile
+		// tick landing in between prunes them (flaky under -race on loaded
+		// runners). Tests that exercise the loop set ReconcileInterval
+		// explicitly (see TestReconcileLoop_TicksAndStops) and tests that
+		// exercise the pass call reconcileOnce() directly.
+		ReconcileInterval: -1,
 		PeerInfo: api.PeerInfo{
 			Name:      name,
 			Addr:      addr,
@@ -649,9 +656,16 @@ func TestMergeRemoteState_PrunesDeadPeers(t *testing.T) {
 		return len(c1.Members()) == 2 && len(c2.Members()) == 2
 	}, 5*time.Second, 50*time.Millisecond, "peers did not converge")
 
-	c2.addPeer("ghost", api.PeerInfo{Name: "ghost", Addr: "127.0.0.1:5555"})
-	c2.addPeer("phantom", api.PeerInfo{Name: "phantom", Addr: "127.0.0.1:6666"})
-	require.Len(t, c2.Members(), 4)
+	// memberlist answers a join push/pull BEFORE merging the remote state
+	// (net.go sends the reply, then mergeRemoteState runs), so the seed-side
+	// merge can land asynchronously and prune the injected peers between
+	// addPeer and the assertion. Re-add until the one-shot merge has settled;
+	// with the reconcile loop disabled (defaultConfig) nothing else prunes.
+	require.Eventually(t, func() bool {
+		c2.addPeer("ghost", api.PeerInfo{Name: "ghost", Addr: "127.0.0.1:5555"})
+		c2.addPeer("phantom", api.PeerInfo{Name: "phantom", Addr: "127.0.0.1:6666"})
+		return len(c2.Members()) == 4
+	}, 5*time.Second, 10*time.Millisecond, "injected ghost peers did not stabilize")
 
 	remote := c1.Digest()
 	buf := EncodeRingDigestState(remote)
@@ -698,8 +712,11 @@ func TestMergeRemoteState_PrunesStalePeerOnDigestMatch(t *testing.T) {
 
 	// Simulate the stale state on c1: a peer in the ring that is NOT
 	// in memberlist's live member set.
-	c1.addPeer("stale-pod", api.PeerInfo{Name: "stale-pod", Addr: "10.0.0.99:9000"})
-	require.Len(t, c1.Members(), 3)
+	// Same async-join-merge hazard as above: re-add until the merge settles.
+	require.Eventually(t, func() bool {
+		c1.addPeer("stale-pod", api.PeerInfo{Name: "stale-pod", Addr: "10.0.0.99:9000"})
+		return len(c1.Members()) == 3
+	}, 5*time.Second, 10*time.Millisecond, "injected stale peer did not stabilize")
 
 	// Feed c1 its own digest, so local and remote hashes match — the
 	// equilibrium from issue #648.

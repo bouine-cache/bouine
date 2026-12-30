@@ -36,6 +36,14 @@ const (
 	// GossipConvergence is the max time for gossip to propagate
 	// invalidations across the in-process cluster.
 	GossipConvergence = 15 * time.Second
+
+	// WarmUpBudget is the max time for a cold key to become a HIT after the
+	// first request: in strong mode the serving node does not own the key, so
+	// the owner stores it via an asynchronous peer-put and the caller polls
+	// until the owner holds the object. 2x GossipConvergence so the warm-up
+	// stays green under -race on loaded runners (TestStrong_VaryDriftRotation
+	// flaked at exactly 15s there).
+	WarmUpBudget = 2 * GossipConvergence
 )
 
 // HeaderMap is a map of response headers with a Get method compatible

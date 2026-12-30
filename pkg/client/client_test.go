@@ -217,16 +217,13 @@ func TestClient_DefaultTimeout(t *testing.T) {
 	t.Parallel()
 	c := New("http://127.0.0.1:0")
 	require.NotNil(t, c.HTTPClient)
-	if c.HTTPClient.ReadTimeout <= 0 {
-		t.Errorf("default HTTPClient.ReadTimeout = %v, want > 0", c.HTTPClient.ReadTimeout)
-	}
+	// Pin the default value itself — no real-time wait needed for that.
+	assert.Equal(t, defaultClientTimeout, c.HTTPClient.ReadTimeout)
+	assert.Equal(t, defaultClientTimeout, c.HTTPClient.WriteTimeout)
 }
 
-func TestClient_DefaultTimeoutEnforced(t *testing.T) {
+func TestClient_TimeoutEnforced(t *testing.T) {
 	t.Parallel()
-	if testing.Short() {
-		t.Skip("skipping 10s real-time default-timeout wait in short mode; the full suite covers it")
-	}
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	require.NoError(t, err)
 	defer ln.Close()
@@ -243,13 +240,15 @@ func TestClient_DefaultTimeoutEnforced(t *testing.T) {
 	}()
 
 	c := New("http://" + ln.Addr().String())
+	// Override to a short timeout: the enforcement wiring is what this test
+	// pins (the default value itself is pinned by TestClient_DefaultTimeout),
+	// so there is no need to wait out the 10s default in real time.
+	c.HTTPClient.ReadTimeout = 200 * time.Millisecond
 	start := time.Now()
 	_, err = c.Healthz(context.Background())
 	elapsed := time.Since(start)
 	require.Error(t, err)
-	if elapsed >= 30*time.Second {
-		t.Errorf("call took %v, expected to return near the default timeout (~10s)", elapsed)
-	}
+	assert.Less(t, elapsed, 5*time.Second, "call must be cut at the configured timeout, not hang")
 }
 
 func TestClient_HTTPClientOverrideWins(t *testing.T) {

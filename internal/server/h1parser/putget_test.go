@@ -40,7 +40,7 @@ func TestFallbackPUTWithBodyThenGET(t *testing.T) {
 	}()
 
 	br := bufio.NewReader(client)
-	client.SetReadDeadline(time.Now().Add(3 * time.Second))
+	client.SetReadDeadline(time.Now().Add(time.Second))
 	n := 0
 	for {
 		resp := &fasthttp.Response{}
@@ -79,7 +79,7 @@ func TestFallbackPUTWithBodyPipelinedGET(t *testing.T) {
 	}()
 
 	br := bufio.NewReader(client)
-	client.SetReadDeadline(time.Now().Add(3 * time.Second))
+	client.SetReadDeadline(time.Now().Add(time.Second))
 	n := 0
 	for {
 		resp := &fasthttp.Response{}

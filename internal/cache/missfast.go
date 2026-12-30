@@ -76,7 +76,11 @@ func headMissQualifiesDirect(req *api.RawRequest, reqCC Directives) bool {
 // missRequestInfoFromRaw builds the direct miss's RequestInfo: every raw
 // request header line becomes a Map entry (multi-value lines preserved —
 // cacheability and collapse read the same joined values the slow path sees).
-// The direct miss is synchronous on the parser goroutine, so no field clones.
+// The direct miss is synchronous on the parser goroutine, so no field clones
+// here — but anything that RETAINS the RequestInfo beyond the request
+// iteration must clone the strings itself (refreshRegistry.Register does):
+// the fields alias the h1parser read buffer, which the next keep-alive
+// request overwrites.
 func missRequestInfoFromRaw(req *api.RawRequest) RequestInfo {
 	m := header.NewMap(req.NHeaders)
 	for i := 0; i < req.NHeaders; i++ {

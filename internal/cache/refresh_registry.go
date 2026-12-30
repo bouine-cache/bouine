@@ -35,6 +35,13 @@ func newRefreshRegistry() *refreshRegistry {
 
 // Register stores request info for key: Vary-relevant headers only, cloned (r.Header would race
 // with pooling). Cookie-keyed routes save Cookie too (#768, #870): dropping it rehashes VaryKey.
+//
+// The entry outlives the triggering request, so every retained string is cloned here:
+// RequestInfo fields may alias the h1parser read buffer (missRequestInfoFromRaw is zero-copy
+// because the direct miss is synchronous on the parser goroutine) — the next keep-alive
+// request on that connection overwrites the buffer while the background refresh still reads
+// the entry (data race caught by TestEventual_PreserveHostBackgroundRefreshCarriesClientHost
+// under -race). Cloning belongs at this retention boundary, not in the zero-alloc miss path.
 func (r *refreshRegistry) Register(key api.Key, ri RequestInfo, varyHeader string, persistCycles int, policy *KeyPolicy) {
 	saved := header.Map{}
 
@@ -68,10 +75,10 @@ func (r *refreshRegistry) Register(key api.Key, ri RequestInfo, varyHeader strin
 
 	r.mu.Lock()
 	r.entries[key] = &refreshEntry{
-		url:           ri.GetURI(),
-		method:        ri.GetMethod(),
+		url:           strings.Clone(ri.GetURI()),
+		method:        strings.Clone(ri.GetMethod()),
 		header:        saved,
-		host:          ri.GetHost(),
+		host:          strings.Clone(ri.GetHost()),
 		tls:           ri.TLS,
 		persistCycles: persistCycles,
 	}

@@ -1,6 +1,8 @@
 package cache
 
 import (
+	"bytes"
+	"strings"
 	"sync"
 	"testing"
 
@@ -270,4 +272,98 @@ func (e *refreshEntry) varyHeader(t *testing.T, policy *KeyPolicy) string {
 	v := policy.CookiePresenceVary()
 	require.NotEmpty(t, v)
 	return v
+}
+
+// TestRefreshRegistryEntryOwnsItsStrings is the regression test for the
+// data race behind TestEventual_PreserveHostBackgroundRefreshCarriesClientHost:
+// the direct-miss path (missRequestInfoFromRaw) builds RequestInfo strings as
+// zero-copy unsafe views over the h1parser read buffer, and the next keep-alive
+// request on the same connection overwrites that buffer while the background
+// refresh still reads the registry entry. Register must clone every retained
+// string so the entry owns its memory.
+func TestRefreshRegistryEntryOwnsItsStrings(t *testing.T) {
+	t.Parallel()
+
+	// Simulate the h1parser read buffer: the RawRequest fields alias it via
+	// header.BytesToString, exactly as parseRequest produces them.
+	buf := []byte("GET /host-refresh?x=1 HTTP/1.1\r\nHost: www.example.com\r\n\r\n")
+	line := buf[:len("GET /host-refresh?x=1 HTTP/1.1")]
+	sp1 := bytes.IndexByte(line, ' ')
+	sp2 := bytes.IndexByte(line[sp1+1:], ' ')
+	method := header.BytesToString(line[:sp1])
+	fullPath := header.BytesToString(line[sp1+1 : sp1+1+sp2])
+	q := strings.IndexByte(fullPath, '?')
+	path, query := fullPath[:q], fullPath[q+1:]
+	host := header.BytesToString([]byte("www.example.com"))
+
+	ri := RequestInfo{
+		Method: method,
+		URI:    path + "?" + query,
+		Host:   host,
+		Path:   path,
+		Header: header.NewMap(0),
+	}
+
+	r := newRefreshRegistry()
+	key := testkey.Key(4242)
+	r.Register(key, ri, "", 0, nil)
+
+	// The parser reuses readBuf for the next keep-alive request: overwrite it.
+	next := []byte("GET /other HTTP/1.1\r\nHost: evil.example.net\r\n\r\n")
+	copy(buf, next)
+
+	entry := r.Lookup(key)
+	require.NotNil(t, entry)
+	assert.Equal(t, "GET", entry.method)
+	assert.Equal(t, "/host-refresh?x=1", entry.url,
+		"the entry must own its strings: the buffer overwrite must not leak into it")
+	assert.Equal(t, "www.example.com", entry.host)
+}
+
+// TestRefreshRegistryEntryConcurrentBufferReuse hammers the same contract under
+// -race: while a goroutine rewrites the (aliased) request buffer the way the
+// parser's next keep-alive read does, another reads the entry the way
+// doBackgroundRefresh does. Without the clone in Register this reports a data
+// race.
+func TestRefreshRegistryEntryConcurrentBufferReuse(t *testing.T) {
+	t.Parallel()
+
+	buf := make([]byte, 64)
+	copy(buf, "/p?x=1")
+	ri := RequestInfo{
+		Method: "GET",
+		URI:    header.BytesToString(buf[:6]),
+		Host:   "www.example.com",
+		Path:   header.BytesToString(buf[:2]),
+		Header: header.NewMap(0),
+	}
+
+	r := newRefreshRegistry()
+	key := testkey.Key(4243)
+	r.Register(key, ri, "", 0, nil)
+
+	// Fixed iteration count, no sleeps: deterministic under -race, which is
+	// what actually proves the absence of the race.
+	const iters = 2000
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() { // writer: the parser's next read into readBuf
+		defer wg.Done()
+		for i := 0; i < iters; i++ {
+			copy(buf, "/zzz?y=2")
+		}
+	}()
+	go func() { // reader: doBackgroundRefresh's url.Parse(entry.url)
+		defer wg.Done()
+		for i := 0; i < iters; i++ {
+			if e := r.Lookup(key); e != nil {
+				_ = e.url + e.method + e.host
+			}
+		}
+	}()
+	wg.Wait()
+
+	entry := r.Lookup(key)
+	require.NotNil(t, entry)
+	assert.Equal(t, "/p?x=1", entry.url)
 }

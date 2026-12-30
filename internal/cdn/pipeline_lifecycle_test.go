@@ -446,7 +446,11 @@ func TestPipeline_RetriesWaitForAnOpenCircuit(t *testing.T) {
 	assert.Equal(t, 1.0, counterValue(t, h.metrics.DLQRetried.WithLabelValues("urls")))
 	assert.Equal(t, 0.0, counterValue(t, h.metrics.DLQExpired.WithLabelValues("urls")))
 	assert.Equal(t, 0.0, counterValue(t, h.metrics.CircuitRejected), "a retry never asks an open breaker")
-	assert.Equal(t, 0, h.pipeline.Status().DLQDepth)
+	// The DLQ item is dequeued when the retry COMPLETES, which races the
+	// recorded()==2 observation above (that only means the call was sent) —
+	// poll instead of asserting instantly, or the test flakes under load.
+	require.Eventually(t, func() bool { return h.pipeline.Status().DLQDepth == 0 },
+		5*time.Second, 5*time.Millisecond, "the retried item leaves the DLQ once it succeeds")
 	assert.Equal(t, "closed", h.pipeline.Status().CircuitState)
 }
 

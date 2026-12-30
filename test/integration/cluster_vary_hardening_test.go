@@ -42,7 +42,7 @@ func TestStrong_TwoStepColdNodeConvergence(t *testing.T) {
 	// Warm ONLY the fr variant (from node 0). The it variant is then
 	// stored nowhere, so any other node requesting it holds no local
 	// Vary context for the URL.
-	driver.RetryUntil(t, 15*time.Second, 200*time.Millisecond, func() bool {
+	driver.RetryUntil(t, driver.WarmUpBudget, 200*time.Millisecond, func() bool {
 		return driver.XCache(get(0, "fr-FR,fr;q=0.9")) == "HIT"
 	})
 	time.Sleep(1500 * time.Millisecond) // let peer-put deliver resolver + variant to owners
@@ -253,7 +253,7 @@ func TestStrong_VaryDriftRotation(t *testing.T) {
 	}
 
 	// World 1: Vary X-A. Warm the (a=1) variant.
-	driver.RetryUntil(t, 15*time.Second, 200*time.Millisecond, func() bool {
+	driver.RetryUntil(t, driver.WarmUpBudget, 200*time.Millisecond, func() bool {
 		return driver.XCache(get(0, "1", "1")) == "HIT"
 	})
 
@@ -302,7 +302,7 @@ func TestStrong_Resolver304Coherence(t *testing.T) {
 	}
 
 	// Warm the fr variant (ETag "ve-fr") from node 0.
-	driver.RetryUntil(t, 15*time.Second, 200*time.Millisecond, func() bool {
+	driver.RetryUntil(t, driver.WarmUpBudget, 200*time.Millisecond, func() bool {
 		return driver.XCache(get(0, "fr", "")) == "HIT"
 	})
 	time.Sleep(1500 * time.Millisecond)

@@ -97,7 +97,9 @@ type TieredStore struct {
 	bodyThreshold int64
 	// compactInterval is the configured compaction check interval.
 	compactInterval time.Duration
-	walMu           sync.Mutex // guards wal field access during rewriteWAL vs concurrent Enqueue/EnqueueBatch
+	// compactCheckInterval is the fast per-segment/disk-budget check tick; default 30s, -1 disables.
+	compactCheckInterval time.Duration
+	walMu                sync.Mutex // guards wal field access during rewriteWAL vs concurrent Enqueue/EnqueueBatch
 	// checkpointing is true during the WAL truncate window; WAL enqueues spin (see checkpoint).
 	checkpointing atomic.Bool
 }
@@ -132,6 +134,10 @@ type TieredConfig struct {
 	CheckpointWALThreshold int64
 	// CompactInterval: compaction check cadence; default 30m, -1 disables periodic.
 	CompactInterval time.Duration
+	// CompactCheckInterval: fast tick for per-segment compaction and disk over-budget
+	// detection; default 30s, -1 disables. Tests set it to milliseconds so the tick
+	// path is covered without waiting out the production 30s.
+	CompactCheckInterval time.Duration
 	// TombstoneQueueSize buffers the tombstone and warm-evict channels; default 65536.
 	TombstoneQueueSize int
 	// TombstoneDrainInterval: drain goroutine cadence; default 1s, -1 disables (sync-cycle drain).
@@ -196,6 +202,7 @@ func NewTieredStore(cfg TieredConfig) (*TieredStore, error) {
 		walMetrics:             cfg.WALMetrics,
 		compactStartupDelay:    cfg.CompactStartupDelay,
 		compactInterval:        cfg.CompactInterval,
+		compactCheckInterval:   cfg.CompactCheckInterval,
 		checkpointInterval:     checkpointInterval,
 		checkpointWALThreshold: checkpointWALThreshold,
 		tombstoneDrainInterval: tombstoneDrainInterval,
@@ -772,9 +779,17 @@ func (t *TieredStore) compactLoop() {
 		ticker = time.NewTicker(interval)
 		defer ticker.Stop()
 	}
-	// Fast check tick for per-segment compaction and disk over-budget detection (30s).
-	checkTicker := time.NewTicker(30 * time.Second)
-	defer checkTicker.Stop()
+	// Fast check tick for per-segment compaction and disk over-budget detection
+	// (default 30s; -1 disables, e.g. tests that drive runCompaction directly).
+	checkInterval := t.compactCheckInterval
+	if checkInterval == 0 {
+		checkInterval = 30 * time.Second
+	}
+	var checkTicker *time.Ticker
+	if checkInterval > 0 {
+		checkTicker = time.NewTicker(checkInterval)
+		defer checkTicker.Stop()
+	}
 	startupDone := false
 	for {
 		select {
@@ -782,7 +797,7 @@ func (t *TieredStore) compactLoop() {
 			return
 		case <-startupTimer.C:
 			startupDone = true
-		case <-checkTicker.C:
+		case <-periodicTick(checkTicker):
 			if !startupDone {
 				continue
 			}

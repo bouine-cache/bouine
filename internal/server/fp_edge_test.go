@@ -185,7 +185,9 @@ func TestServeMultiFastPath_DirectCall_Error(t *testing.T) {
 	_ = ln.Close()
 	listeners := []net.Listener{ln}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	// 1s is enough: the test only pins that serveMultiFastPath returns on a
+	// listener error or context timeout, not the exact duration.
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
 	errCh := make(chan error, 1)
 	go func() { errCh <- srv.serveMultiFastPath(ctx, listeners) }()

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -140,9 +141,9 @@ func TestServe_PipelinedBytesAfterHit(t *testing.T) {
 func TestServe_OversizeHeadersStillServed(t *testing.T) {
 	t.Parallel()
 
-	var handlerCalled bool
+	var handlerCalled atomic.Bool
 	handler := func(ctx *fasthttp.RequestCtx) {
-		handlerCalled = true
+		handlerCalled.Store(true)
 		ctx.SetStatusCode(fasthttp.StatusOK)
 	}
 	p := New(nil, handler)
@@ -171,7 +172,7 @@ func TestServe_OversizeHeadersStillServed(t *testing.T) {
 	err := resp.Read(bufio.NewReader(client))
 	require.NoError(t, err, "the oversize-header request must be served, not dropped")
 	assert.Equal(t, 200, resp.StatusCode())
-	assert.True(t, handlerCalled)
+	assert.True(t, handlerCalled.Load())
 
 	select {
 	case <-done:
@@ -186,9 +187,9 @@ func TestServe_OversizeHeadersStillServed(t *testing.T) {
 func TestServe_SmugglingRejectedWith400(t *testing.T) {
 	t.Parallel()
 
-	var handlerCalled bool
+	var handlerCalled atomic.Bool
 	handler := func(ctx *fasthttp.RequestCtx) {
-		handlerCalled = true
+		handlerCalled.Store(true)
 		ctx.SetStatusCode(fasthttp.StatusOK)
 	}
 	p := New(nil, handler)
@@ -211,7 +212,7 @@ func TestServe_SmugglingRejectedWith400(t *testing.T) {
 	err := resp.Read(bufio.NewReader(client))
 	require.NoError(t, err)
 	assert.Equal(t, 400, resp.StatusCode(), "smuggling must be rejected with 400")
-	assert.False(t, handlerCalled, "the fallback handler must not see the smuggled request")
+	assert.False(t, handlerCalled.Load(), "the fallback handler must not see the smuggled request")
 
 	select {
 	case <-done:

@@ -1,15 +1,29 @@
 package cache
 
 import (
+	"bytes"
 	"context"
 	"errors"
-	"strings"
+	"sync"
 	"time"
 
 	"github.com/valyala/fasthttp"
 
 	"github.com/bouine-cache/bouine/pkg/api"
 )
+
+// revalHeadPool recycles the serialized outbound revalidation heads; the
+// fetch copies Head into its own pooled buffer synchronously, so the head is
+// free to recycle as soon as DoDirectFetch returns.
+var revalHeadPool = sync.Pool{
+	New: func() any { b := make([]byte, 0, 1024); return &b },
+}
+
+// revalHeadPoolMax caps what revalHeadPool retains.
+const revalHeadPoolMax = 64 << 10
+
+// strHost is the Host header name for the byte-wise skip in doFetchBgDirect.
+var strHost = []byte("Host")
 
 // The direct revalidation fetch: a revalidation is a conditional GET (or HEAD)
 // — idempotent, and its 304 answer is bodyless — so the raw pooled fetch
@@ -39,9 +53,14 @@ func (h *Handler) doFetchBgDirect(ctx context.Context, req *fasthttp.Request) (r
 	if len(path) == 0 || path[0] != '/' {
 		return h.doFetchBg(ctx, req)
 	}
-	head := make([]byte, 0, 512)
+	// Serialize the outbound head from the raw header block, skipping only
+	// the Host line (the fetch owns it): bytes are appended verbatim — no
+	// per-header string(k)/string(v) conversions, which were a measurable
+	// share of miss-path allocations (fasthttp allocArg/appendArg).
+	headPtr := revalHeadPool.Get().(*[]byte)
+	head := (*headPtr)[:0]
 	for k, v := range req.Header.All() {
-		if strings.EqualFold(string(k), "Host") {
+		if bytes.EqualFold(k, strHost) {
 			continue // the fetch owns the Host line
 		}
 		head = append(head, k...)
@@ -63,6 +82,12 @@ func (h *Handler) doFetchBgDirect(ctx context.Context, req *fasthttp.Request) (r
 		MaxBody:  int(h.maxResponseBytes),
 		Deadline: deadline,
 	})
+	// DoDirectFetch copies Head into its pooled request buffer before
+	// returning, so the head buffer is free to recycle here on every path.
+	if cap(head) <= revalHeadPoolMax {
+		*headPtr = head[:0]
+		revalHeadPool.Put(headPtr)
+	}
 	if err != nil {
 		if errors.Is(err, api.ErrDirectFetchUnsupported) || errors.Is(err, api.ErrDirectFetchShape) ||
 			errors.Is(err, api.ErrDirectFetchExotic) {

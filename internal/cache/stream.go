@@ -126,12 +126,16 @@ func (h *Handler) doFetchStream(ctx *fasthttp.RequestCtx) (*streamFetchResult, e
 	resp := fasthttp.AcquireResponse()
 	resp.StreamBody = true
 
+	// Copy the client's raw header block in one shot instead of re-adding
+	// every header via All()/AddBytesKV: the per-header stringification
+	// was ~12% of allocated bytes on the miss path (fasthttp allocArg/appendArg
+	// in the v0.9.0 CF profile). CopyTo carries the raw buffer plus the
+	// parsed special headers (Host, Cookie, Content-Length, ...), so the
+	// outbound request is byte-faithful to what the client sent.
+	ctx.Request.Header.CopyTo(&req.Header)
 	req.Header.SetMethodBytes(ctx.Method())
 	req.SetRequestURIBytes(h.originURI(ctx.RequestURI()))
 	req.Header.SetHostBytes(ctx.Host())
-	for k, v := range ctx.Request.Header.All() {
-		req.Header.AddBytesKV(k, v)
-	}
 	// Normalize AE to the bucket token so the stored variant matches the key's bucket claim
 	// (rewriteOutboundAE); harmless on the never-storing SSE-only branch.
 	h.rewriteOutboundAE(&req.Header)

@@ -35,8 +35,10 @@ It targets the same problem space as a classic HTTP cache but is designed from d
 
 ## Highlights
 
-- **Protocols**: HTTP/1.1 only on the data plane (fasthttp, ADR-0034);
-  the admin port runs on the same stack. HTTP/2 and HTTP/3 are not supported.
+- **Protocols**: HTTP/1.1 on the data plane (fasthttp, ADR-0034);
+  the admin port runs on the same stack. HTTP/2 is available as an
+  experimental opt-in (`listen.enable_http2`, backed by the fasthttp
+  HTTP/2 branch, valyala/fasthttp#2347); HTTP/3 is not supported.
 - **Embedded storage**: sharded in-RAM hot tier + mmap warm tier. No
   external KV.
 - **Clustering**: gossip membership + consistent hash + peer fetch. K8s

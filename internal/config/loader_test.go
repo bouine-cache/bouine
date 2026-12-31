@@ -2359,3 +2359,30 @@ func TestParse_ListenMaxRequestBody_UnsetIsZero(t *testing.T) {
 	require.NoError(t, err)
 	require.Zero(t, cfg.Listen.MaxRequestBody, "unset leaves the built-in default to the listener")
 }
+
+func TestParse_ListenEnableHTTP2(t *testing.T) {
+	t.Parallel()
+	yamlSrc := `
+listen:
+  http: ":80"
+  enable_http2: true
+`
+	cfg, err := Parse([]byte(yamlSrc))
+	require.NoError(t, err, "parse")
+	require.NotNil(t, cfg.Listen.EnableHTTP2, "enable_http2 must parse")
+	require.True(t, *cfg.Listen.EnableHTTP2)
+
+	yamlSrc = `
+listen:
+  http: ":80"
+  enable_http2: false
+`
+	cfg, err = Parse([]byte(yamlSrc))
+	require.NoError(t, err, "parse")
+	require.NotNil(t, cfg.Listen.EnableHTTP2)
+	require.False(t, *cfg.Listen.EnableHTTP2)
+
+	cfg, err = Parse([]byte("listen:\n  http: \":80\"\n"))
+	require.NoError(t, err, "parse")
+	require.Nil(t, cfg.Listen.EnableHTTP2, "enable_http2 must default to unset")
+}

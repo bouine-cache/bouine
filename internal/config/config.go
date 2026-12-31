@@ -166,11 +166,19 @@ type Listen struct {
 	// accept loops (one per GOMAXPROCS) for better distribution. nil defaults
 	// to true on Linux, false elsewhere (macOS/BSD SO_REUSEPORT semantics
 	// differ).
-	ReusePort *bool  `yaml:"reuse_port,omitempty" json:"reuse_port,omitempty"`
-	HTTP      string `yaml:"http,omitempty" json:"http,omitempty"`
-	HTTPS     string `yaml:"https,omitempty" json:"https,omitempty"`
-	Admin     string `yaml:"admin,omitempty" json:"admin,omitempty"`
-	Cluster   string `yaml:"cluster,omitempty" json:"cluster,omitempty"`
+	ReusePort *bool `yaml:"reuse_port,omitempty" json:"reuse_port,omitempty"`
+	// EnableHTTP2 turns on HTTP/2 on the data-plane listeners (h2 over TLS
+	// via ALPN and cleartext prior knowledge on the plaintext listener,
+	// next to HTTP/1.1 on the same port). nil defaults to disabled, which
+	// keeps the exact HTTP/1.1-only behavior. The H1 fast path stays on:
+	// its accept loop dispatches per connection, handing h2 connections to
+	// fasthttp and the rest to the H1 parser. Experimental: backed by the
+	// fasthttp HTTP/2 branch (valyala/fasthttp#2347) until it merges.
+	EnableHTTP2 *bool  `yaml:"enable_http2,omitempty" json:"enable_http2,omitempty"`
+	HTTP        string `yaml:"http,omitempty" json:"http,omitempty"`
+	HTTPS       string `yaml:"https,omitempty" json:"https,omitempty"`
+	Admin       string `yaml:"admin,omitempty" json:"admin,omitempty"`
+	Cluster     string `yaml:"cluster,omitempty" json:"cluster,omitempty"`
 	// MaxConnections caps simultaneously open data-plane connections; zero
 	// disables the limit.
 	MaxConnections int `yaml:"max_connections,omitempty" json:"max_connections,omitempty"`

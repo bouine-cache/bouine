@@ -18,6 +18,7 @@ import (
 	"github.com/bouine-cache/bouine/pkg/header"
 
 	"github.com/valyala/fasthttp"
+	"github.com/valyala/fasthttp/http2"
 )
 
 // maxServerConcurrency caps the concurrent connections the fasthttp.Server
@@ -138,6 +139,11 @@ type ListenerConfig struct {
 	TCPFastOpen    bool
 	TCPDeferAccept bool
 	ReusePort      bool
+	// EnableHTTP2 turns on HTTP/2 next to HTTP/1.1 on this listener: h2
+	// over TLS via ALPN and cleartext prior knowledge on the plaintext
+	// listener. The caller must also disable the H1 fast path for h2
+	// connections to be seen.
+	EnableHTTP2 bool
 }
 
 // Listener wraps a fasthttp.Server with lifecycle methods matching the
@@ -163,6 +169,7 @@ type Listener struct {
 	tcpFastOpen    bool
 	tcpDeferAccept bool
 	reusePort      bool
+	enableHTTP2    bool
 }
 
 // DefaultIdleTimeout is the keep-alive idle timeout for data-plane
@@ -228,6 +235,11 @@ func NewHTTP(cfg ListenerConfig) *Listener {
 		// default logger; see FastHTTPLogger.
 		Logger: observability.NewFastHTTPLogger(cfg.Logger, "http"),
 	}
+	if cfg.EnableHTTP2 {
+		if err := http2.ConfigureServer(srv, http2.ServerConfig{}); err != nil {
+			cfg.Logger.Warn("http2: server configuration failed, serving HTTP/1.1 only", "error", err)
+		}
+	}
 	return &Listener{
 		inner:          srv,
 		addr:           cfg.Addr,
@@ -243,6 +255,7 @@ func NewHTTP(cfg ListenerConfig) *Listener {
 		fastPath:       cfg.FastPath,
 		fastMetrics:    cfg.FastMetrics,
 		scheme:         cfg.Scheme,
+		enableHTTP2:    cfg.EnableHTTP2,
 	}
 }
 
@@ -274,6 +287,11 @@ func NewHTTPS(cfg ListenerConfig) *Listener {
 		// its raw stderr default logger; see FastHTTPLogger.
 		Logger: observability.NewFastHTTPLogger(cfg.Logger, "https"),
 	}
+	if cfg.EnableHTTP2 {
+		if err := http2.ConfigureServer(srv, http2.ServerConfig{}); err != nil {
+			cfg.Logger.Warn("http2: server configuration failed, serving HTTP/1.1 only", "error", err)
+		}
+	}
 	return &Listener{
 		inner:          srv,
 		addr:           cfg.Addr,
@@ -289,6 +307,7 @@ func NewHTTPS(cfg ListenerConfig) *Listener {
 		fastPath:       cfg.FastPath,
 		fastMetrics:    cfg.FastMetrics,
 		scheme:         cfg.Scheme,
+		enableHTTP2:    cfg.EnableHTTP2,
 	}
 }
 

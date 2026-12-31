@@ -116,3 +116,5 @@ require (
 	sigs.k8s.io/structured-merge-diff/v7 v7.0.1 // indirect
 	sigs.k8s.io/yaml v1.6.0 // indirect
 )
+
+replace github.com/valyala/fasthttp => github.com/bouine-cache/fasthttp v1.73.1-0.20261228121235-b3fceecc5c0e

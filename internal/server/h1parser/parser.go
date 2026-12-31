@@ -75,6 +75,13 @@ type Parser struct {
 	// does not pay 64 KiB per entry.
 	oversizeReaderPool sync.Pool
 
+	// headBufPool caches the serialized fall-through response heads for the
+	// vectorized write (writeResponseBuffers): fasthttp's Response.WriteTo
+	// copies head+body through a 4 KiB bufio and issues one write() per fill,
+	// while net.Buffers.WriteTo sends head+body in a single writev with no
+	// copy. Oversized heads (> maxPooledHeadBytes) are not returned.
+	headBufPool sync.Pool
+
 	scheme    string
 	idleRead  time.Duration
 	writeTime time.Duration
@@ -102,8 +109,13 @@ func New(fastPath api.FastPathHandler, fallback fasthttp.RequestHandler, opts ..
 	}
 	p.fallReaderPool.New = func() any { return bufio.NewReaderSize(eofReader{}, readBufferSize) }
 	p.oversizeReaderPool.New = func() any { return bufio.NewReaderSize(eofReader{}, oversizeBufferSize) }
+	p.headBufPool.New = func() any { b := make([]byte, 0, 2048); return &b }
 	return p
 }
+
+// maxPooledHeadBytes caps what headBufPool retains; larger serialized heads
+// are garbage-collected instead of pinning memory per pooled entry.
+const maxPooledHeadBytes = 64 << 10
 
 // Option configures a Parser.
 type Option func(*Parser)
@@ -879,12 +891,45 @@ func (p *Parser) writeFallThroughResponse(conn net.Conn, ctx *fasthttp.RequestCt
 	if err := conn.SetWriteDeadline(p.nowFunc().Add(p.writeTime)); err != nil {
 		return false, err
 	}
-	if _, err := ctx.Response.WriteTo(writeConn); err != nil {
+	if err := p.writeResponseBuffers(writeConn, &ctx.Response); err != nil {
 		return false, err
 	}
 
 	// Honour a handler-set Connection: close too.
 	return clientClose || ctx.Response.Header.ConnectionClose(), nil
+}
+
+// writeResponseBuffers writes a buffered (non-stream) fallback response as
+// head+body in a single writev (net.Buffers.WriteTo), replacing fasthttp's
+// WriteTo, which copies head+body through a pooled 4 KiB bufio and issues one
+// write() syscall per 4 KiB fill. It mirrors fasthttp Response.write's framing
+// decisions exactly: SetContentLength is a no-op on 1xx/204/304 (mustSkipContentLength),
+// and SkipBody responses (HEAD) keep the header-only WriteTo path. Streamed
+// bodies (SSE, passthrough) and any chunked/trailer edge also keep WriteTo,
+// so framing on the wire is byte-identical to the fasthttp path.
+func (p *Parser) writeResponseBuffers(w io.Writer, resp *fasthttp.Response) error {
+	if resp.IsBodyStream() || resp.SkipBody {
+		_, err := resp.WriteTo(w)
+		return err
+	}
+	body := resp.Body()
+	resp.Header.SetContentLength(len(body)) // no-op for 1xx/204/304, as in Response.write
+	if cl := resp.Header.ContentLength(); cl < 0 || cl != len(body) {
+		// Chunked/trailer framing — keep fasthttp's chunked writer.
+		_, err := resp.WriteTo(w)
+		return err
+	}
+	bufPtr := p.headBufPool.Get().(*[]byte)
+	head := resp.Header.AppendBytes((*bufPtr)[:0])
+	var arr [2][]byte // stack backing: net.Buffers must not escape to the heap
+	arr[0], arr[1] = head, body
+	bufs := net.Buffers(arr[:])
+	_, err := bufs.WriteTo(w)
+	if cap(head) <= maxPooledHeadBytes {
+		*bufPtr = head[:0]
+		p.headBufPool.Put(bufPtr)
+	}
+	return err
 }
 
 // transferOwnerMissHint forwards the fast path's peer-branch hints

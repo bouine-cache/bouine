@@ -803,3 +803,26 @@ func TestMissDirect_VariantMissValidatorReuseAmbiguous304(t *testing.T) {
 	assert.Equal(t, "HIT", hh["x-cache"])
 	fp.Release(hit)
 }
+
+// TestMapFromRawHead_ZeroAllocWarm pins mapFromRawHead's allocation behavior:
+// after the intern table is warm, parsing a raw head must not allocate (the
+// old string(key)/string(val) conversions allocated per header line), and
+// the parsed map must not alias the raw head (mutating the input afterwards
+// must not change the map — the intern copy protects stored objects).
+func TestMapFromRawHead_ZeroAllocWarm(t *testing.T) {
+	// no t.Parallel: testing.AllocsPerRun forbids parallel tests
+	raw := []byte("Content-Type: application/json\r\nCache-Control: max-age=60\r\nETag: \"v1\"\r\nX-Origin: test\r\n")
+	_ = mapFromRawHead(raw) // warm the intern table
+
+	allocs := testing.AllocsPerRun(100, func() {
+		_ = mapFromRawHead(raw)
+	})
+	// 3 allocs = the Map's two backing slices + one growth; the old
+	// string(key)/string(val) conversions added ~2 per header line on top.
+	assert.LessOrEqual(t, allocs, float64(3), "warm mapFromRawHead must not allocate per header")
+
+	m := mapFromRawHead(raw)
+	raw[0] = 'X' // mutate the source bytes
+	assert.Equal(t, "application/json", m.Get("Content-Type"), "map must not alias the raw head")
+	assert.Equal(t, `"v1"`, m.Get("ETag"))
+}

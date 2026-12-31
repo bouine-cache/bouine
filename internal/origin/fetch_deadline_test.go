@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/valyala/fasthttp"
@@ -124,4 +125,120 @@ func TestPoolFastClient_ShortPerRequestDeadlineStillEnforced(t *testing.T) {
 
 	fasthttp.ReleaseRequest(req)
 	fasthttp.ReleaseResponse(resp)
+}
+
+// TestDirectFetch_StaleIdleDeadlineRearmed pins PR4's no-clear-on-idle
+// behavior: a connection parked with an armed deadline that has since
+// passed must still serve the next fetch whose deadline is later (the
+// checkout re-arms before any I/O), and a fetch with a zero deadline must
+// clear the armed one rather than inherit a spurious timeout.
+func TestDirectFetch_StaleIdleDeadlineRearmed(t *testing.T) {
+	t.Parallel()
+
+	// Origin answers immediately on every connection.
+	resp := "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok"
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = ln.Close() })
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func(c net.Conn) {
+				defer c.Close()
+				buf := make([]byte, 4096)
+				_, _ = c.Read(buf)
+				_, _ = c.Write([]byte(resp))
+			}(conn)
+		}
+	}()
+
+	c := directPool(t, ln.Addr().String())
+
+	// Fetch 1 with a deadline 50ms out: arms the conn, parks it idle.
+	req := directReq("/p", 1024)
+	req.Deadline = time.Now().Add(50 * time.Millisecond)
+	_, err = c.DoDirectFetch(req)
+	require.NoError(t, err)
+
+	// Let the armed deadline pass while the conn sits idle.
+	time.Sleep(80 * time.Millisecond)
+
+	// Fetch 2 with a later deadline: must succeed (deadline re-armed before I/O).
+	req2 := directReq("/p", 1024)
+	req2.Deadline = time.Now().Add(5 * time.Second)
+	res, err := c.DoDirectFetch(req2)
+	require.NoError(t, err, "stale armed deadline on an idle conn must be re-armed, not break the next fetch")
+	assert.Equal(t, 200, res.Status)
+
+	// Fetch 3 with a zero deadline: clears the armed deadline; must succeed.
+	req3 := directReq("/p", 1024)
+	res, err = c.DoDirectFetch(req3)
+	require.NoError(t, err, "zero deadline must clear the armed one")
+	assert.Equal(t, 200, res.Status)
+}
+
+// TestDirectFetch_DeadlineStillEnforced pins the safety net: with PR4's
+// skip-when-covered logic, a genuinely short deadline must still cut a slow
+// origin off (timeout error), and the conn must not return to the idle list.
+func TestDirectFetch_DeadlineStillEnforced(t *testing.T) {
+	t.Parallel()
+	addr := newSlowOrigin(t, 5*time.Second)
+	c := directPool(t, addr)
+
+	req := directReq("/p", 1024)
+	req.Deadline = time.Now().Add(100 * time.Millisecond)
+	_, err := c.DoDirectFetch(req)
+	require.Error(t, err, "short deadline must still time out a slow origin")
+}
+
+// countingConn wraps a net.Conn and counts SetDeadline calls.
+type countingConn struct {
+	net.Conn
+	setDeadlineCalls int
+}
+
+func (c *countingConn) SetDeadline(t time.Time) error {
+	c.setDeadlineCalls++
+	return c.Conn.SetDeadline(t)
+}
+
+// TestArmDirectDeadline_SkipsCoveredDeadline pins the syscall budget: the
+// first fetch arms (1 setsockopt), a fetch with an earlier-or-equal deadline
+// is covered (0), a later deadline re-arms (1), a zero deadline clears (1).
+func TestArmDirectDeadline_SkipsCoveredDeadline(t *testing.T) {
+	t.Parallel()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = ln.Close() })
+	go func() {
+		c, err := ln.Accept()
+		if err == nil {
+			_ = c.Close()
+		}
+	}()
+	raw, err := net.Dial("tcp", ln.Addr().String())
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = raw.Close() })
+
+	cc := &countingConn{Conn: raw}
+	conn := &directConn{Conn: cc}
+	now := time.Now()
+
+	require.NoError(t, armDirectDeadline(conn, now.Add(5*time.Second)))
+	assert.Equal(t, 1, cc.setDeadlineCalls, "first arm sets the deadline")
+
+	require.NoError(t, armDirectDeadline(conn, now.Add(3*time.Second)))
+	assert.Equal(t, 1, cc.setDeadlineCalls, "earlier deadline is covered by the armed one — no syscall")
+
+	require.NoError(t, armDirectDeadline(conn, now.Add(10*time.Second)))
+	assert.Equal(t, 2, cc.setDeadlineCalls, "later deadline re-arms")
+
+	require.NoError(t, armDirectDeadline(conn, time.Time{}))
+	assert.Equal(t, 3, cc.setDeadlineCalls, "zero deadline clears")
+
+	require.NoError(t, armDirectDeadline(conn, time.Time{}))
+	assert.Equal(t, 3, cc.setDeadlineCalls, "clearing an unarmed conn is a no-op")
 }

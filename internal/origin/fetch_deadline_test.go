@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"io"
 	"net"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -205,10 +206,13 @@ func (c *countingConn) SetDeadline(t time.Time) error {
 	return c.Conn.SetDeadline(t)
 }
 
-// TestArmDirectDeadline_SkipsCoveredDeadline pins the syscall budget: the
-// first fetch arms (1 setsockopt), a fetch with an earlier-or-equal deadline
-// is covered (0), a later deadline re-arms (1), a zero deadline clears (1).
-func TestArmDirectDeadline_SkipsCoveredDeadline(t *testing.T) {
+// TestArmDirectDeadline_RearmsUnlessEqual pins the syscall budget and the
+// armed state: the kernel deadline must equal the fetch's deadline exactly.
+// The first fetch arms (1 setsockopt); an EARLIER deadline re-arms/shortens
+// (2 — skipping it would let the fetch run past its own timeout); the same
+// deadline again is a no-op (still 2); a LATER deadline re-arms/extends (3);
+// a zero deadline clears (4); clearing an unarmed conn is a no-op (still 4).
+func TestArmDirectDeadline_RearmsUnlessEqual(t *testing.T) {
 	t.Parallel()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	require.NoError(t, err)
@@ -229,16 +233,75 @@ func TestArmDirectDeadline_SkipsCoveredDeadline(t *testing.T) {
 
 	require.NoError(t, armDirectDeadline(conn, now.Add(5*time.Second)))
 	assert.Equal(t, 1, cc.setDeadlineCalls, "first arm sets the deadline")
+	assert.True(t, conn.armed.Equal(now.Add(5*time.Second)))
 
 	require.NoError(t, armDirectDeadline(conn, now.Add(3*time.Second)))
-	assert.Equal(t, 1, cc.setDeadlineCalls, "earlier deadline is covered by the armed one — no syscall")
+	assert.Equal(t, 2, cc.setDeadlineCalls, "earlier deadline must re-arm (shorten), not skip")
+	assert.True(t, conn.armed.Equal(now.Add(3*time.Second)), "armed must track the earlier deadline")
+
+	require.NoError(t, armDirectDeadline(conn, now.Add(3*time.Second)))
+	assert.Equal(t, 2, cc.setDeadlineCalls, "same deadline is a no-op")
 
 	require.NoError(t, armDirectDeadline(conn, now.Add(10*time.Second)))
-	assert.Equal(t, 2, cc.setDeadlineCalls, "later deadline re-arms")
+	assert.Equal(t, 3, cc.setDeadlineCalls, "later deadline re-arms (extends)")
+	assert.True(t, conn.armed.Equal(now.Add(10*time.Second)))
 
 	require.NoError(t, armDirectDeadline(conn, time.Time{}))
-	assert.Equal(t, 3, cc.setDeadlineCalls, "zero deadline clears")
+	assert.Equal(t, 4, cc.setDeadlineCalls, "zero deadline clears")
+	assert.True(t, conn.armed.IsZero())
 
 	require.NoError(t, armDirectDeadline(conn, time.Time{}))
-	assert.Equal(t, 3, cc.setDeadlineCalls, "clearing an unarmed conn is a no-op")
+	assert.Equal(t, 4, cc.setDeadlineCalls, "clearing an unarmed conn is a no-op")
+}
+
+// TestDirectFetch_EarlierDeadlineEnforcedOnReusedConn is the regression test
+// for the skip-when-earlier bug: a conn parked idle after a long-deadline
+// fetch must have its deadline SHORTENED to the next fetch's earlier
+// deadline. Against an origin that answers fast once then stalls, the second
+// fetch on the reused conn must time out at its own 100ms deadline, not run
+// to the origin's 2s answer under the stale 5s arm.
+func TestDirectFetch_EarlierDeadlineEnforcedOnReusedConn(t *testing.T) {
+	t.Parallel()
+
+	var n atomic.Int32
+	resp := "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok"
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = ln.Close() })
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func(c net.Conn) {
+				defer func() { _ = c.Close() }()
+				buf := make([]byte, 4096)
+				_, _ = c.Read(buf)
+				if n.Add(1) == 1 {
+					_, _ = c.Write([]byte(resp)) // first fetch: answer immediately
+					return
+				}
+				time.Sleep(2 * time.Second) // reused conn: stall
+				_, _ = c.Write([]byte(resp))
+			}(conn)
+		}
+	}()
+
+	c := directPool(t, ln.Addr().String())
+
+	// Fetch 1 with a long deadline: succeeds, parks the conn armed at ~+5s.
+	req1 := directReq("/p", 1024)
+	req1.Deadline = time.Now().Add(5 * time.Second)
+	_, err = c.DoDirectFetch(req1)
+	require.NoError(t, err)
+
+	// Fetch 2 reuses that conn with a 100ms deadline: must time out at 100ms.
+	req2 := directReq("/p", 1024)
+	req2.Deadline = time.Now().Add(100 * time.Millisecond)
+	start := time.Now()
+	_, err = c.DoDirectFetch(req2)
+	elapsed := time.Since(start)
+	require.Error(t, err, "the earlier deadline must cut off the stalled origin on the reused conn")
+	assert.Less(t, elapsed, time.Second, "fetch ran to the origin's 2s answer — the armed deadline was not shortened")
 }

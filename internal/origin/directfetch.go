@@ -43,11 +43,18 @@ type directIdleConns struct {
 	mu   sync.Mutex
 }
 
+// directBufInitialCap pre-sizes the pooled scratch buffers: a typical
+// origin head (~1-2 KiB with cookies) plus the body bytes that ride along
+// in the first segment must fit without an append growth pass, which under
+// load was the single largest allocation source on the direct-fetch path
+// (~25% of all allocated bytes in the v0.9.0 CF-workload CPU/alloc profile).
+const directBufInitialCap = 8 << 10
+
 // directBufPool recycles the per-fetch scratch buffers (request bytes and
 // head-read accumulation).
 var directBufPool = sync.Pool{
 	New: func() any {
-		buf := make([]byte, 0, 4096)
+		buf := make([]byte, 0, directBufInitialCap)
 		return &buf
 	},
 }
@@ -528,25 +535,34 @@ func readDirectHead(conn net.Conn, own bool) (*directHeadRead, error) {
 		// The buffered bytes are scanned before every read: an interim and
 		// the final head usually arrive together.
 		term := bytes.Index(buf[scanFrom:], crlfcrlf)
-		if term < 0 {
-			var scratch [2048]byte
-			n, err := conn.Read(scratch[:])
-			buf = append(buf, scratch[:n]...)
-			if term = bytes.Index(buf[scanFrom:], crlfcrlf); term < 0 {
-				if len(buf)-scanFrom > directHeadMaxBytes {
-					directBufPool.Put(bufPtr)
-					hr.readAny = true
-					status, err := headOverCap(buf[scanFrom:], maxStatus, own)
-					hr.status = status
-					return hr, err
-				}
-				if err != nil {
-					directBufPool.Put(bufPtr)
-					hr.readAny = len(buf) > 0
-					return hr, err
-				}
-				continue
+		if term < 0 || term > directHeadMaxBytes {
+			// A head whose terminator sits beyond directHeadMaxBytes is over
+			// cap even when the read delivered it in one go — check the term
+			// offset, not just the buffered length, so a large single read
+			// cannot slip a >32 KiB head past the cap.
+			if term >= 0 || len(buf)-scanFrom > directHeadMaxBytes {
+				directBufPool.Put(bufPtr)
+				hr.readAny = true
+				status, err := headOverCap(buf[scanFrom:], maxStatus, own)
+				hr.status = status
+				return hr, err
 			}
+			// Read straight into the pooled buffer's spare capacity: one
+			// read can deliver the whole head (the old 2 KiB stack scratch
+			// copied every byte again via append). Grow only when full.
+			if len(buf) == cap(buf) {
+				buf = append(buf, 0)[:len(buf)]
+			}
+			n, err := conn.Read(buf[len(buf):cap(buf)])
+			buf = buf[:len(buf)+n]
+			if err != nil && !bytes.Contains(buf[scanFrom:], crlfcrlf) {
+				directBufPool.Put(bufPtr)
+				hr.readAny = len(buf) > 0
+				return hr, err
+			}
+			// Re-scan at the loop top: it applies the over-cap check to the
+			// terminator offset too, which a single large read could skip.
+			continue
 		}
 		headEnd := scanFrom + term
 		status, lineEnd, ok := parseDirectStatusRanged(buf[scanFrom:], maxStatus)

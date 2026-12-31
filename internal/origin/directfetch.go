@@ -38,9 +38,10 @@ const directMaxInterimHeads = 8
 const directMaxPooledBytes = 64 << 10
 
 // directConn wraps a pooled origin connection with the last deadline armed
-// on it: a fetch whose deadline is already covered by the armed one skips the
-// SetDeadline setsockopt entirely, so steady-state fetches on one route
-// (same timeout) pay zero deadline syscalls per fetch.
+// on it: a fetch whose deadline equals the armed one skips the SetDeadline
+// setsockopt entirely. Any other deadline — earlier or later — must re-arm:
+// skipping an earlier deadline would leave the fetch unbounded past its own
+// timeout, and skipping a later one would cut it off early.
 type directConn struct {
 	net.Conn
 	armed time.Time
@@ -603,9 +604,12 @@ func (t *Target) finishDirectConn(conn *directConn, dirty bool) {
 	t.directIdle.mu.Unlock()
 }
 
-// armDirectDeadline arms the fetch deadline with at most one setsockopt: a
-// zero deadline clears an armed one; a deadline already covered by the armed
-// one is a no-op (the steady state — one route's fetches share a timeout).
+// armDirectDeadline arms the fetch deadline exactly: the kernel deadline
+// must equal the fetch's deadline, so the setsockopt is skipped only when the
+// conn is already armed to that same deadline. An earlier deadline re-arms
+// (shortens — skipping it would let the fetch run past its own timeout); a
+// later deadline re-arms (extends — skipping it would time the fetch out
+// early). A zero deadline clears an armed one.
 func armDirectDeadline(conn *directConn, deadline time.Time) error {
 	if deadline.IsZero() {
 		if conn.armed.IsZero() {
@@ -614,7 +618,7 @@ func armDirectDeadline(conn *directConn, deadline time.Time) error {
 		conn.armed = time.Time{}
 		return conn.SetDeadline(time.Time{})
 	}
-	if !conn.armed.IsZero() && !deadline.After(conn.armed) {
+	if conn.armed.Equal(deadline) {
 		return nil
 	}
 	if err := conn.SetDeadline(deadline); err != nil {

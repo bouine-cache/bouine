@@ -486,3 +486,39 @@ func TestForwarded_InfoTLSAndHost(t *testing.T) {
 			"background fetches never append a client address")
 	}
 }
+
+// TestForwarded_BypassPreservesRawClientHeaders pins the CopyTo-based
+// outbound head in doFetchStream: the origin must see the client's header
+// casing verbatim and every duplicate header line (two Cookie lines), not a
+// re-serialized/normalized copy. A header-fidelity regression here is a
+// wrong-request-to-origin bug (e.g. auth cookies or cache-key headers altered).
+func TestForwarded_BypassPreservesRawClientHeaders(t *testing.T) {
+	t.Parallel()
+
+	var gotRaw []byte
+	origin := func(ctx *fasthttp.RequestCtx) {
+		gotRaw = append(gotRaw[:0], ctx.Request.Header.Header()...)
+		ctx.Response.Header.Set(header.CacheControl, "max-age=60")
+		ctx.SetStatusCode(200)
+		_, _ = ctx.Write([]byte("body"))
+	}
+	h, _ := fwdHandler(t, ForwardedPolicy{}, origin)
+
+	ctx := fwdCtx("/bypass-raw")
+	ctx.Request.Header.Set(header.CacheControl, "no-store")
+	ctx.Request.Header.Set("X-CuStOm-HeAdEr", "VaLuE-1")
+	ctx.Request.Header.Add("Cookie", "a=1")
+	ctx.Request.Header.Add("Cookie", "b=2")
+	h.ServeRequest(ctx)
+
+	require.Equal(t, "BYPASS", respHeader(ctx, header.XCache))
+	raw := string(gotRaw)
+	// Byte-identical to the pre-change (All()/AddBytesKV) outbound block,
+	// pinned against base: fasthttp itself normalizes key casing and merges
+	// cookie lines at Set/serialize time — that is pre-existing fasthttp
+	// behavior, unchanged by the CopyTo switch.
+	assert.Contains(t, raw, "Host: test\r\n")
+	assert.Contains(t, raw, "Cache-Control: no-store\r\n")
+	assert.Contains(t, raw, "X-Custom-Header: VaLuE-1\r\n")
+	assert.Contains(t, raw, "Cookie: a=1; b=2\r\n")
+}

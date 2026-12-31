@@ -568,3 +568,59 @@ func TestDirectFetch_GarbageHeadStillMalformed(t *testing.T) {
 	_, err := c.DoDirectFetch(directReq("/p", 64))
 	require.ErrorIs(t, err, errDirectMalformed, "non-HTTP bytes stay malformed, not a decline")
 }
+
+// TestDirectFetch_HeadReadChunked pins readDirectHead's read-into-pooled-buf
+// loop: a head delivered in many small TCP segments (and one that only
+// completes after several reads) must parse identically to a single-write
+// head, and the body leftover past the terminator must survive for
+// readDirectBody.
+func TestDirectFetch_HeadReadChunked(t *testing.T) {
+	t.Parallel()
+	head := "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nX-Pad: " + strings.Repeat("p", 9000) + "\r\nContent-Length: 11\r\n\r\n"
+	body := "hello world"
+	full := head + body
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	t.Cleanup(func() { ln.Close() })
+	go func() {
+		conn, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		buf := make([]byte, 4096)
+		_, _ = conn.Read(buf) // request head
+		// dribble the response in 1 KiB chunks
+		for off := 0; off < len(full); off += 1024 {
+			end := off + 1024
+			if end > len(full) {
+				end = len(full)
+			}
+			if _, err := conn.Write([]byte(full[off:end])); err != nil {
+				return
+			}
+		}
+	}()
+
+	c := directPool(t, ln.Addr().String())
+	res, err := c.DoDirectFetch(directReq("/p", 1024))
+	require.NoError(t, err)
+	assert.Equal(t, 200, res.Status)
+	assert.Equal(t, body, string(res.Body), "body bytes riding in the head read must survive")
+	assert.Contains(t, string(res.Head), "X-Pad:")
+}
+
+// TestDirectFetch_OversizedHeadWithTerminator pins the cap check when the
+// terminator itself arrives inside one large read: a head whose crlfcrlf
+// sits beyond directHeadMaxBytes must decline even though the buffered bytes
+// contain the terminator.
+func TestDirectFetch_OversizedHeadWithTerminator(t *testing.T) {
+	t.Parallel()
+	resp := "HTTP/1.1 200 OK\r\nX-Big: " + strings.Repeat("a", 40*1024) + "\r\nContent-Length: 2\r\n\r\nok"
+	ro := newRawOrigin(t, func([]byte) []byte { return []byte(resp) })
+	c := directPool(t, ro.ln.Addr().String())
+	res, err := c.DoDirectFetch(directReq("/p", 1024))
+	require.ErrorIs(t, err, api.ErrDirectFetchShape)
+	assert.Equal(t, 200, res.Status)
+}

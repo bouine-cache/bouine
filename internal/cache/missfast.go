@@ -106,7 +106,15 @@ func missRequestInfoFromRaw(req *api.RawRequest) RequestInfo {
 // lines: same entries FromFastHTTP would produce (canonical keys, verbatim
 // values, empty values skipped).
 func mapFromRawHead(head []byte) header.Map {
-	m := header.Map{}
+	// Pre-count lines so NewMap sizes both backing slices once — a bare
+	// Map{} grows entries/values by doubling (several allocs per head).
+	n := 1
+	for _, c := range head {
+		if c == '\n' {
+			n++
+		}
+	}
+	m := header.NewMap(n)
 	for len(head) > 0 {
 		lineEnd := bytes.Index(head, rawLineSep)
 		var line []byte
@@ -128,7 +136,10 @@ func mapFromRawHead(head []byte) header.Map {
 		if len(key) == 0 || len(val) == 0 {
 			continue
 		}
-		m.AppendEntry(string(key), string(val))
+		// BytesToString aliases the raw head bytes without allocating;
+		// AppendEntry interns key and value (unique.Make copies new ones),
+		// so the Map never retains the alias — safe and zero-alloc when warm.
+		m.AppendEntry(header.BytesToString(key), header.BytesToString(val))
 	}
 	return m
 }

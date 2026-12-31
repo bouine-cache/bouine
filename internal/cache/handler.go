@@ -95,7 +95,10 @@ func copyOutboundHeaders(dst *fasthttp.RequestHeader, src *fasthttp.RequestHeade
 func headerFromCtx(ctx *fasthttp.RequestCtx) header.Map {
 	hm := header.NewMap(ctx.Request.Header.Len())
 	for k, v := range ctx.Request.Header.All() {
-		hm.AppendEntryCanonical(string(k), string(v))
+		// BytesToString aliases fasthttp's buffer without allocating;
+		// AppendEntryCanonical interns (unique.Make copies new values), so
+		// the Map never retains the alias — safe and zero-alloc when warm.
+		hm.AppendEntryCanonical(header.BytesToString(k), header.BytesToString(v))
 	}
 	hm.SortEntries()
 	return hm

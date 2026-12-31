@@ -37,9 +37,18 @@ const directMaxInterimHeads = 8
 // directMaxPooledBytes bounds scratch buffers returned to the pool.
 const directMaxPooledBytes = 64 << 10
 
+// directConn wraps a pooled origin connection with the last deadline armed
+// on it: a fetch whose deadline is already covered by the armed one skips the
+// SetDeadline setsockopt entirely, so steady-state fetches on one route
+// (same timeout) pay zero deadline syscalls per fetch.
+type directConn struct {
+	net.Conn
+	armed time.Time
+}
+
 // directIdleConns holds idle direct-fetch connections (LIFO reuse).
 type directIdleConns struct {
-	idle []net.Conn
+	idle []*directConn
 	mu   sync.Mutex
 }
 
@@ -299,14 +308,12 @@ func (t *Target) directFetchOnce(p *Pool, fr api.DirectFetchRequest, allowIdle b
 // buffer is returned to the pool before the response read. A request body
 // (Own fetches) is appended into the same buffer — one Write carries the
 // whole request.
-func (t *Target) writeDirectRequest(conn net.Conn, p *Pool, fr api.DirectFetchRequest) error {
+func (t *Target) writeDirectRequest(conn *directConn, p *Pool, fr api.DirectFetchRequest) error {
 	reqPtr := directBufPool.Get().(*[]byte)
 	req := t.appendDirectRequest((*reqPtr)[:0], p, fr)
-	if !fr.Deadline.IsZero() {
-		if err := conn.SetDeadline(fr.Deadline); err != nil {
-			directBufPool.Put(reqPtr)
-			return err
-		}
+	if err := armDirectDeadline(conn, fr.Deadline); err != nil {
+		directBufPool.Put(reqPtr)
+		return err
 	}
 	_, writeErr := conn.Write(req)
 	if cap(req) <= directMaxPooledBytes {
@@ -592,10 +599,12 @@ func readDirectHead(conn net.Conn, own bool) (*directHeadRead, error) {
 	}
 }
 
-// finishDirectConn clears the connection deadline (an idle connection with a
-// stale deadline would break its next user) and closes or returns it.
-func (t *Target) finishDirectConn(conn net.Conn, dirty bool) {
-	_ = conn.SetDeadline(time.Time{})
+// finishDirectConn closes or returns the connection to the idle list. The
+// deadline is NOT cleared on return: the next checkout re-evaluates it via
+// armDirectDeadline, which sets a fresh deadline before any I/O whenever the
+// next fetch needs one — so an idle connection with a stale deadline can
+// never break its next user, and the per-fetch clear setsockopt is gone.
+func (t *Target) finishDirectConn(conn *directConn, dirty bool) {
 	if dirty {
 		_ = conn.Close()
 		return
@@ -608,6 +617,27 @@ func (t *Target) finishDirectConn(conn net.Conn, dirty bool) {
 	}
 	t.directIdle.idle = append(t.directIdle.idle, conn)
 	t.directIdle.mu.Unlock()
+}
+
+// armDirectDeadline arms the fetch deadline with at most one setsockopt: a
+// zero deadline clears an armed one; a deadline already covered by the armed
+// one is a no-op (the steady state — one route's fetches share a timeout).
+func armDirectDeadline(conn *directConn, deadline time.Time) error {
+	if deadline.IsZero() {
+		if conn.armed.IsZero() {
+			return nil
+		}
+		conn.armed = time.Time{}
+		return conn.SetDeadline(time.Time{})
+	}
+	if !conn.armed.IsZero() && !deadline.After(conn.armed) {
+		return nil
+	}
+	if err := conn.SetDeadline(deadline); err != nil {
+		return err
+	}
+	conn.armed = deadline
+	return nil
 }
 
 // appendDirectRequest serializes the whole origin request into buf: request
@@ -637,7 +667,7 @@ func (t *Target) appendDirectRequest(buf []byte, p *Pool, fr api.DirectFetchRequ
 
 // acquireDirectConn returns an idle connection or a fresh dial bounded by the
 // deadline; a failed dial reports its error.
-func (t *Target) acquireDirectConn(allowIdle bool, deadline time.Time) (net.Conn, error) {
+func (t *Target) acquireDirectConn(allowIdle bool, deadline time.Time) (*directConn, error) {
 	if allowIdle {
 		t.directIdle.mu.Lock()
 		if n := len(t.directIdle.idle); n > 0 {
@@ -660,7 +690,7 @@ func (t *Target) acquireDirectConn(allowIdle bool, deadline time.Time) (net.Conn
 	if tc, ok := conn.(*net.TCPConn); ok {
 		_ = tc.SetNoDelay(true)
 	}
-	return conn, nil
+	return &directConn{Conn: conn}, nil
 }
 
 // parseDirectStatus parses "HTTP/1.x NNN ..." and returns the status plus the

@@ -373,6 +373,18 @@ func (p *Parser) serveFastMiss(conn net.Conn, req *api.RawRequest, excess []byte
 // fallback and returns its outcome).
 func (p *Parser) serveFastHit(conn net.Conn, req *api.RawRequest, excess []byte, deadline *time.Time, wd *time.Time) (serveResult, []byte, error) {
 	now := p.nowFunc()
+	// The hit-duration metric is µs-scale — the consumer histogram
+	// (bouine_request_duration_seconds) buckets at 0.5ms/1ms — so it must
+	// not read nowFunc: the engine injects a 1ms-cached CoarseClock there
+	// for the second-scale uses (TTL/Age evaluation, deadline refresh
+	// thresholds), and a quantized clock flattens every sub-millisecond hit
+	// to a 0 duration. These two reads are the only precise clock reads on
+	// the hit path (~50ns) and are taken only when a hook will consume
+	// them; TryHit and the deadline logic stay on the cached clock.
+	var hitStart time.Time
+	if p.metricsHook != nil {
+		hitStart = time.Now()
+	}
 	resp, hit := p.fastPath.TryHit(req, now)
 	if !hit || resp == nil {
 		// Miss sentinel: the caller runs the miss path via serveFallThroughRequest.
@@ -383,7 +395,7 @@ func (p *Parser) serveFastHit(conn net.Conn, req *api.RawRequest, excess []byte,
 		return serveClose, nil, err
 	}
 	if p.metricsHook != nil {
-		dur := p.nowFunc().Sub(now)
+		dur := time.Since(hitStart)
 		p.metricsHook(resp.Pool, resp.TrafficClass, resp.CacheResult,
 			resp.Source, resp.StatusCode, resp.BytesOut, dur)
 		req.Source = resp.Source

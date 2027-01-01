@@ -217,11 +217,12 @@ func (e *engine) buildHandler(rs *runState) fasthttp.RequestHandler {
 	rs.dpMetrics.PreResolveRoutes(poolNames)
 	// Same config slice the classifier was built from, so outputs hit pre-resolved slots.
 	rs.dpMetrics.PreResolveTrafficClasses(rs.trafficClassify.ClassNames())
-	// The engine's cached clock (nil in reduced test wiring: DataPlaneMetrics
-	// then falls back to time.Now).
-	if rs.coarseClock != nil {
-		rs.dpMetrics.SetNowFunc(rs.coarseClock.Now)
-	}
+	// The data-plane middleware measures per-request durations with this
+	// clock and the histogram resolves 0.5ms, so it stays on the precise
+	// CoarseNow (= time.Now): it runs on the fallback path only, never the
+	// hit path, so the cached clock would buy nothing and quantize
+	// sub-millisecond responses (404s, static routes) to 0.
+	rs.dpMetrics.SetNowFunc(platform.CoarseNow)
 
 	// ServeRequest is synchronous, so reading ctx.Response after it returns is race-free.
 	metricsWrapped := rs.dpMetrics.FastHTTPMiddleware(router.ServeRequest)

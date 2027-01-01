@@ -124,10 +124,12 @@ type ListenerConfig struct {
 	FastMetrics api.FastPathMetrics
 	Handler     fasthttp.RequestHandler
 	// NowFunc is the clock injected into the h1parser fast path
-	// (deadlines, Age/TTL evaluation, hit-duration metrics). Nil falls
-	// back to platform.CoarseNow; the engine injects its shared
+	// (deadlines, Age/TTL evaluation). Nil falls back to
+	// platform.CoarseNow; the engine injects its shared
 	// *platform.CoarseClock so hits read a cached time instead of paying
-	// a vDSO clock_gettime per call.
+	// a vDSO clock_gettime per call. It must stay second-scale-only:
+	// hit-duration metrics read time.Now directly, because the cached
+	// clock quantizes to 1ms.
 	NowFunc        func() time.Time
 	TLSConfig      *tls.Config
 	Addr           string

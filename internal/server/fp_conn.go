@@ -25,14 +25,21 @@ func (s *Listener) serveFastPath(ctx context.Context, ln net.Listener) error {
 	}
 
 	tracker := newConnTracker()
+	nowFn := s.nowFunc
+	if nowFn == nil {
+		// Standalone listeners (tests, tools) fall back to the direct
+		// vDSO clock; the engine injects its shared cached clock.
+		nowFn = platform.CoarseNow
+	}
 	parser := h1parser.New(
 		s.fastPath,
 		s.inner.Handler,
 		h1parser.WithScheme(scheme),
-		// CoarseNow: vDSO-serviced time.Now on Linux (no syscall trap); a prior
-		// revision used CLOCK_REALTIME_COARSE, which trapped 3x per hit request
-		// and 5x per miss (see platform_linux.go).
-		h1parser.WithNowFunc(platform.CoarseNow),
+		// CoarseNow-class clock: second-scale uses only (Age/Date headers,
+		// TTL evaluation, deadline refresh thresholds of 2s/1min); the
+		// engine's cached variant bounds staleness at 1ms (see
+		// platform.CoarseClock).
+		h1parser.WithNowFunc(nowFn),
 		h1parser.WithIdleReadTimeout(s.idleTimeout),
 		h1parser.WithReadTimeout(s.readTimeout),
 		h1parser.WithMaxBodySize(s.maxRequestBody),

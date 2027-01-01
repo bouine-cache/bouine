@@ -66,8 +66,12 @@ type runState struct {
 	store     storage.Store
 	pools     map[string]*origin.Pool
 	dpMetrics *observability.DataPlaneMetrics
-	rings     *observability.Rings
-	handlers  []*cache.Handler // all cache.Handler instances; per-route knobs filtered via accessor methods
+	// coarseClock is the engine's shared cached wall clock (see
+	// platform.CoarseClock): injected into the h1parser fast path and the
+	// data-plane metrics so hot paths skip the per-call clock_gettime.
+	coarseClock *platform.CoarseClock
+	rings       *observability.Rings
+	handlers    []*cache.Handler // all cache.Handler instances; per-route knobs filtered via accessor methods
 
 	// nearCache is the experimental peer near-cache (ADR-0088): one
 	// shared instance per engine, injected into the route Handlers
@@ -222,6 +226,13 @@ func (e *engine) run(ctx context.Context) error {
 
 	seq.Gate().MarkReady("store-loaded")
 	updateStartupMetrics(seq, rs.startupMetrics)
+
+	// Coarse clock: one cached wall clock for the h1parser fast path and
+	// the data-plane metrics — hits read one atomic pointer instead of a
+	// per-call vDSO clock_gettime (see platform.CoarseClock). Owned by the
+	// supervised group; created before buildDataPlane, which injects it.
+	rs.coarseClock = platform.NewCoarseClock(platform.DefaultCoarseClockInterval)
+	g.Go("coarse-clock", rs.coarseClock.Run)
 
 	handler := e.buildDataPlane(rs) //nolint:contextcheck // fasthttp handlers take no ctx; the middleware chain derives per-request state from RequestCtx
 	e.publishBootSnapshot(rs)       // phase 2 snapshot (issue #951)

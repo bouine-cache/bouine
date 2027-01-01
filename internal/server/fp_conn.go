@@ -163,6 +163,15 @@ type trackedConn struct {
 	active atomic.Bool
 }
 
+// Unwrap exposes the accepted conn for the fast-path response write:
+// h1parser unwraps before net.Buffers.WriteTo so the stdlib writev fast
+// path (an unexported interface only net package types satisfy) is not
+// defeated by this wrapper — writing through it would cost three Write
+// syscalls per hit instead of one writev. Conn-state tracking still flows
+// through the wrapper: stateChanged type-asserts *trackedConn, and
+// deadlines delegate to the same conn.
+func (c *trackedConn) Unwrap() net.Conn { return c.Conn }
+
 // connTracker holds the fast-path listener's live connections with their
 // idle/in-flight state, so shutdown can close idle connections while letting
 // in-flight responses finish (see serveFastPath). The hot path is lock-free:

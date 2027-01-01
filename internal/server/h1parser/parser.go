@@ -16,7 +16,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/bouine-cache/bouine/internal/platform"
 	"github.com/bouine-cache/bouine/pkg/api"
 	"github.com/bouine-cache/bouine/pkg/header"
 
@@ -257,9 +256,10 @@ func (p *Parser) Serve(conn net.Conn) error {
 	// No explicit SetKeepAlive/SetNoDelay: Go's TCPConn constructor already
 	// applies TCP_NODELAY and the accept path enables TCP keep-alive — the
 	// explicit calls were duplicate setsockopt syscalls. TCP_QUICKACK is
-	// per-connection (immediate ACKs, keep-alive latency; no-op off-Linux).
-	platform.SetTCPQuickAckConn(conn)
-
+	// applied by the fast-path accept loop on the raw conn (fp_conn.go):
+	// production conns arrive wrapped in *server.trackedConn for conn-state
+	// tracking, and the setsockopt helper's *net.TCPConn assert would no-op
+	// on the wrapper.
 	var readBuf [readBufferSize]byte
 
 	// scratch is the per-connection request struct — a fresh RawRequest per

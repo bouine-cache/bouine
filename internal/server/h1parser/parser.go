@@ -764,9 +764,9 @@ func appendHeader(req *api.RawRequest, line []byte) {
 }
 
 // serveHit writes the fast path response via net.Buffers.WriteTo (single
-// writev syscall); the write deadline arms lazily — only on the first hit
-// and when the remaining window drops below writeRefreshThreshold. The
-// caller must Release resp after this returns.
+// writev syscall on *net.TCPConn); the write deadline arms lazily — only on
+// the first hit and when the remaining window drops below writeRefreshThreshold.
+// The caller must Release resp after this returns.
 func (p *Parser) serveHit(conn net.Conn, resp *api.FastPathResponse, now time.Time, wd *time.Time) error {
 	if wd.IsZero() || wd.Sub(now) < writeRefreshThreshold {
 		*wd = now.Add(p.writeTime)
@@ -774,8 +774,29 @@ func (p *Parser) serveHit(conn net.Conn, resp *api.FastPathResponse, now time.Ti
 			return err
 		}
 	}
-	_, err := resp.Buffers.WriteTo(conn)
+	// Write through the unwrapped conn when Serve was handed a wrapper:
+	// net.Buffers.WriteTo's writev fast path type-asserts an unexported
+	// stdlib interface (net.buffersWriter, satisfied only via net package
+	// types like *net.TCPConn) — a wrapper defined outside net can never
+	// match it, so writing through one silently degrades the hit path to
+	// one Write syscall per buffer (three per hit: status line, header
+	// block, body; see api.FastPathResponse.Buffers). Deadlines still arm
+	// through conn — the wrapper delegates — and the conn-state hook keeps
+	// receiving the wrapper.
+	writeConn := conn
+	if u, ok := conn.(connUnwrapper); ok {
+		writeConn = u.Unwrap()
+	}
+	_, err := resp.Buffers.WriteTo(writeConn)
 	return err
+}
+
+// connUnwrapper is implemented by net.Conn wrappers that expose the
+// underlying connection so the fast-path response write can reach the raw
+// *net.TCPConn (see serveHit). Wrappers that do not implement it are written
+// through directly, as before.
+type connUnwrapper interface {
+	Unwrap() net.Conn
 }
 
 // eofReader is what pooled readers are Reset to on release: it never yields

@@ -86,6 +86,17 @@ func TestConnTracker_DrainKeepsConnActiveAtDrainTime(t *testing.T) {
 	requireClosed(t, peer)
 }
 
+// TestTrackedConn_UnwrapExposesAcceptedConn pins the unwrap contract the
+// h1parser write path relies on: serveHit unwraps Serve-side wrappers before
+// net.Buffers.WriteTo, because the stdlib writev fast path asserts an
+// unexported interface no foreign wrapper can satisfy. Losing this method
+// silently degrades every hit to per-buffer Write syscalls.
+func TestTrackedConn_UnwrapExposesAcceptedConn(t *testing.T) {
+	t.Parallel()
+	tc, _ := newTrackedPipe(t)
+	require.Same(t, tc.Conn, tc.Unwrap(), "Unwrap must expose the accepted conn")
+}
+
 func TestConnTracker_ConcurrentStateAndDrain(t *testing.T) {
 	t.Parallel()
 	tr := newConnTracker()

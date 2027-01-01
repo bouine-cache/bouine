@@ -86,6 +86,11 @@ type DataPlaneMetrics struct {
 	RequestDuration   *prometheus.HistogramVec
 	Rings             *Rings // nil when dashboard is disabled
 	poolIDs           map[string]int
+	// poolNames mirrors poolIDs as a slice parallel to poolTable: the
+	// per-request lookup linear-scans it for small pool counts, avoiding the
+	// map's string hash (see lookupPoolMetrics). Written once at boot with
+	// poolIDs/poolTable, before serving starts.
+	poolNames []string
 	// classTable holds the traffic-class slot index; nil when PreResolveTrafficClasses
 	// has not run — record paths then fall back to WithLabelValues.
 	classTable *classSlotTable
@@ -316,6 +321,12 @@ const (
 	// + the config cap of 8 classes; a static array bound keeps the per-pool
 	// tables one allocation, and unused slots cost nothing (lazy fill).
 	metricClassSlots = 9
+	// poolLinearScanMax is the pool-count threshold below which
+	// lookupPoolMetrics linear-scans the parallel name slice instead of
+	// hashing the map: config pool counts are bounded and small (a handful
+	// in every deployment profiled so far), and a short memcmp chain beats
+	// the map's hash + bucket walk on the per-request paths.
+	poolLinearScanMax = 16
 )
 
 // poolMetrics holds per-pool collectors indexed by
@@ -495,10 +506,12 @@ func sourceUserValueBytes(v any) []byte {
 // idle pool costs zero series (pre-resolution allocates the slot array only).
 func (m *DataPlaneMetrics) PreResolveRoutes(poolNames []string) {
 	m.poolIDs = make(map[string]int, len(poolNames)+1)
+	m.poolNames = make([]string, 0, len(poolNames)+1)
 	m.poolTable = make([]*poolMetrics, 0, len(poolNames)+1)
 
 	// Index 0 is the _default pool (static routes, no-match 404s).
 	m.poolIDs["_default"] = 0
+	m.poolNames = append(m.poolNames, "_default")
 	m.poolTable = append(m.poolTable, &poolMetrics{})
 
 	for _, name := range poolNames {
@@ -506,6 +519,7 @@ func (m *DataPlaneMetrics) PreResolveRoutes(poolNames []string) {
 			continue
 		}
 		m.poolIDs[name] = len(m.poolTable)
+		m.poolNames = append(m.poolNames, name)
 		m.poolTable = append(m.poolTable, &poolMetrics{})
 	}
 }
@@ -955,12 +969,6 @@ func (m *DataPlaneMetrics) buildFastHTTPAccessLogAttrs(ctx *fasthttp.RequestCtx,
 // the middleware chain (h1parser, after serving a cache hit); trafficClass is
 // the config-sourced class ("" = unclassified).
 func (m *DataPlaneMetrics) RecordHit(pool, trafficClass, cacheResult, source string, status, bytesOut int, duration time.Duration) {
-	if pool == "" {
-		// Pool-less fast paths (cache-enabled static routes) must not leak route
-		// names into upstream_pool: "_default" covers them, matching the slow
-		// path. Proxied routes carry their pool on the response (issue #696).
-		pool = "_default"
-	}
 	if trafficClass == "" {
 		trafficClass = api.TrafficClassUnclassified
 	}
@@ -968,7 +976,21 @@ func (m *DataPlaneMetrics) RecordHit(pool, trafficClass, cacheResult, source str
 	// never a minted label.
 	source = normaliseSource(source)
 	dur := duration.Seconds()
-	if pm, ok := m.lookupPoolMetrics(pool); ok {
+	// Pool resolution: pool-less fast paths (cache-enabled static routes)
+	// must not leak route names into upstream_pool — "_default" covers them,
+	// matching the slow path (issue #696). Index 0 is _default by
+	// construction (PreResolveRoutes), so the empty-pool case resolves the
+	// slot directly and skips the name lookup.
+	var pm *poolMetrics
+	if pool == "" {
+		pool = "_default"
+		if m.poolTable != nil {
+			pm = m.poolTable[0]
+		}
+	} else if p, ok := m.lookupPoolMetrics(pool); ok {
+		pm = p
+	}
+	if pm != nil {
 		si := statusIndex(status)
 		ri := cacheResultIndex(cacheResult)
 		src := sourceIndex(source)
@@ -1019,9 +1041,24 @@ func (m *DataPlaneMetrics) recordFastHTTPRings(cacheResult string, cacheResultId
 }
 
 // lookupPoolMetrics returns the pre-resolved slot table for a pool, ok=false
-// when PreResolveRoutes has not run or the pool is unknown.
+// when PreResolveRoutes has not run or the pool is unknown. Like the map, the
+// parallel name slice is written once at boot before serving starts; the linear
+// scan avoids the map's string hash + bucket walk on the per-request paths
+// (pool counts are config-bounded and small — a handful in every deployment
+// profiled so far); larger tables fall back to the map.
 func (m *DataPlaneMetrics) lookupPoolMetrics(pool string) (*poolMetrics, bool) {
 	if m.poolTable == nil || m.poolIDs == nil {
+		return nil, false
+	}
+	if len(m.poolNames) <= poolLinearScanMax {
+		for id, name := range m.poolNames {
+			if name == pool {
+				if id >= len(m.poolTable) {
+					return nil, false
+				}
+				return m.poolTable[id], true
+			}
+		}
 		return nil, false
 	}
 	id, ok := m.poolIDs[pool]

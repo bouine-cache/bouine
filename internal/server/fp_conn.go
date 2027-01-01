@@ -58,13 +58,21 @@ func (s *Listener) serveFastPath(ctx context.Context, ln net.Listener) error {
 			continue
 		}
 
-		tracker.add(conn)
+		// TCP_QUICKACK lives here (on the raw conn) rather than in
+		// Parser.Serve: the tracker wraps the conn below, and the
+		// setsockopt helper type-asserts *net.TCPConn — the wrapper would
+		// silently turn it into a no-op. Accept-time is equivalent: both
+		// run before the first request is parsed.
+		platform.SetTCPQuickAckConn(conn)
+
+		tc := &trackedConn{Conn: conn}
+		tracker.add(tc)
 		wg.Add(1)
-		go func(c net.Conn) { //nolint:contextcheck // parser manages its own deadlines
+		go func(c *trackedConn) { //nolint:contextcheck // parser manages its own deadlines
 			defer wg.Done()
 			defer tracker.remove(c)
 			s.handleFastPathConn(c, parser)
-		}(conn)
+		}(tc)
 	}
 
 	// The accept loop only exits on listener close, so remaining connections
@@ -84,7 +92,13 @@ func (s *Listener) handleFastPathConn(conn net.Conn, parser *h1parser.Parser) {
 		return
 	}
 
-	if tlsConn, ok := conn.(*tls.Conn); ok {
+	// Unwrap for the TLS handshake: production conns arrive as *trackedConn
+	// (added at accept); direct test callers pass raw conns.
+	raw := conn
+	if tc, ok := conn.(*trackedConn); ok {
+		raw = tc.Conn
+	}
+	if tlsConn, ok := raw.(*tls.Conn); ok {
 		if err := tlsConn.HandshakeContext(context.Background()); err != nil {
 			return
 		}
@@ -130,46 +144,58 @@ func (s *Listener) serveMultiFastPath(ctx context.Context, listeners []net.Liste
 	return firstErr
 }
 
-// connTracker holds the fast-path listener's live connections with their
-// idle/in-flight state, so shutdown can close idle connections while letting
-// in-flight responses finish (see serveFastPath). stateChanged is lock-free:
-// the active flag lives behind a sync.Map, so the hot path costs two atomic
-// stores per request, not a process-wide mutex.
-type connTracker struct {
-	conns    sync.Map // net.Conn -> *connEntry
-	draining atomic.Bool
+// trackedConn wraps an accepted fast-path connection with its connTracker
+// entry, so the per-request conn-state hook flips an atomic on the conn
+// itself instead of hashing the net.Conn interface key through a sync.Map
+// (Go's sync.Map is a HashTrieMap; the interface-key hash + trie walk was
+// ~1.6% of hit-path CPU in the pr-top5perf profile). The wrapper delegates
+// every net.Conn method; drain enumerates wrappers through the cold-path
+// map below.
+type trackedConn struct {
+	net.Conn
+	active atomic.Bool
 }
 
-type connEntry struct {
-	active atomic.Bool
+// connTracker holds the fast-path listener's live connections with their
+// idle/in-flight state, so shutdown can close idle connections while letting
+// in-flight responses finish (see serveFastPath). The hot path is lock-free:
+// stateChanged stores the active flag on the *trackedConn the parser was
+// served with — two atomic ops per request, no map. The sync.Map is only for
+// drain's enumeration (accept/close are cold paths).
+type connTracker struct {
+	conns    sync.Map // *trackedConn -> same *trackedConn
+	draining atomic.Bool
 }
 
 func newConnTracker() *connTracker {
 	return &connTracker{}
 }
 
-func (t *connTracker) add(c net.Conn) {
-	t.conns.Store(c, &connEntry{})
+func (t *connTracker) add(c *trackedConn) {
+	t.conns.Store(c, c)
 }
 
-func (t *connTracker) remove(c net.Conn) {
+func (t *connTracker) remove(c *trackedConn) {
 	t.conns.Delete(c)
 }
 
 // stateChanged is the h1parser conn-state hook; during drain, a connection
 // going idle is closed right away so it never parks on the next keep-alive read.
 func (t *connTracker) stateChanged(c net.Conn, active bool) {
-	if v, ok := t.conns.Load(c); ok {
-		v.(*connEntry).active.Store(active)
+	tc, ok := c.(*trackedConn)
+	if !ok {
+		// The parser is only ever served tracked conns (serveFastPath wraps
+		// at accept); a foreign conn has no entry — same no-op the map
+		// lookup miss produced before.
+		return
 	}
+	tc.active.Store(active)
 	// Re-check after storing: if drain saw active=false before our store and
 	// closed the conn, a request may already be in flight. The double-check
 	// narrows the window to the store itself; a Close racing an in-flight
 	// write fails the write — same outcome as an idle close at shutdown.
-	if !active && t.draining.Load() {
-		if v, ok := t.conns.Load(c); ok && !v.(*connEntry).active.Load() {
-			_ = c.Close()
-		}
+	if !active && t.draining.Load() && !tc.active.Load() {
+		_ = tc.Close()
 	}
 }
 
@@ -181,8 +207,8 @@ func (t *connTracker) stateChanged(c net.Conn, active bool) {
 func (t *connTracker) drain() {
 	t.draining.Store(true)
 	t.conns.Range(func(k, v any) bool {
-		if !v.(*connEntry).active.Load() && t.draining.Load() {
-			_ = k.(net.Conn).Close()
+		if tc, ok := v.(*trackedConn); ok && !tc.active.Load() && t.draining.Load() {
+			_ = tc.Close()
 		}
 		return true
 	})

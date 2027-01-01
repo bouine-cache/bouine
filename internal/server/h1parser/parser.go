@@ -786,20 +786,14 @@ func (p *Parser) serveHit(conn net.Conn, resp *api.FastPathResponse, now time.Ti
 			return err
 		}
 	}
-	// Write through the unwrapped conn when Serve was handed a wrapper:
-	// net.Buffers.WriteTo's writev fast path type-asserts an unexported
-	// stdlib interface (net.buffersWriter, satisfied only via net package
-	// types like *net.TCPConn) — a wrapper defined outside net can never
-	// match it, so writing through one silently degrades the hit path to
-	// one Write syscall per buffer (three per hit: status line, header
-	// block, body; see api.FastPathResponse.Buffers). Deadlines still arm
-	// through conn — the wrapper delegates — and the conn-state hook keeps
-	// receiving the wrapper.
-	writeConn := conn
-	if u, ok := conn.(connUnwrapper); ok {
-		writeConn = u.Unwrap()
-	}
-	_, err := resp.Buffers.WriteTo(writeConn)
+	// Write through the unwrapped conn (see unwrapConn): a Serve-side
+	// wrapper would defeat net.Buffers.WriteTo's writev fast path — its
+	// unexported stdlib interface assert only net package types satisfy —
+	// degrading the hit to one Write syscall per buffer (three per hit:
+	// status line, header block, body; see api.FastPathResponse.Buffers).
+	// Deadlines still arm through conn — the wrapper delegates — and the
+	// conn-state hook keeps receiving the wrapper.
+	_, err := resp.Buffers.WriteTo(unwrapConn(conn))
 	return err
 }
 
@@ -809,6 +803,28 @@ func (p *Parser) serveHit(conn net.Conn, resp *api.FastPathResponse, now time.Ti
 // through directly, as before.
 type connUnwrapper interface {
 	Unwrap() net.Conn
+}
+
+// unwrapConn returns the conn beneath any Serve-side wrapper implementing
+// connUnwrapper, or conn itself. Two consumers must see the raw conn:
+//
+//   - net.Buffers.WriteTo's writev fast path asserts an unexported stdlib
+//     interface (net.buffersWriter) satisfied only by net package types —
+//     writing through a wrapper degrades every hit to one Write syscall per
+//     buffer (serveHit).
+//   - fasthttp's RequestCtx.IsTLS() asserts the ctx conn too (its
+//     tlsConnection unwraps only fasthttp's own perIPConn): a wrapper handed
+//     to Init2 makes the fall-through treat TLS requests as plain http —
+//     the fallback then keys and stores them under the http|… scheme while
+//     the fast path looks up https|…, so TLS hits never happen, and
+//     X-Forwarded-Proto / Location purge URLs mis-attribute the transport.
+//
+// Wrappers that do not implement connUnwrapper are returned unchanged.
+func unwrapConn(conn net.Conn) net.Conn {
+	if u, ok := conn.(connUnwrapper); ok {
+		return u.Unwrap()
+	}
+	return conn
 }
 
 // eofReader is what pooled readers are Reset to on release: it never yields
@@ -857,7 +873,12 @@ func (p *Parser) handleFallThrough(conn net.Conn, req *api.RawRequest, excess []
 	_ = conn.SetWriteDeadline(time.Time{})
 
 	var ctx fasthttp.RequestCtx
-	ctx.Init2(conn, nil, false)
+	// The ctx must see the raw conn (see unwrapConn): fasthttp's IsTLS()
+	// type-asserts it, and the fallback's cache key scheme, X-Forwarded-Proto
+	// and Location purge URLs all derive from that flag — a Serve-side
+	// wrapper handed here silently attributes TLS requests to plain http and
+	// stores them where the fast path never looks (TestTLS_Termination).
+	ctx.Init2(unwrapConn(conn), nil, false)
 
 	rc := &prefixConn{Conn: conn, prefix: head}
 	// 16 KiB matches readBufferSize: the rebuilt head plus buffered excess
@@ -1039,7 +1060,9 @@ func (p *Parser) handleFallThroughRaw(conn net.Conn, buffered []byte) {
 	_ = conn.SetWriteDeadline(time.Time{})
 
 	var ctx fasthttp.RequestCtx
-	ctx.Init2(conn, nil, false)
+	// Raw conn for the same reason as handleFallThrough: IsTLS() must
+	// survive the wrapper (see unwrapConn).
+	ctx.Init2(unwrapConn(conn), nil, false)
 
 	rc := &prefixConn{Conn: conn, prefix: buffered}
 	// The buffered bytes alone can approach 16 KiB, so the reader must hold

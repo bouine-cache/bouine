@@ -1,6 +1,7 @@
 package observability
 
 import (
+	"fmt"
 	"testing"
 	"time"
 
@@ -105,6 +106,7 @@ func TestDataPlaneMetrics_LookupPoolMetrics_NotInTable(t *testing.T) {
 	reg := prometheus.NewRegistry()
 	m := NewDataPlaneMetrics(reg)
 	m.poolIDs = map[string]int{"test": 0}
+	m.poolNames = []string{"test"}
 	pm, ok := m.lookupPoolMetrics("test")
 	assert.False(t, ok)
 	assert.Nil(t, pm)
@@ -115,9 +117,38 @@ func TestDataPlaneMetrics_LookupPoolMetrics_Found(t *testing.T) {
 	reg := prometheus.NewRegistry()
 	m := NewDataPlaneMetrics(reg)
 	m.poolIDs = map[string]int{"test": 0}
+	m.poolNames = []string{"test"}
 	m.poolTable = []*poolMetrics{nil}
 	pm, ok := m.lookupPoolMetrics("test")
 	assert.True(t, ok)
+	assert.Nil(t, pm)
+}
+
+func TestDataPlaneMetrics_LookupPoolMetrics_MapPathLargeTable(t *testing.T) {
+	t.Parallel()
+	// Above poolLinearScanMax the lookup must fall back to the map: the
+	// linear scan is size-bounded by design.
+	reg := prometheus.NewRegistry()
+	m := NewDataPlaneMetrics(reg)
+	names := make([]string, 0, poolLinearScanMax+1)
+	ids := make(map[string]int, poolLinearScanMax+1)
+	table := make([]*poolMetrics, 0, poolLinearScanMax+1)
+	for i := 0; i <= poolLinearScanMax; i++ {
+		name := fmt.Sprintf("pool-%d", i)
+		names = append(names, name)
+		ids[name] = i
+		table = append(table, &poolMetrics{})
+	}
+	m.poolIDs = ids
+	m.poolNames = names
+	m.poolTable = table
+
+	pm, ok := m.lookupPoolMetrics("pool-0")
+	assert.True(t, ok)
+	assert.NotNil(t, pm)
+
+	pm, ok = m.lookupPoolMetrics("missing")
+	assert.False(t, ok)
 	assert.Nil(t, pm)
 }
 

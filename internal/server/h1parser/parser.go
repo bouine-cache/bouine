@@ -720,11 +720,12 @@ func smugglingDetected(req *api.RawRequest) bool {
 // EqualFold — matched names have distinct lengths, so non-matches pay
 // only a length compare.
 func appendHeader(req *api.RawRequest, line []byte) {
-	colon := 0
-	for colon < len(line) && line[colon] != ':' {
-		colon++
-	}
-	if colon == len(line) {
+	// IndexByte finds the first ':' exactly as the previous char walk did
+	// (absent → -1 ≡ colon == len(line) → return; present at 0 → empty
+	// key, same as before) — SIMD-accelerated in the runtime where the
+	// walk paid one bounds-checked byte compare per name byte.
+	colon := bytes.IndexByte(line, ':')
+	if colon < 0 {
 		return
 	}
 

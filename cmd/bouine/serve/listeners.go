@@ -28,7 +28,11 @@ func (e *engine) startListeners(g *supervised.Group, handler fasthttp.RequestHan
 	tcpFastOpen, tcpDeferAccept, reusePort := resolveListenerOptions(e.cfg.Listen)
 
 	var fastPathHandler api.FastPathHandler
+	enableHTTP2 := boolDefault(e.cfg.Listen.EnableHTTP2, false)
 	// H1 fast path is the default (ADR-0069): built whenever a store exists.
+	// HTTP/2 rides along: the fast-path accept loop dispatches per connection
+	// (ALPN on TLS, client preface on cleartext) and hands h2 connections to
+	// fasthttp's http2.ServeConn.
 	if rs.store != nil {
 		fastPathHandler = e.buildFastPath(rs)
 	}
@@ -48,6 +52,7 @@ func (e *engine) startListeners(g *supervised.Group, handler fasthttp.RequestHan
 			FastPath:       fastPathHandler,
 			FastMetrics:    rs.dpMetrics,
 			Scheme:         "http",
+			EnableHTTP2:    enableHTTP2,
 		})
 		rs.listeners = append(rs.listeners, srv)
 		g.Go("listener-http", srv.Serve)
@@ -74,6 +79,7 @@ func (e *engine) startListeners(g *supervised.Group, handler fasthttp.RequestHan
 			FastPath:       fastPathHandler,
 			FastMetrics:    rs.dpMetrics,
 			Scheme:         "https",
+			EnableHTTP2:    enableHTTP2,
 		})
 		rs.listeners = append(rs.listeners, srv)
 		g.Go("listener-https", srv.Serve)

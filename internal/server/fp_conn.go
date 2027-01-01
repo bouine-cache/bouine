@@ -1,15 +1,20 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
 	"errors"
+	"io"
 	"net"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/bouine-cache/bouine/internal/platform"
 	"github.com/bouine-cache/bouine/internal/server/h1parser"
+
+	"github.com/valyala/fasthttp/http2"
 )
 
 // serveFastPath accepts connections and routes them to the h1parser for
@@ -74,9 +79,11 @@ func (s *Listener) serveFastPath(ctx context.Context, ln net.Listener) error {
 	return nil
 }
 
-// handleFastPathConn routes one accepted connection to the h1parser; TLS
-// connections handshake first. All connections go to the h1parser — HTTP/2
-// is not supported.
+// handleFastPathConn routes one accepted connection: HTTP/2 goes to
+// http2.ServeConn (ALPN-negotiated on TLS, client-preface-detected on
+// cleartext), everything else to the h1parser. H2 connections stay
+// idle-flagged in the shutdown tracker, so a drain closes them rather
+// than waiting out the h2 idle timeout; in-flight h2 streams are cut.
 func (s *Listener) handleFastPathConn(conn net.Conn, parser *h1parser.Parser) {
 	defer func() { _ = conn.Close() }()
 
@@ -88,12 +95,64 @@ func (s *Listener) handleFastPathConn(conn net.Conn, parser *h1parser.Parser) {
 		if err := tlsConn.HandshakeContext(context.Background()); err != nil {
 			return
 		}
+		if s.enableHTTP2 && tlsConn.ConnectionState().NegotiatedProtocol == "h2" {
+			_ = http2.ServeConn(s.inner, tlsConn, http2.ServerConfig{})
+			return
+		}
+	} else if s.enableHTTP2 {
+		sniffed, isH2 := sniffH2Preface(conn, s.readTimeout)
+		conn = sniffed
+		if isH2 {
+			_ = http2.ServeConn(s.inner, conn, http2.ServerConfig{})
+			return
+		}
 	}
 
 	// All parser.Serve errors are per-connection (EOF, close, malformed
 	// request, timeout, smuggling, write failure) — dropped, never listener-level.
 	_ = parser.Serve(conn) //nolint:contextcheck // parser manages its own deadlines
 }
+
+// h2ClientPreface is the cleartext HTTP/2 prior-knowledge preface
+// (RFC 9113 §2.2), the same bytes fasthttp's own protocol detection matches.
+const h2ClientPreface = "PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n"
+
+// sniffH2Preface peeks a cleartext connection's first bytes for the HTTP/2
+// client preface, never reading past the first mismatching byte so a short
+// HTTP/1 request is not held for the full peek. The returned connection
+// replays the peeked bytes, so the h2 server re-reads the preface and the
+// h1parser sees the request as if nothing was consumed.
+func sniffH2Preface(conn net.Conn, readTimeout time.Duration) (net.Conn, bool) {
+	buf := make([]byte, len(h2ClientPreface))
+	if readTimeout > 0 {
+		_ = conn.SetReadDeadline(time.Now().Add(readTimeout))
+	}
+	n := 0
+	for n < len(buf) {
+		k, err := conn.Read(buf[n:])
+		n += k
+		if k > 0 && !bytes.HasPrefix([]byte(h2ClientPreface), buf[:n]) {
+			break
+		}
+		if n == len(buf) {
+			_ = conn.SetReadDeadline(time.Time{})
+			return replayConn{Conn: conn, r: io.MultiReader(bytes.NewReader(buf), conn)}, true
+		}
+		if err != nil {
+			break
+		}
+	}
+	_ = conn.SetReadDeadline(time.Time{})
+	return replayConn{Conn: conn, r: io.MultiReader(bytes.NewReader(buf[:n]), conn)}, false
+}
+
+// replayConn prepends peeked bytes to a connection's read stream.
+type replayConn struct {
+	net.Conn
+	r io.Reader
+}
+
+func (c replayConn) Read(p []byte) (int, error) { return c.r.Read(p) }
 
 // serveMultiFastPath runs the fast-path accept loop across multiple
 // SO_REUSEPORT listeners (called from serveMulti).

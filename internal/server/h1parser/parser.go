@@ -932,7 +932,17 @@ func (p *Parser) writeFallThroughResponse(conn net.Conn, ctx *fasthttp.RequestCt
 	// p.writeTime. Wrap so each Write re-arms the deadline (idle semantics):
 	// a flowing stream lives, a stalled client still drops after one budget
 	// (slowloris net preserved).
-	writeConn := conn
+	//
+	// The buffered path must see the raw conn (see unwrapConn):
+	// writeResponseBuffers sends head+body via net.Buffers.WriteTo, whose
+	// writev fast path asserts an unexported stdlib interface satisfied only
+	// by net package types — through the Serve-side tracking wrapper the
+	// write degrades to one Write syscall per buffer, so the response goes
+	// out as two TCP segments (head, then body) instead of one. That both
+	// negates cd13cf36's single-writev goal and makes single-Read clients
+	// observe header-only responses (TestServeFastPath_H1Request flaked in
+	// CI exactly this way).
+	writeConn := unwrapConn(conn)
 	if ctx.Response.IsBodyStream() {
 		writeConn = &idleWriteConn{Conn: conn, budget: p.writeTime}
 		// Flush the head as soon as it is staged instead of batching it with

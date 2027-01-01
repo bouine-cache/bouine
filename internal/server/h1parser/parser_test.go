@@ -180,3 +180,50 @@ func BenchmarkH1Parse_FallThroughHeaderCopy(b *testing.B) {
 		}
 	}
 }
+
+// TestAppendHeader_ColonEdges pins appendHeader's first-colon semantics on
+// the shapes the IndexByte swap must keep byte-identical: no colon (line is
+// not a header), colon at 0 (empty name — recorded, not rejected), and the
+// empty line. Any divergence here changes which requests reach the scan-flag
+// machinery (smuggling decisions included).
+func TestAppendHeader_ColonEdges(t *testing.T) {
+	mk := func() *api.RawRequest { return &api.RawRequest{} }
+
+	// No colon: the line is dropped entirely, headers untouched.
+	req := mk()
+	appendHeader(req, []byte("not-a-header-line"))
+	if req.NHeaders != 0 {
+		t.Fatalf("no colon: NHeaders = %d, want 0", req.NHeaders)
+	}
+
+	// Empty line: same as no colon.
+	req = mk()
+	appendHeader(req, []byte{})
+	if req.NHeaders != 0 {
+		t.Fatalf("empty line: NHeaders = %d, want 0", req.NHeaders)
+	}
+
+	// Colon at 0: empty key recorded with the value past the colon.
+	req = mk()
+	appendHeader(req, []byte(":value"))
+	if req.NHeaders != 1 {
+		t.Fatalf("colon at 0: NHeaders = %d, want 1", req.NHeaders)
+	}
+	if req.Headers[0].Key != "" || req.Headers[0].Value != "value" {
+		t.Fatalf("colon at 0: got (%q, %q), want (\"\", \"value\")", req.Headers[0].Key, req.Headers[0].Value)
+	}
+
+	// First colon wins even when the value contains colons.
+	req = mk()
+	appendHeader(req, []byte("Host: example.com:8080"))
+	if req.Headers[0].Value != "example.com:8080" {
+		t.Fatalf("value colons: got %q", req.Headers[0].Value)
+	}
+
+	// Leading OWS is skipped from the value.
+	req = mk()
+	appendHeader(req, []byte("X-A:\t sp"))
+	if req.Headers[0].Value != "sp" {
+		t.Fatalf("OWS skip: got %q", req.Headers[0].Value)
+	}
+}

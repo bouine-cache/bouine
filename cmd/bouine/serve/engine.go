@@ -67,8 +67,11 @@ type runState struct {
 	pools     map[string]*origin.Pool
 	dpMetrics *observability.DataPlaneMetrics
 	// coarseClock is the engine's shared cached wall clock (see
-	// platform.CoarseClock): injected into the h1parser fast path and the
-	// data-plane metrics so hot paths skip the per-call clock_gettime.
+	// platform.CoarseClock): injected into the h1parser fast path for its
+	// second-scale uses (TTL/Age evaluation, deadline refresh thresholds)
+	// so hits skip the per-call clock_gettime. Request-duration metrics
+	// deliberately read time.Now — the cached clock's 1ms quantization
+	// would flatten their sub-millisecond values.
 	coarseClock *platform.CoarseClock
 	rings       *observability.Rings
 	handlers    []*cache.Handler // all cache.Handler instances; per-route knobs filtered via accessor methods

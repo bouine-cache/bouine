@@ -38,7 +38,8 @@ func (s *Listener) serveFastPath(ctx context.Context, ln net.Listener) error {
 		// CoarseNow-class clock: second-scale uses only (Age/Date headers,
 		// TTL evaluation, deadline refresh thresholds of 2s/1min); the
 		// engine's cached variant bounds staleness at 1ms (see
-		// platform.CoarseClock).
+		// platform.CoarseClock). The hit-duration metric is µs-scale and
+		// reads time.Now directly in serveFastHit — never route it here.
 		h1parser.WithNowFunc(nowFn),
 		h1parser.WithIdleReadTimeout(s.idleTimeout),
 		h1parser.WithReadTimeout(s.readTimeout),

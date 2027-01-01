@@ -11,6 +11,52 @@ the curated, human-readable summary.
 
 ## [Unreleased]
 
+## [0.9.1] - 2027-01-01
+
+### Fixed
+
+- A direct-fetch connection reused from the idle pool could keep the previous
+  fetch's longer deadline instead of the current fetch's own: the deadline
+  skip logic fired exactly when the new deadline was earlier than the armed
+  one, so the per-fetch timeout was not enforced and a hung origin could stall
+  the request up to the stale, longer deadline (reachable when routes sharing
+  an origin pool use different `fetch_timeout` values). The pooled connection
+  now re-arms its deadline on any change and only skips the setsockopt when the
+  deadline is identical, restoring exact per-fetch timeout enforcement.
+- Fixed three regressions introduced by the hit-path performance commits
+  (conn-state tracking on a wrapper, cached clock, pool-slot lookup). The
+  trackedConn wrapper defeated two type assertions its own commit had not
+  accounted for: net.Buffers.WriteTo's writev fast path (every cache hit
+  degraded to three Write syscalls and up to three TCP segments instead of
+  one writev), and fasthttp's RequestCtx.IsTLS() on the fall-through (TLS
+  misses were keyed and stored under the http|… scheme while the fast path
+  looked up https|…, so TLS hits never happened and X-Forwarded-Proto was
+  sent as http; visible as a flaky TestTLS_Termination). Both fall-through
+  RequestCtx sites and the hit write now unwrap the conn first, restoring
+  pre-regression behavior. Separately, hit-duration metrics moved back to
+  the precise clock: the 1ms-cached CoarseClock quantized sub-millisecond
+  hits to a 0 duration, collapsing bouine_request_duration_seconds' hit
+  distribution into its lowest bucket.
+- Every buffered miss/invalidating response was written as two Write syscalls
+  and two TCP segments (headers, then body) instead of the single writev the
+  fall-through path was designed for: the trackedConn connection wrapper
+  defeats net.Buffers.WriteTo's writev fast-path type assertion, the same
+  class as the hit-path and TLS-detection regressions fixed alongside it, but
+  on a code path that only existed in the merged series (the rebase could not
+  carry the hit-path unwrap onto it). Beyond the lost syscall saving, clients
+  that issue a single read per response could observe header-only responses,
+  which is what made the fast-path integration tests fail at a high rate on
+  Linux CI after the merge. The fall-through write now goes through the
+  unwrapped connection, restoring the single-writev framing.
+- A background refresh (refresh-before-expiry) could read the request URL,
+  method or Host from memory the connection's read buffer had already been
+  reused for: the direct fast-path miss builds zero-copy strings over that
+  buffer, and the refresh registry kept them without copying, so the next
+  keep-alive request on the same connection raced the refresh fetch (found by
+  the race detector in the integration suite). The registry now clones every
+  string it retains, so a scheduled refresh always replays the triggering
+  request's own bytes.
+
 ## [0.9.0] - 2026-12-29
 
 ### Added
@@ -5021,7 +5067,8 @@ First public release. A horizontally-scalable, observability-first HTTP/1.1
 - Data-plane authentication and per-route rate limiting.
 - AI traffic-analysis insights.
 
-[Unreleased]: https://github.com/bouine-cache/bouine/compare/v0.9.0...HEAD
+[Unreleased]: https://github.com/bouine-cache/bouine/compare/v0.9.1...HEAD
+[0.9.1]: https://github.com/bouine-cache/bouine/releases/tag/v0.9.1
 [0.9.0]: https://github.com/bouine-cache/bouine/releases/tag/v0.9.0
 [0.8.1]: https://github.com/bouine-cache/bouine/releases/tag/v0.8.1
 [0.8.0]: https://github.com/bouine-cache/bouine/releases/tag/v0.8.0

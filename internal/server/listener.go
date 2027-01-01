@@ -119,10 +119,16 @@ func setSocketOptions(log observability.Logger, fastOpen, deferAccept, reusePort
 // and MaxRequestBody bound each request's body read; zero applies the
 // built-in defaults.
 type ListenerConfig struct {
-	Logger         observability.Logger
-	FastPath       api.FastPathHandler
-	FastMetrics    api.FastPathMetrics
-	Handler        fasthttp.RequestHandler
+	Logger      observability.Logger
+	FastPath    api.FastPathHandler
+	FastMetrics api.FastPathMetrics
+	Handler     fasthttp.RequestHandler
+	// NowFunc is the clock injected into the h1parser fast path
+	// (deadlines, Age/TTL evaluation, hit-duration metrics). Nil falls
+	// back to platform.CoarseNow; the engine injects its shared
+	// *platform.CoarseClock so hits read a cached time instead of paying
+	// a vDSO clock_gettime per call.
+	NowFunc        func() time.Time
 	TLSConfig      *tls.Config
 	Addr           string
 	Scheme         string
@@ -163,6 +169,7 @@ type Listener struct {
 	tcpFastOpen    bool
 	tcpDeferAccept bool
 	reusePort      bool
+	nowFunc        func() time.Time
 }
 
 // DefaultIdleTimeout is the keep-alive idle timeout for data-plane
@@ -240,6 +247,7 @@ func NewHTTP(cfg ListenerConfig) *Listener {
 		tcpFastOpen:    cfg.TCPFastOpen,
 		tcpDeferAccept: cfg.TCPDeferAccept,
 		reusePort:      cfg.ReusePort,
+		nowFunc:        cfg.NowFunc,
 		fastPath:       cfg.FastPath,
 		fastMetrics:    cfg.FastMetrics,
 		scheme:         cfg.Scheme,
@@ -286,6 +294,7 @@ func NewHTTPS(cfg ListenerConfig) *Listener {
 		tcpFastOpen:    cfg.TCPFastOpen,
 		tcpDeferAccept: cfg.TCPDeferAccept,
 		reusePort:      cfg.ReusePort,
+		nowFunc:        cfg.NowFunc,
 		fastPath:       cfg.FastPath,
 		fastMetrics:    cfg.FastMetrics,
 		scheme:         cfg.Scheme,

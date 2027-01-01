@@ -1,6 +1,8 @@
 package serve
 
 import (
+	"time"
+
 	"github.com/bouine-cache/bouine/internal/config"
 	"github.com/bouine-cache/bouine/internal/platform"
 	"github.com/bouine-cache/bouine/internal/runtime/supervised"
@@ -27,6 +29,13 @@ func resolveListenerOptions(l config.Listen) (fastOpen, deferAccept, reusePort b
 func (e *engine) startListeners(g *supervised.Group, handler fasthttp.RequestHandler, rs *runState) {
 	tcpFastOpen, tcpDeferAccept, reusePort := resolveListenerOptions(e.cfg.Listen)
 
+	// The engine's cached clock feeds the h1parser fast path (nil leaves the
+	// listener on the direct vDSO fallback).
+	var nowFn func() time.Time
+	if rs.coarseClock != nil {
+		nowFn = rs.coarseClock.Now
+	}
+
 	var fastPathHandler api.FastPathHandler
 	// H1 fast path is the default (ADR-0069): built whenever a store exists.
 	if rs.store != nil {
@@ -47,6 +56,7 @@ func (e *engine) startListeners(g *supervised.Group, handler fasthttp.RequestHan
 			ReusePort:      reusePort,
 			FastPath:       fastPathHandler,
 			FastMetrics:    rs.dpMetrics,
+			NowFunc:        nowFn,
 			Scheme:         "http",
 		})
 		rs.listeners = append(rs.listeners, srv)
@@ -73,6 +83,7 @@ func (e *engine) startListeners(g *supervised.Group, handler fasthttp.RequestHan
 			ReusePort:      reusePort,
 			FastPath:       fastPathHandler,
 			FastMetrics:    rs.dpMetrics,
+			NowFunc:        nowFn,
 			Scheme:         "https",
 		})
 		rs.listeners = append(rs.listeners, srv)

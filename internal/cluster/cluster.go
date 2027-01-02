@@ -724,15 +724,15 @@ const gossipMaxFrame = 1395
 
 // gossipQueueCap bounds the pending gossip frame queue. A frame is at most
 // gossipMaxFrame bytes of data plus slice bookkeeping, so the backlog is
-// bounded to ~21 MB of transient memory worst case (~4% of a 512 MiB hot
+// bounded to ~42 MB of transient memory worst case (~8% of a 512 MiB hot
 // tier). The enqueue side evicts the oldest frame at the cap (see
 // QueueBroadcast); a deep queue means gossip rounds cannot keep up with the
 // invalidation rate, which no amount of queue memory fixes — the HTTP
 // fan-out already delivered those frames. Sized to absorb a large transient
-// invalidation wave (~16k frames ≈ 340k batched purge events) on top of
-// sustained background load, at 4x the batcher's broadcastQueueCap scale
+// invalidation wave (~32k frames ≈ 680k batched purge events) on top of
+// sustained background load, at 8x the batcher's broadcastQueueCap scale
 // (ADR-0044): minutes of gossip rounds, not a memory hazard.
-const gossipQueueCap = 16384
+const gossipQueueCap = 32768
 
 // GetBroadcasts returns pending broadcast messages up to the byte limit;
 // memberlist calls this every gossip round. A frame that can never fit even

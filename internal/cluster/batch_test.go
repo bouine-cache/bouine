@@ -273,7 +273,7 @@ func TestBatcher_AsyncEnqueueNeverDeliversSynchronously(t *testing.T) {
 
 	// Overflow: delivery is preserved via the unbatched fallback.
 	// Join the flush loop before stuffing: a 10 ms tick under -race
-	// on a slow CI runner can drain the queue between appends (4097
+	// on a slow CI runner can drain the queue between appends (32769
 	// lock cycles exceed one interval), which would drop the queue
 	// below cap and break the capacity check. With the loop joined
 	// the queue is stable and the overflow path is deterministic.

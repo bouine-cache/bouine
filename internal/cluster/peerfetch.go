@@ -71,12 +71,14 @@ const (
 	shedDirectionFetch = "fetch"
 	shedDirectionPut   = "put"
 	// defaultPeerFetchConcurrency bounds concurrent peer-fetch RPCs to
-	// prevent memory blow-up during miss fan-out (issue #133). 64, not 4:
-	// four slots sit at the queueing knee on 3-node/6k-class clusters
-	// (0.5.29 release-soak filing); each in-flight fetch holds bounded decode
-	// memory (maxPeerFetchBytes), so the larger pool trades a bounded worst
-	// case for less queueing of peer hits.
-	defaultPeerFetchConcurrency = 64
+	// prevent memory blow-up during miss fan-out (issue #133). 128, not 4:
+	// four slots sat at the queueing knee on 3-node/6k-class clusters
+	// (0.5.29 release-soak filing), and the cf-3n 6k profiles show
+	// healthy peer RPCs are sub-ms (<1 in-flight per pod at 6k rps), so
+	// 64 left headroom unused on the default shape; each in-flight fetch
+	// holds bounded decode memory (maxPeerFetchBytes), so the larger pool
+	// trades a bounded worst case for less queueing of peer hits.
+	defaultPeerFetchConcurrency = 128
 	// peerFetchWaitTimeout bounds how long a fetch or put waits for a
 	// semaphore slot before shedding with ErrPeerFetchShed — the peer analogue
 	// of the origin fetch shed bound (issue #562). Healthy RPCs are sub-ms, so
@@ -87,8 +89,12 @@ const (
 	// configurable fetch/put concurrency (cluster.peer_fetch_concurrency);
 	// the config loader uses it for validation. Each in-flight peer fetch
 	// holds a goroutine and buffers up to maxPeerFetchBytes (64 MiB) while
-	// decoding, so the cap bounds worst-case decode memory.
-	MaxPeerFetchConcurrency = 128
+	// decoding, so the cap bounds worst-case decode memory: 512 slots ×
+	// 64 MiB = 32 GiB absolute worst case with max-size objects in every
+	// slot, ~33 MiB at the 64 KiB body threshold typical of real
+	// workloads — operators capping memory should size slots against
+	// their real body mix, not the object ceiling.
+	MaxPeerFetchConcurrency = 512
 )
 
 // maxPeerFetchBytes caps the encoded payload a peer RPC may carry

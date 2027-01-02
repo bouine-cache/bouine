@@ -175,8 +175,12 @@ type Cluster struct {
 }
 
 // gossipSurrogateApplyQueue bounds the pending surrogate-refresh gossip
-// applies; 64 slots absorb a refresh storm while bounding memory.
-const gossipSurrogateApplyQueue = 64
+// applies; 512 slots (~50 KB of events) absorb a refresh storm while
+// bounding memory. The apply loop's tag resolution scans the store, so a
+// storm arriving on top of a large store can lag the memberlist packet
+// handler — the depth keeps the non-blocking enqueue from dropping during
+// that lag.
+const gossipSurrogateApplyQueue = 512
 
 // New creates a Cluster and starts the gossip listener. Call Join
 // afterwards to connect to existing peers.

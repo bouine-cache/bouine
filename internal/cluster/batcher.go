@@ -22,8 +22,13 @@ const broadcastBatchFlushInterval = 10 * time.Millisecond
 
 // broadcastQueueCap bounds the batcher's pending queue. On overflow,
 // events bypass the batcher and are sent unbatched immediately —
-// delivery is preserved at the cost of the batching win.
-const broadcastQueueCap = 4096
+// delivery is preserved at the cost of the batching win. Sized so a
+// fast purge wave stays batched: bypass events each take one gossip
+// frame slot (instead of ~20 events per batched frame), which would
+// collapse the gossip queue's transient absorption envelope to its
+// frame count; 32768 events covers ~50k events per 10 ms flush window
+// (~2 MB of queued events worst case, ADR-0044).
+const broadcastQueueCap = 32768
 
 // invalidationBatcher buffers purge and refresh events, flushing at
 // broadcastBatchSize or every broadcastBatchFlushInterval (ADR-0044): the

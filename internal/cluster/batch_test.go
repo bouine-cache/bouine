@@ -2,6 +2,7 @@ package cluster
 
 import (
 	"context"
+	"encoding/binary"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -11,6 +12,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/bouine-cache/bouine/internal/observability"
 	"github.com/bouine-cache/bouine/internal/testutil/fasthttptest"
 	"github.com/bouine-cache/bouine/internal/testutil/testkey"
 	"github.com/bouine-cache/bouine/pkg/api"
@@ -535,4 +537,148 @@ func TestGetBroadcasts_RequeuesFullRoundFrames(t *testing.T) {
 	require.Len(t, msgs, 1, "second frame delivers next round")
 	require.Empty(t, c.gossipQueue)
 	require.Equal(t, 0.0, gossipOversizedDrops(t, reg))
+}
+
+// gossipBoundedDrops reads the bounded-queue eviction counter from reg.
+func gossipBoundedDrops(t *testing.T, reg *prometheus.Registry) float64 {
+	t.Helper()
+	mfs, err := reg.Gather()
+	require.NoError(t, err)
+	for _, mf := range mfs {
+		if mf.GetName() == "bouine_cluster_gossip_bounded_drops_total" {
+			require.Len(t, mf.GetMetric(), 1)
+			return mf.GetMetric()[0].GetCounter().GetValue()
+		}
+	}
+	require.Fail(t, "bouine_cluster_gossip_bounded_drops_total not found")
+	return 0
+}
+
+// TestGetBroadcasts_CompactsInPlace pins the drain's in-place compaction:
+// a partial round must keep the re-queued frames in FIFO order, reuse the
+// same backing array (no per-round rebuild of the leftover queue), and stay
+// correct across repeated drain/enqueue cycles. The v0.9.1 cf-3n profile
+// attributed ~30% of all allocation volume to the old rebuild-from-nil.
+func TestGetBroadcasts_CompactsInPlace(t *testing.T) {
+	t.Parallel()
+	c := minimalCluster(t, "node-0")
+
+	// Four 100-byte frames; a budget that fits exactly one per round.
+	frame := func(i int) []byte {
+		b := make([]byte, 100)
+		binary.BigEndian.PutUint16(b, uint16(i))
+		return b
+	}
+	for i := range 4 {
+		c.QueueBroadcast(frame(i))
+	}
+
+	// Round 1 drains only the head (limit admits one frame).
+	msgs := c.GetBroadcasts(3, 110)
+	require.Len(t, msgs, 1, "one frame fits the budget")
+	require.Equal(t, frame(0), msgs[0])
+
+	// The remaining three keep their FIFO order.
+	require.Len(t, c.gossipQueue, 3)
+	for i, want := range []uint16{1, 2, 3} {
+		require.Equal(t, want, binary.BigEndian.Uint16(c.gossipQueue[i].data), "frame %d out of order", i)
+	}
+
+	// Repeated cycles drain the rest and let enqueues reuse the array.
+	for i := range 3 {
+		msgs = c.GetBroadcasts(3, 110)
+		require.Len(t, msgs, 1, "cycle %d: exactly one frame", i)
+		require.Equal(t, frame(i+1), msgs[0])
+	}
+	require.Empty(t, c.gossipQueue)
+
+	// Enqueue after full drain reuses the backing array's spare capacity
+	// without growing it (the tail was cleared, not leaked).
+	before := cap(c.gossipQueue)
+	for i := range 4 {
+		c.QueueBroadcast(frame(i))
+	}
+	require.Equal(t, before, cap(c.gossipQueue), "backing array must be reused, not reallocated")
+	require.Len(t, c.gossipQueue, 4)
+}
+
+// TestGetBroadcasts_DrainAllocBudget pins the steady-state allocation of a
+// partial drain: one right-sized out slice per call, nothing else. The
+// pre-compaction implementation rebuilt the leftover queue from nil on
+// every gossip round, which at a deep backlog dominated allocation volume.
+func TestGetBroadcasts_DrainAllocBudget(t *testing.T) {
+	// Not parallel: testing.AllocsPerRun panics under t.Parallel().
+	c := minimalCluster(t, "node-0")
+
+	for i := range 64 {
+		b := make([]byte, 100)
+		binary.BigEndian.PutUint16(b, uint16(i))
+		c.QueueBroadcast(b)
+	}
+	// Steady state: each call drains one frame and one new frame arrives,
+	// so the backlog stays deep across AllocsPerRun iterations.
+	allocs := testing.AllocsPerRun(200, func() {
+		msgs := c.GetBroadcasts(3, 110)
+		if len(msgs) != 1 {
+			t.Fatalf("expected 1 drained frame, got %d", len(msgs))
+		}
+		c.QueueBroadcast(make([]byte, 100))
+	})
+	require.LessOrEqualf(t, allocs, 2.0, "a partial drain must not rebuild the queue (allocs/op = %.0f)", allocs)
+}
+
+// TestQueueBroadcast_BoundedEvictionIsOldestFirst pins the backlog bound:
+// at gossipQueueCap the oldest frame is evicted (strong mode's HTTP fan-out
+// already delivered it), the newest stays gossip-visible, the queue never
+// exceeds the cap, and every eviction is counted.
+func TestQueueBroadcast_BoundedEvictionIsOldestFirst(t *testing.T) {
+	t.Parallel()
+	reg := prometheus.NewRegistry()
+	m := RegisterMetrics(reg)
+	c := minimalCluster(t, "node-0")
+	c.metrics.Store(m)
+
+	frame := func(i int) []byte {
+		b := make([]byte, 8)
+		binary.BigEndian.PutUint64(b, uint64(i))
+		return b
+	}
+	for i := range gossipQueueCap + 10 {
+		c.QueueBroadcast(frame(i))
+	}
+
+	require.Len(t, c.gossipQueue, gossipQueueCap, "queue must never exceed the cap")
+	require.Equal(t, uint64(10), binary.BigEndian.Uint64(c.gossipQueue[0].data),
+		"the oldest frames give way first")
+	require.Equal(t, uint64(gossipQueueCap+9), binary.BigEndian.Uint64(c.gossipQueue[len(c.gossipQueue)-1].data),
+		"the newest frame stays queued")
+	require.Equal(t, 10.0, gossipBoundedDrops(t, reg), "every eviction is counted")
+	require.Equal(t, 0.0, gossipOversizedDrops(t, reg), "no frame was oversized")
+}
+
+// BenchmarkGetBroadcasts models the saturated-backlog steady state that
+// made the v0.9.1 cf-3n profile: the queue sits at gossipQueueCap, each
+// gossip round drains a few frames, and the invalidation stream refills
+// them. Not a BenchmarkGate_ benchmark (the gate shards cover the request
+// hot path); the PR carries the before/after benchstat.
+func BenchmarkGetBroadcasts(b *testing.B) {
+	c := &Cluster{
+		cfg:    Config{NodeName: "node-0", Mode: "strong"},
+		peers:  make(map[string]*Member),
+		ring:   newRing(256),
+		logger: observability.NoopLogger{},
+	}
+	c.metrics.Store(&Metrics{})
+
+	for range gossipQueueCap {
+		c.QueueBroadcast(make([]byte, 64))
+	}
+	b.ReportAllocs()
+	b.ResetTimer()
+	for range b.N {
+		c.GetBroadcasts(3, 700) // ~10 frames per round
+		for range 10 {
+			c.QueueBroadcast(make([]byte, 64))
+		}
+	}
 }

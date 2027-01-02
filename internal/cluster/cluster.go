@@ -684,6 +684,21 @@ func (c *Cluster) handleGossipRefreshBatch(msg []byte) {
 // temporarily unreachable.
 func (c *Cluster) QueueBroadcast(msg []byte) {
 	c.gossipMu.Lock()
+	if len(c.gossipQueue) >= gossipQueueCap {
+		// The pending queue is bounded (gossipQueueCap): under sustained
+		// invalidation load the enqueue rate can exceed what memberlist's
+		// gossip rounds drain, and an unbounded queue made every drain walk
+		// O(depth) while its memory grew without end (v0.9.1 cf-3n
+		// profiles: the per-round rebuild was ~30% of all allocation
+		// volume). Evict the OLDEST frame — the HTTP fan-out in strong mode
+		// is the primary delivery path and already delivered it; the
+		// freshest invalidations stay gossip-visible. The bounded-drop
+		// counter carries the signal; no per-frame log (saturation is an
+		// expected operating state, not a fault).
+		c.metrics.Load().IncGossipBoundedDrop()
+		copy(c.gossipQueue, c.gossipQueue[1:])
+		c.gossipQueue = c.gossipQueue[:len(c.gossipQueue)-1]
+	}
 	c.gossipQueue = append(c.gossipQueue, gossipBroadcast{data: msg})
 	c.gossipMu.Unlock()
 	// In strong mode HTTP fan-out is the primary delivery path, so the direct
@@ -707,6 +722,16 @@ func (c *Cluster) QueueBroadcast(msg []byte) {
 // the pinned memberlist version and the DefaultLANConfig in New.
 const gossipMaxFrame = 1395
 
+// gossipQueueCap bounds the pending gossip frame queue. A frame is at most
+// gossipMaxFrame bytes of data plus slice bookkeeping, so the backlog is
+// bounded to a few MB of transient memory. The enqueue side evicts the
+// oldest frame at the cap (see QueueBroadcast); a deep queue means gossip
+// rounds cannot keep up with the invalidation rate, which no amount of
+// queue memory fixes — the HTTP fan-out already delivered those frames.
+// Sized like the batcher's broadcastQueueCap (ADR-0044): a backlog worth
+// minutes of gossip rounds, not a memory hazard.
+const gossipQueueCap = 4096
+
 // GetBroadcasts returns pending broadcast messages up to the byte limit;
 // memberlist calls this every gossip round. A frame that can never fit even
 // a full round is dropped with a metric instead of re-queued forever —
@@ -714,18 +739,30 @@ const gossipMaxFrame = 1395
 // re-queuing would wedge the queue (issue #754). The batcher splits batch
 // frames at enqueue time (EncodePurgeBatchGossipBudgeted), so this valve
 // only fires on regressions or pathological single events. Frames that fit
-// a full round but not this round's remaining budget are re-queued.
+// a full round but not this round's remaining budget are re-queued. The
+// queue is compacted in place: kept frames slide to the front of the same
+// backing array, so a saturated backlog costs one right-sized allocation
+// per drain, not a full rebuild (see gossipQueueCap).
 func (c *Cluster) GetBroadcasts(overhead, limit int) [][]byte {
 	c.gossipMu.Lock()
 	defer c.gossipMu.Unlock()
-	if len(c.gossipQueue) == 0 {
+	queue := c.gossipQueue
+	if len(queue) == 0 {
 		return nil
 	}
+	// In-place compaction: kept frames slide to the front of the same
+	// backing array (writes always trail the read index), so the leftover
+	// queue is never rebuilt from nil. Under sustained invalidation load
+	// the queue sits at its bound and every gossip round walks it — a
+	// per-round rebuild made that walk ~30% of all allocation volume on the
+	// v0.9.1 cf-3n profile (41.6 GB/30s across three pods); compaction
+	// leaves the per-round allocation to the drained-frames slice alone.
 	var out [][]byte
 	used := 0
-	var remaining []gossipBroadcast
-	for _, b := range c.gossipQueue {
-		if len(b.data) > gossipMaxFrame {
+	kept := queue[:0]
+	for _, b := range queue {
+		switch {
+		case len(b.data) > gossipMaxFrame:
 			// Cannot fit any gossip round; waiting cannot change that.
 			// Drop and count it.
 			c.metrics.Load().IncGossipOversizedDrop()
@@ -733,16 +770,21 @@ func (c *Cluster) GetBroadcasts(overhead, limit int) [][]byte {
 				"bytes", len(b.data),
 				"cap", gossipMaxFrame,
 			)
-			continue
+		case used+overhead+len(b.data) > limit:
+			kept = append(kept, b)
+		default:
+			out = append(out, b.data)
+			used += overhead + len(b.data)
 		}
-		if used+overhead+len(b.data) > limit {
-			remaining = append(remaining, b)
-			continue
-		}
-		out = append(out, b.data)
-		used += overhead + len(b.data)
 	}
-	c.gossipQueue = remaining
+	// Zero the overwritten tail: sent and dropped frames' buffers must not
+	// stay reachable through the spare capacity until later enqueues
+	// overwrite those slots.
+	clear(queue[len(kept):])
+	c.gossipQueue = kept
+	if len(out) == 0 {
+		return nil
+	}
 	return out
 }
 

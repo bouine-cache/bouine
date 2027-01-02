@@ -405,10 +405,11 @@ type Cluster struct {
 	PeerMaxIdleConnDuration time.Duration `yaml:"peer_max_idle_conn_duration,omitempty" json:"peer_max_idle_conn_duration,omitempty"`
 	// PeerFetchConcurrency bounds concurrent peer-fetch/peer-put RPCs per node
 	// (the semaphore against miss fan-out memory blow-up, issue #133; the
-	// default 64 keeps the semaphore off the queueing knee for peer-hit-heavy
-	// traffic). Raise together with peer_max_conns_per_host so the pipeline
-	// clients stay the binding constraint. 0 = default (64); negative and >128
-	// rejected by validatePeerFetchConfig.
+	// default 128 keeps the semaphore off the queueing knee for peer-hit-heavy
+	// traffic: healthy RPCs are sub-ms, so the pool mostly covers miss
+	// fan-out bursts). Raise together with peer_max_conns_per_host so the
+	// pipeline clients stay the binding constraint. 0 = default (128);
+	// negative and >512 rejected by validatePeerFetchConfig.
 	PeerFetchConcurrency int `yaml:"peer_fetch_concurrency,omitempty" json:"peer_fetch_concurrency,omitempty"`
 	// BanTTL is how long a lazy invalidation ban stays in the store's active
 	// ban list before the reaper prunes it. RFC 9111 §4.4 invalidation only

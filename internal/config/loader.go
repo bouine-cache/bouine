@@ -35,9 +35,9 @@ const maxFetchWaitTimeout = 1 * time.Second
 // duplicated because config is a leaf — change one, change the other.
 const defaultAdminIdleTimeout = 300 * time.Second
 
-// MaxPeerFetchConcurrency mirrors cluster.MaxPeerFetchConcurrency (128);
+// MaxPeerFetchConcurrency mirrors cluster.MaxPeerFetchConcurrency (512);
 // duplicated because config is a leaf — change one, change the other.
-const MaxPeerFetchConcurrency = 128
+const MaxPeerFetchConcurrency = 512
 
 // maxReadTimeout is the upper bound for listen.read_timeout: strictly below
 // internal/server.safetyNetWriteTimeout so the safety net, not the read

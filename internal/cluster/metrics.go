@@ -44,6 +44,15 @@ type Metrics struct {
 	// at enqueue time, so non-zero indicates a bug or a pathological single
 	// event (issue #754).
 	GossipOversizedDrops prometheus.Counter
+	// GossipBoundedDrops counts gossip frames evicted from the head of the
+	// bounded pending queue (gossipQueueCap): the enqueue rate exceeded the
+	// drain rate memberlist's gossip rounds can sustain, so the oldest
+	// redundant frame gives way to the newest. In strong mode the HTTP
+	// fan-out is the primary delivery path and has already delivered them;
+	// a sustained non-zero rate means the gossip backlog is saturated and
+	// redundant coverage is being shed — operators tune the invalidation
+	// rate or accept it.
+	GossipBoundedDrops prometheus.Counter
 	// PeerFetchVariantMismatch counts peer-fetch RPCs rejected by the RFC 9111
 	// §4.1 variant-assertion gate, by side: "server" (the owner answered a
 	// requested variant with another variant's body or the primary-key Vary
@@ -121,6 +130,11 @@ func RegisterMetrics(reg prometheus.Registerer) *Metrics {
 			Name:      "cluster_gossip_oversized_drops_total",
 			Help:      "Gossip frames dropped because they cannot fit the UDP gossip window. Non-zero indicates a bug or a pathological event; see issue #754.",
 		}),
+		GossipBoundedDrops: prometheus.NewCounter(prometheus.CounterOpts{
+			Namespace: "bouine",
+			Name:      "cluster_gossip_bounded_drops_total",
+			Help:      "Gossip frames evicted from the bounded pending queue (oldest first) because the enqueue rate exceeds what gossip rounds drain. HTTP fan-out already delivered them; sustained non-zero means the gossip backlog is saturated.",
+		}),
 		PeerFetchVariantMismatch: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Namespace: "bouine",
 			Name:      "peer_fetch_variant_mismatch_total",
@@ -146,6 +160,7 @@ func RegisterMetrics(reg prometheus.Registerer) *Metrics {
 		m.RingEmpty,
 		m.BroadcastOverflows,
 		m.GossipOversizedDrops,
+		m.GossipBoundedDrops,
 		m.PeerFetchVariantMismatch,
 		m.PeerFetchResolverAnswers,
 		m.PeerFetchDerivedFallback,
@@ -219,6 +234,16 @@ func (m *Metrics) IncGossipOversizedDrop() {
 		return
 	}
 	m.GossipOversizedDrops.Inc()
+}
+
+// IncGossipBoundedDrop increments the bounded-queue eviction counter: the
+// pending gossip backlog hit gossipQueueCap and the oldest redundant frame
+// gave way to the newest enqueue.
+func (m *Metrics) IncGossipBoundedDrop() {
+	if m == nil || m.GossipBoundedDrops == nil {
+		return
+	}
+	m.GossipBoundedDrops.Inc()
 }
 
 // IncPeerFetchVariantMismatch increments the variant-mismatch counter for
